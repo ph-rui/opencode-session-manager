@@ -1,14 +1,20 @@
-//! 最小会话页：本阶段只渲染会话元信息，消息视图在阶段 3 接入。
+//! 会话页：元信息 + 消息（分页） + 思考块/工具卡片。
 
 use askama::Template;
 use axum::body::Body;
-use axum::http::{Response, StatusCode};
+use axum::http::{HeaderMap, Response, StatusCode};
 use serde_json::json;
 
 use crate::web::client::{self, UpstreamError};
+use crate::web::messages::{messages_from, MessageView};
+use crate::web::page::query_url;
 use crate::web::render;
 use crate::web::sessions::{rel_time, rows_from, valid_session_id};
+use crate::web::{csrf_cookie, csrf_token, forms};
 use crate::AppState;
+
+const DEFAULT_MESSAGES: usize = 50;
+const MAX_MESSAGES: usize = 100;
 
 #[derive(Template)]
 #[template(path = "session.html")]
@@ -21,9 +27,14 @@ pub struct SessionPage {
     pub status: &'static str,
     pub created: String,
     pub updated: String,
+    pub messages: Vec<MessageView>,
+    pub thinking_hide: bool,
+    pub older_href: Option<String>,
+    pub latest_href: String,
+    pub has_cursor: bool,
 }
 
-pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
+pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
     if !valid_session_id(id) {
         return render::error(
             StatusCode::NOT_FOUND,
@@ -32,8 +43,22 @@ pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
             Some("/"),
         );
     }
+    let pairs = forms::parse_urlencoded(query.as_bytes());
+    let limit = forms::field(&pairs, "n")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.clamp(10, MAX_MESSAGES))
+        .unwrap_or(DEFAULT_MESSAGES);
+    let cursor = forms::field(&pairs, "cursor")
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let thinking_hide = match forms::field(&pairs, "thinking") {
+        Some("hide") => true,
+        Some("show") => false,
+        _ => forms::cookie(headers, "ocs_thinking").as_deref() == Some("hide"),
+    };
+
     let path = format!("/api/session/{id}");
-    let value = match client::get_json(state, &path, &[]).await {
+    let info = match client::get_json(state, &path, &[]).await {
         Ok(value) => value,
         Err(UpstreamError::Status(404, _)) => {
             return render::error(
@@ -52,7 +77,7 @@ pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
             )
         }
     };
-    let Some(info) = value.get("data").filter(|v| v.is_object()) else {
+    let Some(info) = info.get("data").filter(|v| v.is_object()) else {
         return render::error(
             StatusCode::BAD_GATEWAY,
             "读取会话失败",
@@ -60,8 +85,7 @@ pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
             Some("/"),
         );
     };
-    let row = rows_from(&json!({ "data": [info] })).into_iter().next();
-    let Some(row) = row else {
+    let Some(row) = rows_from(&json!({ "data": [info] })).into_iter().next() else {
         return render::error(
             StatusCode::BAD_GATEWAY,
             "读取会话失败",
@@ -69,7 +93,45 @@ pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
             Some("/"),
         );
     };
+
+    let messages_path = format!("/api/session/{id}/message");
+    let limit_text = limit.to_string();
+    let mut message_query: Vec<(&str, &str)> = vec![("limit", &limit_text)];
+    if let Some(cursor) = cursor {
+        message_query.push(("cursor", cursor));
+    }
+    let messages = match client::get_json(state, &messages_path, &message_query).await {
+        Ok(value) => value,
+        Err(e) => {
+            return render::error(
+                StatusCode::BAD_GATEWAY,
+                "读取消息失败",
+                &e.to_string(),
+                Some(&format!("/s/{id}")),
+            )
+        }
+    };
+
     let now = crate::now_ms();
+    let mut views = messages_from(&messages, id, now);
+    views.reverse();
+    let older = messages
+        .get("cursor")
+        .and_then(|c| c.get("next"))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string());
+    let older_href = older.map(|cursor| {
+        query_url(
+            &format!("/s/{id}"),
+            &[("n", &limit_text), ("cursor", &cursor)],
+        )
+    });
+    let latest_href = if limit == DEFAULT_MESSAGES {
+        format!("/s/{id}")
+    } else {
+        query_url(&format!("/s/{id}"), &[("n", &limit_text)])
+    };
     let created_ms = info
         .get("time")
         .and_then(|t| t.get("created"))
@@ -96,14 +158,27 @@ pub async fn handle(state: &AppState, id: &str) -> Response<Body> {
         status,
         created: rel_time(now, created_ms),
         updated: rel_time(now, row.updated_ms),
+        messages: views,
+        thinking_hide,
+        older_href,
+        latest_href,
+        has_cursor: cursor.is_some(),
     };
     match page.render() {
-        Ok(html) => render::page(StatusCode::OK, html),
+        Ok(html) => {
+            let token = csrf_token(headers);
+            let cookies = if token.set_cookie {
+                vec![csrf_cookie(&token.value)]
+            } else {
+                Vec::new()
+            };
+            render::page_with_cookies(StatusCode::OK, html, &cookies)
+        }
         Err(e) => render::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "模板渲染失败",
             &e.to_string(),
-            Some("/"),
+            Some(&format!("/s/{id}")),
         ),
     }
 }

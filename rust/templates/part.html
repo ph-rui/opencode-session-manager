@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block title %}{{ block.name }} - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ session_id }}">返回会话</a></p>
+{% if block.kind == "tool" %}
+<h1>{{ block.name }}</h1>
+<p class="muted small">{{ message_id }}</p>
+{% if !block.summary.is_empty() %}<p>{{ block.summary }}</p>{% endif %}
+{% if !block.input.is_empty() %}<h2>输入</h2><pre class="input">{{ block.input }}</pre>{% endif %}
+{% if !block.error.is_empty() %}<h2>错误</h2><pre class="error">{{ block.error }}</pre>{% endif %}
+{% if !block.output.is_empty() %}<h2>输出</h2><pre class="output">{{ block.output }}</pre>{% endif %}
+{% else %}
+<h1>消息内容</h1>
+<p class="muted small">{{ message_id }}</p>
+<div class="md">{{ block.html|safe }}</div>
+{% endif %}
+</section>
+{% endblock %}

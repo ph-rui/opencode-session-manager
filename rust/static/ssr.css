@@ -266,3 +266,116 @@ table.sessions td.title a:hover {
     width: 100%;
   }
 }
+
+.meta-box {
+  margin-top: 8px;
+}
+
+.meta-box summary {
+  min-height: 32px;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.msg {
+  margin-bottom: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.msg.user {
+  border-left: 3px solid var(--accent);
+}
+
+.msg-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+
+.role {
+  font-weight: 600;
+}
+
+.md {
+  overflow-wrap: anywhere;
+}
+
+.md pre {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow-x: auto;
+}
+
+.md code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+}
+
+.md table {
+  border-collapse: collapse;
+}
+
+.md th,
+.md td {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+}
+
+.md img {
+  max-width: 100%;
+}
+
+details.tool,
+details.thinking {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+details.tool summary,
+details.thinking summary {
+  min-height: 36px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.tname {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-weight: 600;
+}
+
+.tin {
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+details.tool pre,
+pre.input,
+pre.output,
+pre.error {
+  margin: 0;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+pre.error {
+  color: var(--bad);
+}
+
+@media (max-width: 640px) {
+  .msg {
+    padding: 12px;
+  }
+}

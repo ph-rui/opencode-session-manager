@@ -7,6 +7,8 @@ pub mod client;
 pub mod csrf;
 pub mod forms;
 pub mod list_query;
+pub mod markdown;
+pub mod messages;
 pub mod page;
 pub mod pages;
 pub mod render;
@@ -76,7 +78,22 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
         ("GET", "/ssr.css") => render::css(),
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
         ("GET", p) if p.starts_with("/s/") => {
-            pages::session::handle(state, &p["/s/".len()..]).await
+            let query = req.uri().query().unwrap_or("").to_string();
+            let segments: Vec<&str> = p["/s/".len()..].split('/').collect();
+            match segments.as_slice() {
+                [session_id] => {
+                    pages::session::handle(state, session_id, &query, req.headers()).await
+                }
+                [session_id, "part", message_id, index] => {
+                    pages::part::handle(state, session_id, message_id, index).await
+                }
+                _ => render::error(
+                    StatusCode::NOT_FOUND,
+                    "页面不存在",
+                    &format!("没有 {p} 这个页面。"),
+                    Some("/"),
+                ),
+            }
         }
         _ => render::error(
             StatusCode::NOT_FOUND,

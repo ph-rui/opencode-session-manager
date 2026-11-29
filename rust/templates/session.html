@@ -5,6 +5,8 @@
 <p class="muted"><a href="/">返回会话列表</a></p>
 <h1>{{ title }}</h1>
 <p class="muted small">{{ id }}</p>
+<details class="meta-box">
+<summary>会话信息</summary>
 <dl class="meta">
 <dt>目录</dt><dd>{{ directory }}</dd>
 <dt>模型</dt><dd>{{ model }}</dd>
@@ -13,6 +15,55 @@
 <dt>创建</dt><dd>{{ created }}</dd>
 <dt>更新</dt><dd>{{ updated }}</dd>
 </dl>
-<p class="muted">消息视图尚未开放。</p>
+</details>
+<nav class="pager">
+{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
+{% match older_href %}
+{% when Some with (href) %}
+<a href="{{ href }}">更早的消息</a>
+{% when None %}
+{% endmatch %}
+</nav>
+</section>
+{% for m in messages %}
+<section class="msg {{ m.role_class }}" id="{{ m.id }}">
+<div class="msg-head">
+<span class="role">{{ m.role }}</span>
+<span class="muted small">{{ m.time }}</span>
+</div>
+{% for b in m.blocks %}
+{% if b.kind == "tool" %}
+<details class="tool">
+<summary><span class="tname">{{ b.name }}</span> <span class="tin">{{ b.summary }}</span> <span class="badge">{{ b.status }}</span></summary>
+{% if !b.input.is_empty() %}<pre class="input">{{ b.input }}</pre>{% endif %}
+{% if !b.error.is_empty() %}<pre class="error">{{ b.error }}</pre>{% endif %}
+{% if !b.output.is_empty() %}<pre class="output">{{ b.output }}</pre>{% endif %}
+{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
+</details>
+{% else %}
+{% if b.kind == "reasoning" %}
+<details class="thinking"{% if !thinking_hide %} open{% endif %}>
+<summary>思考</summary>
+<div class="md">{{ b.html|safe }}</div>
+</details>
+{% else %}
+<div class="md">{{ b.html|safe }}</div>
+{% endif %}
+{% endif %}
+{% endfor %}
+</section>
+{% endfor %}
+{% if messages.is_empty() %}
+<section class="card"><p class="muted">这个会话还没有消息。</p></section>
+{% endif %}
+<section class="card">
+<nav class="pager">
+{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
+{% match older_href %}
+{% when Some with (href) %}
+<a href="{{ href }}">更早的消息</a>
+{% when None %}
+{% endmatch %}
+</nav>
 </section>
 {% endblock %}

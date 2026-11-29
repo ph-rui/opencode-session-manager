@@ -99,6 +99,39 @@ const SESSIONS = [
   },
 ];
 
+const MSG_USER = {
+  id: 'msg_u',
+  type: 'user',
+  time: { created: now - 600000 },
+  text: '帮我看看 **这个** 目录',
+};
+const MSG_ASSISTANT = {
+  id: 'msg_a',
+  type: 'assistant',
+  time: { created: now - 300000 },
+  content: [
+    { type: 'reasoning', text: '先确认目录。' },
+    { type: 'text', text: '目录里有一个 `<script>` 标签示例。' },
+    {
+      type: 'tool',
+      id: 't1',
+      name: 'bash',
+      state: {
+        status: 'completed',
+        input: { command: 'ls -l' },
+        content: [{ type: 'text', text: 'x'.repeat(2500) }],
+        metadata: { truncated: true },
+      },
+    },
+  ],
+};
+const MSG_OLD = {
+  id: 'msg_o',
+  type: 'user',
+  time: { created: now - 900000 },
+  text: '更早的消息内容',
+};
+
 function startUpstream() {
   return new Promise((resolve) => {
     const state = { lastQuery: '' };
@@ -126,6 +159,19 @@ function startUpstream() {
         if (next) body.cursor = { next };
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify(body));
+        return;
+      }
+      if (u.pathname === '/api/session/ses_a1/message') {
+        const body = u.searchParams.get('cursor') === 'older'
+          ? { data: [MSG_OLD] }
+          : { data: [MSG_ASSISTANT, MSG_USER], cursor: { next: 'older' } };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(body));
+        return;
+      }
+      if (u.pathname === '/api/session/ses_a1/message/msg_a') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: MSG_ASSISTANT }));
         return;
       }
       const m = u.pathname.match(/^\/api\/session\/([^/]+)$/);
@@ -270,14 +316,43 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页含状态', session.raw.includes('运行中'));
     ckTrue('会话页无 script', !session.raw.includes('<script'));
 
-    /* 10. 未知会话与非法 ID */
+    /* 10. 消息渲染 */
+    const convo = await request(port, 'GET', '/s/ses_a1');
+    ck('带消息的会话页 200', convo.status, 200);
+    ckTrue('按时间顺序:用户在前', convo.raw.indexOf('class="msg user"') < convo.raw.indexOf('class="msg assistant"'));
+    ckTrue('用户 Markdown 加粗', convo.raw.includes('<strong>这个</strong>'));
+    ckTrue('正文里的 script 被转义', convo.raw.includes('&lt;script&gt;') && !convo.raw.includes('<script>'));
+    ckTrue('工具卡片含名称与参数', convo.raw.includes('class="tool"') && convo.raw.includes('ls -l'));
+    ckTrue('工具状态徽标', convo.raw.includes('完成'));
+    ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
+    ckTrue('有更早的消息链接', convo.raw.includes('更早的消息'));
+    ckTrue('思考块默认展开', convo.raw.includes('class="thinking" open'));
+
+    const thinkHide = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_thinking=hide' } });
+    ckTrue('cookie 收起思考块', !thinkHide.raw.includes('class="thinking" open'));
+    const thinkShow = await request(port, 'GET', '/s/ses_a1?thinking=show', { headers: { cookie: 'ocs_thinking=hide' } });
+    ckTrue('查询参数覆盖 cookie', thinkShow.raw.includes('class="thinking" open'));
+
+    const older = await request(port, 'GET', '/s/ses_a1?cursor=older');
+    ckTrue('翻到更早一页', older.raw.includes('更早的消息内容'));
+    ckTrue('更早一页有回到最新', older.raw.includes('回到最新'));
+
+    const partHref = (convo.raw.match(/\/s\/ses_a1\/part\/msg_a\/2/) || [])[0];
+    ckTrue('工具卡片有全文链接', !!partHref);
+    const part = await request(port, 'GET', partHref);
+    ck('全文页 200', part.status, 200);
+    ckTrue('全文页含完整输出', part.raw.includes('x'.repeat(2500)) && !part.raw.includes('内容已截断'));
+    const badPart = await request(port, 'GET', '/s/ses_a1/part/msg_nope/0');
+    ck('不存在的 part 404', badPart.status, 404);
+
+    /* 11. 未知会话与非法 ID */
     const missing = await request(port, 'GET', '/s/ses_zzz');
     ck('未知会话 404', missing.status, 404);
     ckTrue('未知会话提示', missing.raw.includes('会话不存在'));
     const badId = await request(port, 'GET', '/s/..%2Fetc');
     ck('非法 ID 404', badId.status, 404);
 
-    /* 11. 上游不可用 */
+    /* 12. 上游不可用 */
     await new Promise((r) => upstream.server.close(r));
     const down = await request(port, 'GET', '/');
     ck('上游停止后 502', down.status, 502);
