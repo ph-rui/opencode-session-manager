@@ -1,0 +1,28 @@
+{% extends "layout.html" %}
+{% block title %}概览 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<h1>概览</h1>
+{% if upstream_ok %}
+<p class="state ok">上游可用</p>
+{% else %}
+<p class="state bad">上游不可用</p>
+{% endif %}
+<p class="muted">{{ upstream_detail }}</p>
+<p class="muted">版本 {{ version }}</p>
+</section>
+<section class="card">
+<h2>思考块默认状态</h2>
+<p>当前：{% if thinking_hide %}默认收起{% else %}默认展开{% endif %}</p>
+<form method="post" action="/prefs/thinking" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="value" value="hide">
+<button type="submit">默认收起思考块</button>
+</form>
+<form method="post" action="/prefs/thinking" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="value" value="show">
+<button type="submit">默认展开思考块</button>
+</form>
+</section>
+{% endblock %}

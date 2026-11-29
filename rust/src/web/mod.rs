@@ -7,3 +7,146 @@ pub mod client;
 pub mod csrf;
 pub mod forms;
 pub mod page;
+pub mod pages;
+pub mod render;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, HeaderName, Request, Response, StatusCode};
+
+const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+
+use crate::AppState;
+
+/// 本次响应要用的 CSRF 令牌：cookie 里已有就复用，否则新生成并下发。
+pub struct CsrfToken {
+    pub value: String,
+    pub set_cookie: bool,
+}
+
+pub fn csrf_token(headers: &HeaderMap) -> CsrfToken {
+    match forms::cookie(headers, "ocs_csrf") {
+        Some(value) if !value.is_empty() => CsrfToken {
+            value,
+            set_cookie: false,
+        },
+        _ => CsrfToken {
+            value: csrf::new_token(),
+            set_cookie: true,
+        },
+    }
+}
+
+pub fn csrf_cookie(token: &str) -> String {
+    format!("ocs_csrf={token}; Path=/; SameSite=Lax; HttpOnly")
+}
+
+/// 同源校验：优先看 `Sec-Fetch-Site`，缺失时比较 `Origin` 与 `Host`。
+///
+/// 两者都缺失时返回 false —— 无 Origin 的跨站表单提交必须被拒绝。
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers.get(SEC_FETCH_SITE) {
+        return match site.to_str() {
+            Ok("same-origin") | Ok("none") => true,
+            _ => false,
+        };
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    match (host, origin) {
+        (Some(host), Some(origin)) => {
+            let without_scheme = origin
+                .trim()
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or(origin.trim());
+            let origin_host = without_scheme.split('/').next().unwrap_or("");
+            !origin_host.is_empty() && origin_host.eq_ignore_ascii_case(host)
+        }
+        _ => false,
+    }
+}
+
+pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/") => pages::home::handle(state, req.headers()).await,
+        ("GET", "/ssr.css") => render::css(),
+        ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
+        _ => render::error(
+            StatusCode::NOT_FOUND,
+            "页面不存在",
+            &format!("没有 {path} 这个页面。"),
+            Some("/"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn same_origin_accepts_matching_origin() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:49452"));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:49452"),
+        );
+        assert!(same_origin(&h));
+    }
+
+    #[test]
+    fn same_origin_rejects_missing_or_mismatched() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:49452"));
+        assert!(!same_origin(&h));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://evil.example"),
+        );
+        assert!(!same_origin(&h));
+        h.insert(SEC_FETCH_SITE, HeaderValue::from_static("cross-site"));
+        assert!(!same_origin(&h));
+    }
+
+    #[test]
+    fn same_origin_accepts_sec_fetch_same_origin() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            SEC_FETCH_SITE,
+            HeaderValue::from_static("same-origin"),
+        );
+        assert!(same_origin(&h));
+    }
+
+    #[test]
+    fn same_origin_rejects_bad_origin_and_missing_host() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:49452"));
+        h.insert(header::ORIGIN, HeaderValue::from_static("not a url"));
+        assert!(!same_origin(&h));
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:49452"),
+        );
+        assert!(!same_origin(&h));
+    }
+
+    #[test]
+    fn csrf_token_reuses_cookie_and_marks_missing() {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_static("ocs_csrf=abc"));
+        let token = csrf_token(&h);
+        assert_eq!(token.value, "abc");
+        assert!(!token.set_cookie);
+
+        let token = csrf_token(&HeaderMap::new());
+        assert_eq!(token.value.len(), 64);
+        assert!(token.set_cookie);
+    }
+}

@@ -122,6 +122,7 @@ async fn handle(State(state): State<AppState>, req: Request<Body>) -> Response<B
         "/__update" => update::update_handler(&state, req).await,
         "/__fs/mkdir" => fs_mkdir::handle(req).await,
         "/__release-notes" => release_notes::handle(&state, req).await,
+        "/" | "/ssr.css" | "/prefs/thinking" => web::serve(&state, req).await,
         _ if path.starts_with("/api/") => proxy::handle(state.clone(), req).await,
         _ => {
             let method = req.method().clone();

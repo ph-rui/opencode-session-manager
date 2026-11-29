@@ -1,0 +1,13 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }} - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<h1>{{ title }}</h1>
+<p>{{ detail }}</p>
+{% match retry %}
+{% when Some with (href) %}
+<p><a href="{{ href }}">重试</a></p>
+{% when None %}
+{% endmatch %}
+</section>
+{% endblock %}
