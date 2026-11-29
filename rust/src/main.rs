@@ -9,12 +9,16 @@
 mod allow;
 mod compress;
 mod config;
+mod config_diffs;
 mod discover;
+mod fs_mkdir;
 mod health;
 mod proxy;
+mod release_notes;
 mod sse;
 mod static_files;
 mod strip;
+mod update;
 mod util;
 
 use std::collections::HashMap;
@@ -38,6 +42,8 @@ pub struct AppState {
     pub static_cache: Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>,
     pub client: reqwest::Client,
     pub last_prune: Arc<Mutex<u64>>,
+    pub update: Arc<update::UpdateState>,
+    pub notes: Arc<release_notes::NotesCache>,
 }
 
 fn now_ms() -> u64 {
@@ -109,15 +115,11 @@ async fn handle(State(state): State<AppState>, req: Request<Body>) -> Response<B
     let path = req.uri().path().to_string();
     match path.as_str() {
         "/__health" => health_handler(&state).await,
-        "/__config/diffs" | "/__update-check" | "/__update" | "/__fs/mkdir"
-        | "/__release-notes" => util::json_response(
-            StatusCode::NOT_IMPLEMENTED,
-            &serde_json::json!({
-                "ok": false,
-                "error": "Rust 版阶段 1 未实现该端点（请用 49450 上的 Node 版）",
-                "endpoint": path,
-            }),
-        ),
+        "/__config/diffs" => config_diffs::handle(&state, req).await,
+        "/__update-check" => update::check_handler(&state).await,
+        "/__update" => update::update_handler(&state, req).await,
+        "/__fs/mkdir" => fs_mkdir::handle(req).await,
+        "/__release-notes" => release_notes::handle(&state, req).await,
         _ if path.starts_with("/api/") => proxy::handle(state.clone(), req).await,
         _ => {
             let method = req.method().clone();
@@ -274,6 +276,8 @@ async fn main() {
         static_cache: Arc::new(Mutex::new(HashMap::new())),
         client,
         last_prune: Arc::new(Mutex::new(0)),
+        update: Arc::new(update::UpdateState::default()),
+        notes: Arc::new(release_notes::NotesCache::default()),
     };
 
     let snapshot = state.discovery.ensure(true).await;

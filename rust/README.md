@@ -1,11 +1,9 @@
-# Rust 并行实现(阶段 1,实验)
+# Rust 并行实现(实验)
 
 与 Node 版 `server.js` **并行**运行的同一个面板:共用 `public/` 静态文件、同一份
 `service.json` / `cli.json`、同一个 OpenCode 服务。Node 版仍是默认入口,本目录不替换它。
 
 ## 覆盖范围
-
-阶段 1 已实现:
 
 - 静态托管:ETag / 304、`cache-control: no-cache`、brotli q5 与 gzip 兜底(压缩结果按文件+ETag+编码缓存)
 - `/api/*` 透明代理:请求头过滤、注入 Basic 鉴权、401 重读 `service.json` 后重试一次、`cache-control: no-store`
@@ -13,10 +11,12 @@
 - SSE 按行改写:`session.tool.success` 里的 `data:` 图摘掉,其余字节不动(§8.47)
 - 面板 Basic 鉴权(`OCS_AUTH`)、来源地址白名单(`OCS_ALLOW`,语义与 Node 版相同)
 - `GET /__health`(含 `uploadDir` 与 TUI 的 `diffView`)、附件暂存目录与定期清理
+- `GET / PATCH /__config/diffs`:只改 `diffs.view`,其它键/顺序/权限保留,临时文件 + rename(§8.60)
+- `POST /__fs/mkdir`:只建一层,已存在 409、父目录缺失 404、相对路径 400(§8.106)
+- `GET /__update-check`、`POST /__update`:GitHub tags 取最新版(缓存 1h)、`opencode update` 后重启服务并等恢复(§8.103)
+- `GET /__release-notes`:按版本取 GitHub release 正文,1h 缓存,拉不到静默返回 `ok:false`(§8.104)
 
-阶段 2 待做(当前返回 `501`,面板对应功能在此端口不可用):
-
-`PATCH /__config/diffs`、`/__update-check`、`/__update`、`/__release-notes`、`/__fs/mkdir`。
+至此 `server.js` 的本地端点已全部对齐,面板功能不再因端口不同而退化。
 
 ## 运行
 
@@ -43,19 +43,27 @@ OCS_PORT=49451 ./target/release/ocs
 | `src/discover.rs` | `discoverBase()` / `readPassword()` / `authHeader()` |
 | `src/health.rs` | `readDiffView()`(只读部分) |
 | `src/compress.rs` | `acceptedEncoding()` / `encodeBody()` |
+| `src/config_diffs.rs` | `configDiffs()` / `readDiffView()` / `writeDiffView()` |
+| `src/update.rs` | `updateCheckHandler()` / `doUpdateHandler()` / `runOpencodeCli()` |
+| `src/release_notes.rs` | `releaseNotesHandler()` / `fetchReleaseNotes()` |
+| `src/fs_mkdir.rs` | `fsMkdir()` |
 
 ## 测试
 
 ```bash
-cargo test                                          # 22 项纯逻辑单测
+cargo test                                          # 27 项纯逻辑单测
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 通过 / 0 失败
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
+OCS_PORT=49451 bash ../test/e2e-attach.sh           # 38 / 0
 OCS_PORT=49451 bash ../test/e2e-capabilities.sh     # 26 / 0
 OCS_PORT=49451 bash ../test/e2e-commands.sh         # 40 / 0
 OCS_PORT=49451 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
 OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
-OCS_PORT=49451 bash ../test/e2e-attach.sh           # 32 / 6,失败 6 项全是 /__fs/mkdir 未实现
+OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 ```
+
+`config-e2e-run.js` 默认起 `node server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,
+同一批断言(鉴权顺序、键保留、权限、坏文件不改写)因此可逐项比对。
 
 `smoke.sh` 中按 `server.js` 文本做静态锁的断言读的仍是 Node 源码,与代理指向哪个端口无关,
 因此这部分不能用来区分两版实现;能区分的是 HTTP 契约断言。
@@ -82,5 +90,8 @@ OCS_PORT=49451 bash ../test/e2e-attach.sh           # 32 / 6,失败 6 项全是 
 - brotli 实现不同:同输入压出的字节数相差 3–13 B,解码后内容一致。
 - SSE 全链路(上游真返回 600 KB 图)只做了单元级验证(跨 chunk 行缓冲、摘图、帧边界);
   HTTP 级只覆盖真实事件流的透传(`e2e-stream`)。
-- 阶段 2 端点未实现;这些端点的 Node 侧断言(node `config-e2e-run.js`)无法在 Rust 上运行。
+- `POST /__update` 未实跑:它会真的升级 `opencode` 并重启服务,验证留到需要真更新时人工执行。
 - 没有提供 systemd 单元;并行运行需显式 `OCS_PORT=49451`。
+
+真面板经 `49451` 打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
+120 / 240 / 360 条时中位 6 / 8 / 11 ms,与 Node 版同量级。

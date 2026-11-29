@@ -106,18 +106,25 @@ function readJson(file) {
   const jsonAuth = { authorization: authHeader, 'content-type': 'application/json' };
 
   const port = await freePort();
-  const proxy = spawn(NODE, [path.join(ROOT, 'server.js')], {
-    env: Object.assign({}, process.env, {
-      PATH: bin + ':' + (process.env.PATH || ''),
-      OCS_PORT: String(port),
-      OCS_HOST: '127.0.0.1',
-      OCS_AUTH: auth,
-      OCS_ALLOW: '127.0.0.1',
-      OPENCODE_CONFIG_DIR: cfg,
-      OCS_UPLOAD_DIR: upload,
-    }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  // 默认跑 Node 版；OCS_SERVER_BIN 可指向另一份实现（例如 rust/target/release/ocs），
+  // 同一批断言因此也能用来比对新旧实现。环境变量、端口、临时目录的约定完全相同。
+  const serverCmd = process.env.OCS_SERVER_BIN || '';
+  const proxy = spawn(
+    serverCmd || NODE,
+    serverCmd ? [] : [path.join(ROOT, 'server.js')],
+    {
+      env: Object.assign({}, process.env, {
+        PATH: bin + ':' + (process.env.PATH || ''),
+        OCS_PORT: String(port),
+        OCS_HOST: '127.0.0.1',
+        OCS_AUTH: auth,
+        OCS_ALLOW: '127.0.0.1',
+        OPENCODE_CONFIG_DIR: cfg,
+        OCS_UPLOAD_DIR: upload,
+      }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
   let log = '';
   proxy.stdout.on('data', (c) => { log += c; });
   proxy.stderr.on('data', (c) => { log += c; });
