@@ -218,7 +218,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false };
+    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null };
     const server = http.createServer((req, res) => {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
@@ -292,6 +292,7 @@ function startUpstream() {
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/experimental/session/stats') {
+          state.statsTools = u.searchParams.get('tools');
           send(200, { data: { sessions: 3, prompts: 7, steps: 9, activeDays: 2, cost: { amount: 1.5 } } });
           return;
         }
@@ -890,6 +891,7 @@ async function waitReady(port, proc, timeoutMs) {
     const statusPage = await request(port, 'GET', '/status');
     ck('状态页 200', statusPage.status, 200);
     ckTrue('状态页显示统计', statusPage.raw.includes('会话数') && statusPage.raw.includes('>3<') && statusPage.raw.includes('$1.50'));
+    ck('状态页统计只要计数', upstream.state.statsTools, 'none');
     ckTrue('状态页显示配置摘要', statusPage.raw.includes('1 个 · 1 个模型') && statusPage.raw.includes('p/m1'));
     ckTrue('状态页显示 MCP 摘要', statusPage.raw.includes('2 个 · 1 已连接 · 1 异常'));
     ckTrue('状态页显示鉴权与目录', statusPage.raw.includes('鉴权') && statusPage.raw.includes('配置目录'));

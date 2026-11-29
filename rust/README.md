@@ -122,17 +122,21 @@ systemctl --user restart opencode-session-manager.service
 
 ```bash
 cargo test                                          # 102 项纯逻辑单测
-OCS_PORT=49450 bash ../test/smoke.sh                # 412 通过 / 0 失败
-OCS_PORT=49450 bash ../test/e2e-asks.sh             # 15 / 0
-OCS_PORT=49450 bash ../test/e2e-attach.sh           # 38 / 0
-OCS_PORT=49450 bash ../test/e2e-capabilities.sh     # 26 / 0
-OCS_PORT=49450 bash ../test/e2e-commands.sh         # 40 / 0
-OCS_PORT=49450 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
-OCS_PORT=49450 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
-OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 24 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 288 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 289 / 0
+OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
+OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
+OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
+OCS_PORT=49451 bash ../test/e2e-attach.sh           # 38 / 0
+OCS_PORT=49451 bash ../test/e2e-capabilities.sh     # 26 / 0
+OCS_PORT=49451 bash ../test/e2e-commands.sh         # 40 / 0
+OCS_PORT=49451 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
+OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 ```
+
+`smoke.sh` 与 `e2e-*.sh` 断言的是 SPA 的 DOM 与交互;面板在 49450 切成 SSR 后,这些套件
+改打 Node 版 `49451`,继续覆盖 `server.js`。SSR 页面由 `ssr-page-run.js`、`ssr-list-run.js`
+配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。
 
 `config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,
 同一批断言(鉴权顺序、键保留、权限、坏文件不改写)因此可逐项比对。

@@ -1,18 +1,12 @@
 {% extends "layout.html" %}
 {% block title %}会话 - OpenCode 会话管理器{% endblock %}
-{% block content %}
-<section class="card">
-{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
-{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
-<h1>会话 <span class="muted count">本页 {{ count }} 个</span></h1>
+{% block wrap_class %} wide{% endblock %}
+{% block subbar %}
+<div class="subbar">
 <form method="get" action="/" class="filters">
 {% if !project.is_empty() %}<input type="hidden" name="project" value="{{ project }}">{% endif %}
-<label>搜索
-<input type="search" name="q" value="{{ q }}" placeholder="标题关键字">
-</label>
-<label>目录
-<input type="text" name="dir" value="{{ dir }}" placeholder="/path/to/project">
-</label>
+<label>搜索 <input type="search" name="q" value="{{ q }}" placeholder="标题关键字"></label>
+<label>目录 <input type="text" name="dir" value="{{ dir }}" placeholder="/path/to/project"></label>
 <label>排序
 <select name="order">
 <option value="desc"{% if order == "desc" %} selected{% endif %}>最近更新</option>
@@ -20,26 +14,31 @@
 </select>
 </label>
 <label class="check"><input type="checkbox" name="archived" value="1"{% if archived %} checked{% endif %}> 只看已归档</label>
-<button type="submit">筛选</button>
+<button type="submit" class="primary">筛选</button>
 <a class="link" href="/">清除</a>
 </form>
-<p class="muted">
+<span class="hint">本页 {{ count }} 个</span>
 {% if archived %}<a href="{{ toggle_href }}">返回未归档</a>{% else %}<a href="{{ toggle_href }}">查看已归档</a>{% endif %}
-</p>
+</div>
+{% endblock %}
+{% block content %}
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
 {% if rows.is_empty() %}
 <p class="empty">没有匹配的会话。</p>
 {% else %}
+<div class="listpane">
 <table class="sessions">
 <thead>
-<tr><th>会话</th><th>更新</th><th>模型</th><th>状态</th><th>操作</th></tr>
+<tr><th>会话</th><th class="c-upd">更新</th><th class="c-model">模型</th><th class="c-state">状态</th><th class="c-ops">操作</th></tr>
 </thead>
 <tbody>
 {% for row in rows %}
 <tr{% if row.archived %} class="archived"{% endif %}>
-<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a><div class="muted small">{{ row.directory }}</div></td>
-<td class="muted small">{{ row.updated }}</td>
-<td class="muted small">{{ row.model }}</td>
-<td>
+<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a><div class="muted path">{{ row.directory }}</div></td>
+<td class="muted">{{ row.updated }}</td>
+<td class="muted model" title="{{ row.model }}">{{ row.model }}</td>
+<td class="statecol">
 {% if row.running %}<span class="badge run">运行中</span>{% endif %}
 {% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}
 {% if row.archived %}<span class="badge arch">已归档</span>{% endif %}
@@ -61,6 +60,7 @@
 {% endfor %}
 </tbody>
 </table>
+</div>
 {% endif %}
 {% if has_cursor || next_href.is_some() %}
 <nav class="pager">
@@ -72,5 +72,4 @@
 {% endmatch %}
 </nav>
 {% endif %}
-</section>
 {% endblock %}

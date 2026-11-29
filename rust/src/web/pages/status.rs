@@ -52,7 +52,8 @@ pub async fn handle(state: &AppState, query: &str) -> Response<Body> {
         match client::get_json(
             state,
             "/api/experimental/session/stats",
-            &[("tools", "summary")],
+            // summary 会汇总全部工具调用，实测 10 秒以上；面板只要计数与费用，用 none。
+            &[("tools", "none")],
         )
         .await
         {

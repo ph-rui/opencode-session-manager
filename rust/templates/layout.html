@@ -20,7 +20,8 @@
 <a href="/settings">设置</a>
 </nav>
 </header>
-<main class="wrap">
+{% block subbar %}{% endblock %}
+<main class="wrap{% block wrap_class %}{% endblock %}">
 {% block content %}{% endblock %}
 </main>
 </body>
