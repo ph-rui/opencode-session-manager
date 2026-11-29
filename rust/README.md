@@ -55,7 +55,20 @@ cargo build
 OCS_PORT=49452 OCS_ALLOW=127.0.0.0/8 ./target/debug/ocs
 ```
 
-49450 的单元执行 Rust 版;`public/` 保留给 Node 对照版,SSR 页面不引用其中的脚本。
+49450 的单元执行 Rust 版,面板入口已是 SSR 页面;`public/` 保留给 Node 对照版,
+SSR 页面不引用其中的脚本。
+
+切换与回退:
+
+```bash
+cd rust && cargo build --release
+install -m 755 target/release/ocs ~/.local/bin/ocs
+systemctl --user restart opencode-session-manager.service
+```
+
+回退有两种:把旧提交构建出的二进制装回同一路径再重启;或先
+`systemctl --user stop opencode-session-manager.service`,改用
+`opencode-session-manager-node.service`(Node 版,监听 `49451`)。
 
 环境变量与 Node 版一致:`OCS_PORT`、`OCS_HOST`、`OCS_AUTH`、`OCS_ALLOW`、
 `OPENCODE_CONFIG_DIR`、`OCS_UPLOAD_DIR`。新增 `OCS_PUBLIC_DIR`:不设时依次查「可执行文件
