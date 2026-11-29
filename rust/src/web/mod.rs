@@ -5,3 +5,4 @@
 
 pub mod csrf;
 pub mod forms;
+pub mod page;
