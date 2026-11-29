@@ -21,6 +21,7 @@ mod static_files;
 mod strip;
 mod update;
 mod util;
+mod web;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
