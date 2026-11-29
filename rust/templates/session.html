@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }} - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/">返回会话列表</a></p>
+<h1>{{ title }}</h1>
+<p class="muted small">{{ id }}</p>
+<dl class="meta">
+<dt>目录</dt><dd>{{ directory }}</dd>
+<dt>模型</dt><dd>{{ model }}</dd>
+<dt>智能体</dt><dd>{{ agent }}</dd>
+<dt>状态</dt><dd>{{ status }}</dd>
+<dt>创建</dt><dd>{{ created }}</dd>
+<dt>更新</dt><dd>{{ updated }}</dd>
+</dl>
+<p class="muted">消息视图尚未开放。</p>
+</section>
+{% endblock %}

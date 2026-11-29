@@ -168,7 +168,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('含标题', home.raw.includes('OpenCode 会话管理器'));
     ckTrue('含样式表链接', home.raw.includes('/ssr.css'));
     ckTrue('页面无 script', !home.raw.includes('<script'));
-    ckTrue('含状态卡', home.raw.includes('上游可用'));
+    ckTrue('空列表有提示', home.raw.includes('没有匹配的会话'));
 
     /* 2. 首次访问下发 CSRF cookie */
     const csrf = cookieValue(home, 'ocs_csrf');
@@ -185,9 +185,7 @@ async function waitReady(port, proc, timeoutMs) {
     ck('GET /ssr.css 状态', css.status, 200);
     ckTrue('样式表类型', String(css.headers['content-type']).startsWith('text/css'));
 
-    /* 5. 偏好表单 */
-    const formToken = (home.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
-    ckTrue('首页表单带 CSRF 字段', !!formToken && formToken === csrf);
+    /* 5. 偏好表单（令牌取自 cookie） */
     const setPref = await request(port, 'POST', '/prefs/thinking', {
       headers: {
         cookie: 'ocs_csrf=' + csrf,
@@ -230,13 +228,6 @@ async function waitReady(port, proc, timeoutMs) {
     });
     ck('缺 Origin 403', noOrigin.status, 403);
 
-    /* 9. 上游不可用 */
-    await new Promise((r) => upstream.close(r));
-    const down = await request(port, 'GET', '/');
-    ck('上游停止后仍返回页面', down.status, 200);
-    ckTrue('提示不可用', down.raw.includes('上游不可用'));
-    ckTrue('提供重试链接', down.raw.includes('重试'));
-
     /* 10. Basic 鉴权 */
     const authPort = await freePort();
     authProc = startProxy(Object.assign({}, baseEnv, {
@@ -251,6 +242,13 @@ async function waitReady(port, proc, timeoutMs) {
       headers: { authorization: 'Basic ' + Buffer.from('u:p').toString('base64') },
     });
     ck('认证后 200', basic.status, 200);
+    /* 9. 上游不可用 */
+    await new Promise((r) => upstream.close(r));
+    const down = await request(port, 'GET', '/');
+    ck('上游停止后返回 502', down.status, 502);
+    ckTrue('提示读取失败', down.raw.includes('读取会话失败'));
+    ckTrue('提供重试链接', down.raw.includes('重试'));
+
   } catch (e) {
     fail++;
     console.log('FAIL: 未捕获错误 — ' + (e && e.message ? e.message : e));

@@ -6,9 +6,11 @@
 pub mod client;
 pub mod csrf;
 pub mod forms;
+pub mod list_query;
 pub mod page;
 pub mod pages;
 pub mod render;
+pub mod sessions;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, Request, Response, StatusCode};
@@ -70,9 +72,12 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     match (method.as_str(), path.as_str()) {
-        ("GET", "/") => pages::home::handle(state, req.headers()).await,
+        ("GET", "/") => pages::list::handle(state, req).await,
         ("GET", "/ssr.css") => render::css(),
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
+        ("GET", p) if p.starts_with("/s/") => {
+            pages::session::handle(state, &p["/s/".len()..]).await
+        }
         _ => render::error(
             StatusCode::NOT_FOUND,
             "页面不存在",

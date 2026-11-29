@@ -1,0 +1,60 @@
+{% extends "layout.html" %}
+{% block title %}会话 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<h1>会话 <span class="muted count">本页 {{ count }} 个</span></h1>
+<form method="get" action="/" class="filters">
+{% if !project.is_empty() %}<input type="hidden" name="project" value="{{ project }}">{% endif %}
+<label>搜索
+<input type="search" name="q" value="{{ q }}" placeholder="标题关键字">
+</label>
+<label>目录
+<input type="text" name="dir" value="{{ dir }}" placeholder="/path/to/project">
+</label>
+<label>排序
+<select name="order">
+<option value="desc"{% if order == "desc" %} selected{% endif %}>最近更新</option>
+<option value="asc"{% if order == "asc" %} selected{% endif %}>最早更新</option>
+</select>
+</label>
+<label class="check"><input type="checkbox" name="archived" value="1"{% if archived %} checked{% endif %}> 只看已归档</label>
+<button type="submit">筛选</button>
+<a class="link" href="/">清除</a>
+</form>
+<p class="muted">
+{% if archived %}<a href="{{ toggle_href }}">返回未归档</a>{% else %}<a href="{{ toggle_href }}">查看已归档</a>{% endif %}
+</p>
+{% if rows.is_empty() %}
+<p class="empty">没有匹配的会话。</p>
+{% else %}
+<table class="sessions">
+<thead>
+<tr><th>会话</th><th>更新</th><th>模型</th><th>状态</th></tr>
+</thead>
+<tbody>
+{% for row in rows %}
+<tr{% if row.archived %} class="archived"{% endif %}>
+<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a><div class="muted small">{{ row.directory }}</div></td>
+<td class="muted small">{{ row.updated }}</td>
+<td class="muted small">{{ row.model }}</td>
+<td>
+{% if row.running %}<span class="badge run">运行中</span>{% endif %}
+{% if row.archived %}<span class="badge arch">已归档</span>{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if has_cursor || next_href.is_some() %}
+<nav class="pager">
+{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
+{% match next_href %}
+{% when Some with (href) %}
+<a href="{{ href }}">下一页</a>
+{% when None %}
+{% endmatch %}
+</nav>
+{% endif %}
+</section>
+{% endblock %}
