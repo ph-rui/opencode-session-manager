@@ -1,0 +1,40 @@
+[package]
+name = "opencode-session-manager"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "跨工程查看与管理 OpenCode 会话的本地 Web 面板（Rust 并行实现，实验）"
+
+[[bin]]
+name = "ocs"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "macros"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "fs",
+    "time",
+    "process",
+    "io-util",
+    "sync",
+    "signal",
+] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "stream",
+    "http2",
+] }
+futures-util = "0.3"
+bytes = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
+flate2 = "1"
+brotli = "7"
+percent-encoding = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -544,6 +544,24 @@ worktree 已经覆盖「在 `+ 新建` 里新建」(§8.56)与 `/worktrees` 的�
 系统的文件/相册选择器)、以及给「只靠悬停才显示」的元素补常驻样式(核实过:仓库里没有这类元素,
 `hover` 只改颜色不改可见性)。
 
+## Rust 并行实现(实验,阶段 1)
+
+`rust/` 下是同一面板的 Rust 实现,与 Node 版**并行**运行,不替换默认入口:共用 `public/`、
+`service.json`、`cli.json` 与同一个 OpenCode 服务。
+
+```bash
+cd rust
+cargo build --release
+OCS_PORT=49451 ./target/release/ocs
+```
+
+阶段 1 覆盖静态托管、`/api/*` 透明代理、SSE 按行改写、Basic 鉴权、来源白名单、`/__health`、
+附件暂存目录;`/__config/diffs` 的 PATCH、更新检查、更新说明、`/__fs/mkdir` 留到阶段 2,当前返回 `501`。
+
+本机实测(同一 OpenCode 服务):空闲 RSS 5.2 MB(Node 版 108.7 MB);`smoke.sh` 412 通过、0 失败;
+`e2e-attach` 的 6 项失败全部来自未实现的 `/__fs/mkdir`。模块映射、逐项测试结果与已知差异见
+[`rust/README.md`](rust/README.md)。
+
 ## 测试
 
 前置:OpenCode 服务已运行,且本代理已启动。凭据从 `~/.config/opencode-session-manager/env` 读取(可用 `OCS_AUTH` 覆盖)。
