@@ -477,3 +477,104 @@ pre.code {
   overflow-wrap: anywhere;
   overflow-x: auto;
 }
+
+.flash {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.flash.ok {
+  color: var(--ok);
+}
+
+.flash.bad {
+  color: var(--bad);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0 8px;
+}
+
+.actions form {
+  margin: 0;
+}
+
+button,
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button:hover,
+.link:hover {
+  border-color: var(--accent);
+}
+
+button.danger,
+.link.danger {
+  color: var(--bad);
+}
+
+.act-more {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.act-more summary {
+  min-height: 36px;
+  padding: 8px 10px;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.act-more form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.act-more label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.act-more input {
+  min-width: 320px;
+}
+
+.confirm {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 16px;
+}
+
+@media (max-width: 640px) {
+  .act-more input {
+    min-width: 0;
+    width: 100%;
+  }
+}

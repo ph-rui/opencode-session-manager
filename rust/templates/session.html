@@ -3,6 +3,8 @@
 {% block content %}
 <section class="card">
 <p class="muted"><a href="/">返回会话列表</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
 <h1>{{ title }}</h1>
 <p class="muted small">{{ id }}</p>
 <details class="meta-box">
@@ -15,6 +17,30 @@
 <dt>创建</dt><dd>{{ created }}</dd>
 <dt>更新</dt><dd>{{ updated }}</dd>
 </dl>
+</details>
+<div class="actions">
+{% if running %}
+<form method="post" action="/s/{{ id }}/interrupt"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">中断</button></form>
+{% endif %}
+<form method="post" action="/s/{{ id }}/compact"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">压缩上下文</button></form>
+<form method="post" action="/s/{{ id }}/undo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">撤销</button></form>
+<form method="post" action="/s/{{ id }}/redo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">重做</button></form>
+<form method="post" action="/s/{{ id }}/fork"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">分叉</button></form>
+<form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{% if archived %}取消归档{% else %}归档{% endif %}</button></form>
+<a class="link danger" href="/s/{{ id }}/delete">删除</a>
+</div>
+<details class="act-more">
+<summary>改名与移动</summary>
+<form method="post" action="/s/{{ id }}/rename">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>标题 <input type="text" name="title" value="{{ title }}" maxlength="200"></label>
+<button type="submit">改名</button>
+</form>
+<form method="post" action="/s/{{ id }}/move">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>目录 <input type="text" name="directory" value="{{ directory }}"></label>
+<button type="submit">移动</button>
+</form>
 </details>
 <p class="muted small">差异视图：
 {% if diff_split %}并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ split_href }}">并排</a> · 统一{% endif %}

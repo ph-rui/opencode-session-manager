@@ -2,6 +2,8 @@
 {% block title %}会话 - OpenCode 会话管理器{% endblock %}
 {% block content %}
 <section class="card">
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
 <h1>会话 <span class="muted count">本页 {{ count }} 个</span></h1>
 <form method="get" action="/" class="filters">
 {% if !project.is_empty() %}<input type="hidden" name="project" value="{{ project }}">{% endif %}

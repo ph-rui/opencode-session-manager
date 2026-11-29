@@ -25,6 +25,8 @@ pub struct ListPage<'a> {
     pub latest_href: String,
     pub toggle_href: String,
     pub has_cursor: bool,
+    pub flash_ok: String,
+    pub flash_err: String,
 }
 
 pub struct RowView {
@@ -38,7 +40,11 @@ pub struct RowView {
 }
 
 pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
-    let params = ListParams::from_query(req.uri().query().unwrap_or(""));
+    let query = req.uri().query().unwrap_or("").to_string();
+    let params = ListParams::from_query(&query);
+    let pairs = crate::web::forms::parse_urlencoded(query.as_bytes());
+    let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
+    let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
     let retry = list_href(&params, &[]);
     let query = params.upstream_query();
     let refs: Vec<(&str, &str)> = query
@@ -91,6 +97,8 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         latest_href,
         toggle_href,
         has_cursor: params.cursor.is_some(),
+        flash_ok,
+        flash_err,
     };
     match page.render() {
         Ok(html) => {

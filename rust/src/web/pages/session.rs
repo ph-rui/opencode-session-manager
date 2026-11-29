@@ -35,6 +35,11 @@ pub struct SessionPage {
     pub diff_split: bool,
     pub unified_href: String,
     pub split_href: String,
+    pub archived: bool,
+    pub running: bool,
+    pub csrf: String,
+    pub flash_ok: String,
+    pub flash_err: String,
 }
 
 pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
@@ -61,6 +66,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         _ => forms::cookie(headers, "ocs_thinking").as_deref() == Some("hide"),
     };
     let diff_split = forms::field(&pairs, "diff") == Some("split");
+    let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
+    let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
 
     let path = format!("/api/session/{id}");
     let info = match client::get_json(state, &path, &[]).await {
@@ -179,6 +186,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     } else {
         "空闲"
     };
+    let token = csrf_token(headers);
+    let at_root = row.archived;
+    let running = row.running;
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -196,10 +206,14 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         diff_split,
         unified_href,
         split_href,
+        archived: at_root,
+        running,
+        csrf: token.value.clone(),
+        flash_ok,
+        flash_err,
     };
     match page.render() {
         Ok(html) => {
-            let token = csrf_token(headers);
             let cookies = if token.set_cookie {
                 vec![csrf_cookie(&token.value)]
             } else {

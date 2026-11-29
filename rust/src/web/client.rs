@@ -38,6 +38,7 @@ impl fmt::Display for UpstreamError {
 }
 
 /// 按给定地址与密码请求上游 JSON。
+#[cfg(test)]
 pub async fn fetch_json(
     client: &reqwest::Client,
     base: &str,
@@ -46,11 +47,38 @@ pub async fn fetch_json(
     query: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<Value, UpstreamError> {
+    fetch_request(
+        client,
+        base,
+        password,
+        &reqwest::Method::GET,
+        path,
+        query,
+        None,
+        timeout,
+    )
+    .await
+}
+
+/// 带方法、可选 JSON 请求体的上游调用。204 与空响应统一返回 `Value::Null`。
+pub async fn fetch_request(
+    client: &reqwest::Client,
+    base: &str,
+    password: &str,
+    method: &reqwest::Method,
+    path: &str,
+    query: &[(&str, &str)],
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Value, UpstreamError> {
     let url = format!("{base}{}", query_url(path, query));
     let auth = discover::auth_header(&Some(password.to_string()));
-    let mut request = client.get(&url).timeout(timeout);
+    let mut request = client.request(method.clone(), &url).timeout(timeout);
     if let Ok(value) = HeaderValue::from_str(&auth) {
         request = request.header(AUTHORIZATION, value);
+    }
+    if let Some(body) = body {
+        request = request.json(body);
     }
     let response = match request.send().await {
         Ok(r) => r,
@@ -62,9 +90,30 @@ pub async fn fetch_json(
         let trimmed: String = text.chars().take(500).collect();
         return Err(UpstreamError::Status(status.as_u16(), trimmed));
     }
-    match response.json::<Value>().await {
-        Ok(v) => Ok(v),
-        Err(e) => Err(UpstreamError::Unavailable(format!("解析响应失败: {e}"))),
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let text = match response.text().await {
+        Ok(text) => text,
+        Err(e) => return Err(UpstreamError::Unavailable(format!("读取响应失败: {e}"))),
+    };
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str::<Value>(&text)
+        .map_err(|e| UpstreamError::Unavailable(format!("解析响应失败: {e}")))
+}
+
+async fn target(state: &AppState, refresh: bool) -> Result<(String, String), UpstreamError> {
+    let snapshot = state.discovery.ensure(refresh).await;
+    match (&snapshot.base, &snapshot.password) {
+        (Some(base), Some(password)) => Ok((base.clone(), password.clone())),
+        _ => Err(UpstreamError::Unavailable(
+            snapshot
+                .error
+                .clone()
+                .unwrap_or_else(|| "未发现 OpenCode 服务或缺失密码".to_string()),
+        )),
     }
 }
 
@@ -74,43 +123,52 @@ pub async fn get_json(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<Value, UpstreamError> {
-    let snapshot = state.discovery.ensure(false).await;
-    let (base, password) = match (&snapshot.base, &snapshot.password) {
-        (Some(base), Some(password)) => (base.clone(), password.clone()),
-        _ => {
-            return Err(UpstreamError::Unavailable(
-                snapshot
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "未发现 OpenCode 服务或缺失密码".to_string()),
-            ))
-        }
-    };
+    send_with_retry(state, reqwest::Method::GET, path, query, None).await
+}
+
+/// 写操作：POST / PATCH / DELETE。401 时与 GET 一样重读密码重试一次。
+pub async fn send_json(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, UpstreamError> {
+    send_with_retry(state, method, path, &[], body.as_ref()).await
+}
+
+async fn send_with_retry(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    query: &[(&str, &str)],
+    body: Option<&Value>,
+) -> Result<Value, UpstreamError> {
+    let (base, password) = target(state, false).await?;
     let query_owned: Vec<(&str, &str)> = query.to_vec();
-    match fetch_json(
+    match fetch_request(
         &state.client,
         &base,
         &password,
+        &method,
         path,
         &query_owned,
+        body,
         UPSTREAM_TIMEOUT,
     )
     .await
     {
         Err(UpstreamError::Status(401, _)) => {
-            let snapshot = state.discovery.ensure(true).await;
-            let (Some(base), Some(password)) = (&snapshot.base, &snapshot.password) else {
-                return Err(UpstreamError::Unavailable(
-                    "上游鉴权失败，重新发现服务后仍不可用".to_string(),
-                ));
-            };
-            let (base, password) = (base.clone(), password.clone());
-            fetch_json(
+            let (base, password) = target(state, true).await.map_err(|_| {
+                UpstreamError::Unavailable("上游鉴权失败，重新发现服务后仍不可用".to_string())
+            })?;
+            fetch_request(
                 &state.client,
                 &base,
                 &password,
+                &method,
                 path,
                 &query_owned,
+                body,
                 UPSTREAM_TIMEOUT,
             )
             .await

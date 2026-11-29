@@ -71,6 +71,19 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
     }
 }
 
+/// 读取动作结果提示，超过 300 字符截断，避免把上游正文整段塞进页面。
+pub fn flash(pairs: &[(String, String)], name: &str) -> Option<String> {
+    let value = forms::field(pairs, name)?;
+    if value.is_empty() {
+        return None;
+    }
+    let mut out: String = value.chars().take(300).collect();
+    if value.chars().count() > 300 {
+        out.push('…');
+    }
+    Some(out)
+}
+
 pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
@@ -78,12 +91,29 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
         ("GET", "/") => pages::list::handle(state, req).await,
         ("GET", "/ssr.css") => render::css(),
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
+        ("POST", p) if p.starts_with("/s/") => {
+            let segments: Vec<&str> = p["/s/".len()..].split('/').collect();
+            match segments.as_slice() {
+                [session_id, action] => {
+                    pages::actions::handle(state, session_id, action, req).await
+                }
+                _ => render::error(
+                    StatusCode::NOT_FOUND,
+                    "页面不存在",
+                    &format!("没有 {p} 这个页面。"),
+                    Some("/"),
+                ),
+            }
+        }
         ("GET", p) if p.starts_with("/s/") => {
             let query = req.uri().query().unwrap_or("").to_string();
             let segments: Vec<&str> = p["/s/".len()..].split('/').collect();
             match segments.as_slice() {
                 [session_id] => {
                     pages::session::handle(state, session_id, &query, req.headers()).await
+                }
+                [session_id, "delete"] => {
+                    pages::actions::confirm(state, session_id, req.headers()).await
                 }
                 [session_id, "part", message_id, index] => {
                     pages::part::handle(state, session_id, message_id, index).await

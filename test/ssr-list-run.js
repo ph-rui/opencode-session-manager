@@ -177,60 +177,77 @@ const MSG_OLD = {
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '' };
+    const state = { lastQuery: '', lastRequest: null, force409: false };
     const server = http.createServer((req, res) => {
-      const u = new URL(req.url, 'http://x');
-      state.lastQuery = u.search;
-      if (u.pathname === '/api/session') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const u = new URL(req.url, 'http://x');
         const p = u.searchParams;
-        const archived = p.get('archived') === 'true';
-        let list = SESSIONS.filter((s) => !s.parentID && !!s.time.archived === archived);
-        const search = (p.get('search') || '').toLowerCase();
-        if (search) list = list.filter((s) => String(s.title || '').toLowerCase().includes(search));
-        const dir = p.get('directory');
-        if (dir) list = list.filter((s) => s.location && s.location.directory === dir);
-        const order = p.get('order') || 'desc';
-        list.sort((a, b) => (order === 'asc' ? a.time.updated - b.time.updated : b.time.updated - a.time.updated));
-        let next = null;
-        if (p.get('cursor') === 'p2') {
-          list = list.slice(2);
-        } else if (!p.get('cursor') && list.length > 2) {
-          next = 'p2';
-          list = list.slice(0, 2);
-        }
-        const body = { data: list };
-        if (next) body.cursor = { next };
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(body));
-        return;
-      }
-      if (u.pathname === '/api/session/ses_a1/message') {
-        const body = u.searchParams.get('cursor') === 'older'
-          ? { data: [MSG_OLD] }
-          : { data: [MSG_ASSISTANT, MSG_USER], cursor: { next: 'older' } };
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(body));
-        return;
-      }
-      if (u.pathname === '/api/session/ses_a1/message/msg_a') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ data: MSG_ASSISTANT }));
-        return;
-      }
-      const m = u.pathname.match(/^\/api\/session\/([^/]+)$/);
-      if (m) {
-        const s = SESSIONS.find((x) => x.id === m[1]);
-        if (!s) {
-          res.writeHead(404, { 'content-type': 'application/json' });
-          res.end('{"error":"not found"}');
+        const bodyText = Buffer.concat(chunks).toString('utf8');
+        state.lastQuery = u.search;
+        state.lastRequest = { method: req.method, path: u.pathname, query: u.search, body: bodyText };
+        const send = (code, obj) => {
+          res.writeHead(code, { 'content-type': 'application/json' });
+          res.end(obj === undefined ? '' : JSON.stringify(obj));
+        };
+        const sessionMatch = u.pathname.match(/^\/api\/session\/([^/]+)$/);
+        if (req.method === 'DELETE' && sessionMatch) { send(204); return; }
+        if (req.method === 'PATCH' && sessionMatch) { send(204); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/interrupt') { send(200, {}); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/compact') {
+          if (state.force409) send(409, { error: 'busy' });
+          else send(200, {});
           return;
         }
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ data: s }));
-        return;
-      }
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end('{}');
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/revert/stage') { send(200, {}); return; }
+        if (req.method === 'DELETE' && u.pathname === '/api/session/ses_a1/revert') { send(204); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/move') { send(204); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/fork') { send(200, { data: { id: 'ses_fork1' } }); return; }
+        if (u.pathname === '/api/session/ses_a1/message') {
+          const body = p.get('cursor') === 'older'
+            ? { data: [MSG_OLD] }
+            : { data: [MSG_ASSISTANT, MSG_USER], cursor: { next: 'older' } };
+          send(200, body);
+          return;
+        }
+        if (u.pathname === '/api/session/ses_a1/message/msg_a') {
+          send(200, { data: MSG_ASSISTANT });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/session') {
+          const archived = p.get('archived') === 'true';
+          let list = SESSIONS.filter((x) => !x.parentID && !!x.time.archived === archived);
+          const search = (p.get('search') || '').toLowerCase();
+          if (search) list = list.filter((x) => String(x.title || '').toLowerCase().includes(search));
+          const dir = p.get('directory');
+          if (dir) list = list.filter((x) => x.location && x.location.directory === dir);
+          const order = p.get('order') || 'desc';
+          list.sort((a, b) => (order === 'asc' ? a.time.updated - b.time.updated : b.time.updated - a.time.updated));
+          let next = null;
+          if (p.get('cursor') === 'p2') {
+            list = list.slice(2);
+          } else if (!p.get('cursor') && list.length > 2) {
+            next = 'p2';
+            list = list.slice(0, 2);
+          }
+          const body = { data: list };
+          if (next) body.cursor = { next };
+          send(200, body);
+          return;
+        }
+        const m = u.pathname.match(/^\/api\/session\/([^/]+)$/);
+        if (m && req.method === 'GET') {
+          const item = SESSIONS.find((x) => x.id === m[1]);
+          if (!item) {
+            send(404, { error: 'not found' });
+            return;
+          }
+          send(200, { data: item });
+          return;
+        }
+        send(404, {});
+      });
     });
     server.listen(0, '127.0.0.1', () => resolve({ server, state }));
   });
@@ -406,7 +423,102 @@ async function waitReady(port, proc, timeoutMs) {
     const badId = await request(port, 'GET', '/s/..%2Fetc');
     ck('非法 ID 404', badId.status, 404);
 
-    /* 12. 上游不可用 */
+    /* 12. 会话动作 */
+    const token = (convo.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
+    ckTrue('会话页带 CSRF 字段', !!token);
+    ckTrue('运行中会话显示中断按钮', convo.raw.includes('/s/ses_a1/interrupt'));
+    const cookie = 'ocs_csrf=' + token;
+    const form = (extra) => {
+      const parts = ['csrf=' + encodeURIComponent(token)];
+      for (const k of Object.keys(extra || {})) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(extra[k]));
+      return parts.join('&');
+    };
+    const act = (path, extra) => request(port, 'POST', path, {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form(extra),
+    });
+
+    const noCsrf = await request(port, 'POST', '/s/ses_a1/interrupt', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: '',
+    });
+    ck('缺 CSRF 的动作 403', noCsrf.status, 403);
+    const crossSite = await request(port, 'POST', '/s/ses_a1/interrupt', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://evil.example', cookie },
+      body: form(),
+    });
+    ck('跨站动作 403', crossSite.status, 403);
+
+    const interrupt = await act('/s/ses_a1/interrupt');
+    ck('中断 303', interrupt.status, 303);
+    ckTrue('中断回到会话页', interrupt.headers.location.startsWith('/s/ses_a1?ok='));
+    ck('中断调用上游', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'POST /api/session/ses_a1/interrupt');
+
+    const compact = await act('/s/ses_a1/compact');
+    ck('压缩 303', compact.status, 303);
+    ck('压缩请求体', upstream.state.lastRequest.body, '{}');
+
+    const undo = await act('/s/ses_a1/undo');
+    ck('撤销 303', undo.status, 303);
+    ck('撤销打到 stage', upstream.state.lastRequest.path, '/api/session/ses_a1/revert/stage');
+    const undoBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('撤销用最后一条用户消息', undoBody.messageID, 'msg_u');
+    ck('撤销同时还原文件', undoBody.files, true);
+
+    const redo = await act('/s/ses_a1/redo');
+    ck('重做 303', redo.status, 303);
+    ck('重做发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/session/ses_a1/revert');
+
+    const rename = await act('/s/ses_a1/rename', { title: '新标题' });
+    ck('改名 303', rename.status, 303);
+    ck('改名发 PATCH', upstream.state.lastRequest.method, 'PATCH');
+    ck('改名请求体', JSON.parse(upstream.state.lastRequest.body).title, '新标题');
+
+    upstream.state.lastRequest = null;
+    const badRename = await act('/s/ses_a1/rename', { title: '   ' });
+    ck('空标题被拒', badRename.status, 303);
+    ckTrue('空标题有错误提示', badRename.headers.location.includes('err='));
+    ck('空标题不打上游', upstream.state.lastRequest, null);
+
+    const badMove = await act('/s/ses_a1/move', { directory: 'relative/path' });
+    ckTrue('相对目录被拒', badMove.headers.location.includes('err='));
+    const move = await act('/s/ses_a1/move', { directory: '/tmp/new-dir' });
+    ck('移动 303', move.status, 303);
+    ck('移动请求体', JSON.parse(upstream.state.lastRequest.body).directory, '/tmp/new-dir');
+
+    await act('/s/ses_a1/archive');
+    ck('归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, true);
+    await act('/s/ses_a1/unarchive');
+    ck('取消归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, false);
+
+    const fork = await act('/s/ses_a1/fork');
+    ck('分叉 303', fork.status, 303);
+    ckTrue('分叉跳到新会话', fork.headers.location.startsWith('/s/ses_fork1?ok='));
+
+    upstream.state.force409 = true;
+    const busy = await act('/s/ses_a1/compact');
+    ckTrue('409 转成错误提示', busy.headers.location.includes('err='));
+    ckTrue('409 提示会话正忙', decodeURIComponent(busy.headers.location).includes('会话正忙'));
+    upstream.state.force409 = false;
+
+    const confirmPage = await request(port, 'GET', '/s/ses_a1/delete');
+    ck('删除确认页 200', confirmPage.status, 200);
+    ckTrue('确认页含会话标题', confirmPage.raw.includes('Alpha 会话'));
+    ckTrue('确认页表单指向删除', confirmPage.raw.includes('/s/ses_a1/delete'));
+    const deleted = await act('/s/ses_a1/delete');
+    ck('删除 303 回列表', deleted.headers.location, '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
+    ck('删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/session/ses_a1');
+
+    const listFlash = await request(port, 'GET', '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
+    ckTrue('列表显示成功提示', listFlash.raw.includes('已删除会话'));
+    const sessionFlash = await request(port, 'GET', '/s/ses_a1?err=%E4%BC%9A%E8%AF%9D%E6%AD%A3%E5%BF%99');
+    ckTrue('会话页显示错误提示', sessionFlash.raw.includes('会话正忙') && sessionFlash.raw.includes('flash bad'));
+
+    /* 13. 上游不可用 */
     await new Promise((r) => upstream.server.close(r));
     const down = await request(port, 'GET', '/');
     ck('上游停止后 502', down.status, 502);

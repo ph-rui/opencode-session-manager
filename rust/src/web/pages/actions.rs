@@ -1,0 +1,366 @@
+//! 会话动作：中断、压缩、撤销/重做、改名、移动、归档、删除、分叉。
+//!
+//! 全部走表单 POST，先校验同源与 CSRF，再以服务端身份调用上游。结果用 303 重定向
+//! 回会话页（删除回列表），`ok` / `err` 查询参数由页面顶部提示。
+
+use askama::Template;
+use axum::body::{to_bytes, Body};
+use axum::http::header::LOCATION;
+use axum::http::{Request, Response, StatusCode};
+use serde_json::{json, Value};
+
+use crate::web::client::{self, UpstreamError};
+use crate::web::page::query_url;
+use crate::web::render;
+use crate::web::sessions::valid_session_id;
+use crate::web::{csrf, forms, same_origin};
+use crate::AppState;
+
+const BODY_LIMIT: usize = 64 * 1024;
+const FLASH_MAX: usize = 300;
+const TITLE_MAX: usize = 200;
+const DIR_MAX: usize = 4096;
+
+const ACTIONS: &[&str] = &[
+    "interrupt",
+    "compact",
+    "undo",
+    "redo",
+    "rename",
+    "move",
+    "archive",
+    "unarchive",
+    "fork",
+    "delete",
+];
+
+#[derive(Template)]
+#[template(path = "confirm_delete.html")]
+pub struct ConfirmDeletePage {
+    pub id: String,
+    pub title: String,
+    pub csrf: String,
+}
+
+enum Done {
+    /// 回到会话页。
+    Stay(String),
+    /// 回到列表页。
+    List(String),
+    /// 跳到另一个会话（分叉）。
+    Session(String, String),
+}
+
+pub async fn handle(
+    state: &AppState,
+    session_id: &str,
+    action: &str,
+    req: Request<Body>,
+) -> Response<Body> {
+    if !valid_session_id(session_id) || !ACTIONS.contains(&action) {
+        return render::error(
+            StatusCode::NOT_FOUND,
+            "页面不存在",
+            "未知的会话动作。",
+            Some("/"),
+        );
+    }
+    let headers = req.headers().clone();
+    let (_, body) = req.into_parts();
+    let body = match to_bytes(body, BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(_) => {
+            return render::error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "请求体过大",
+                "表单内容超过 64 KB。",
+                Some(&format!("/s/{session_id}")),
+            )
+        }
+    };
+    let pairs = forms::parse_urlencoded(&body);
+    let token = forms::field(&pairs, "csrf").unwrap_or("");
+    let cookie = forms::cookie(&headers, "ocs_csrf");
+    if !same_origin(&headers) || !csrf::valid(cookie.as_deref(), token) {
+        return render::error(
+            StatusCode::FORBIDDEN,
+            "请求被拒绝",
+            "同源校验或 CSRF 令牌无效。请返回上一页重新提交。",
+            Some(&format!("/s/{session_id}")),
+        );
+    }
+
+    match run(state, session_id, action, &pairs).await {
+        Ok(Done::Stay(message)) => redirect(&format!("/s/{session_id}"), Some(&message), None),
+        Ok(Done::List(message)) => redirect("/", Some(&message), None),
+        Ok(Done::Session(id, message)) => redirect(&format!("/s/{id}"), Some(&message), None),
+        Err(message) => redirect(
+            &format!("/s/{session_id}"),
+            None,
+            Some(&cap_chars(&message)),
+        ),
+    }
+}
+
+pub async fn confirm(state: &AppState, session_id: &str, headers: &axum::http::HeaderMap) -> Response<Body> {
+    if !valid_session_id(session_id) {
+        return not_found();
+    }
+    let value = match client::get_json(state, &format!("/api/session/{session_id}"), &[]).await {
+        Ok(value) => value,
+        Err(UpstreamError::Status(404, _)) => return not_found(),
+        Err(e) => {
+            return render::error(
+                StatusCode::BAD_GATEWAY,
+                "读取会话失败",
+                &e.to_string(),
+                Some("/"),
+            )
+        }
+    };
+    let Some(info) = value.get("data").filter(|v| v.is_object()) else {
+        return not_found();
+    };
+    let title = info
+        .get("title")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("(无标题)");
+    let token = crate::web::csrf_token(headers);
+    let page = ConfirmDeletePage {
+        id: session_id.to_string(),
+        title: title.to_string(),
+        csrf: token.value.clone(),
+    };
+    match page.render() {
+        Ok(html) => {
+            let cookies = if token.set_cookie {
+                vec![crate::web::csrf_cookie(&token.value)]
+            } else {
+                Vec::new()
+            };
+            render::page_with_cookies(StatusCode::OK, html, &cookies)
+        }
+        Err(e) => render::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "模板渲染失败",
+            &e.to_string(),
+            Some(&format!("/s/{session_id}")),
+        ),
+    }
+}
+
+async fn run(
+    state: &AppState,
+    id: &str,
+    action: &str,
+    pairs: &[(String, String)],
+) -> Result<Done, String> {
+    match action {
+        "interrupt" => {
+            post(state, &format!("/api/session/{id}/interrupt"), None)
+                .await
+                .map_err(|e| format!("中断失败：{e}"))?;
+            Ok(Done::Stay("已请求中断".to_string()))
+        }
+        "compact" => match post(state, &format!("/api/session/{id}/compact"), Some(json!({}))).await
+        {
+            Ok(_) => Ok(Done::Stay("已请求压缩上下文".to_string())),
+            Err(UpstreamError::Status(409, _)) => Err("会话正忙，暂不能压缩".to_string()),
+            Err(e) => Err(format!("压缩失败：{e}")),
+        },
+        "undo" => {
+            let message_id = last_user_message(state, id).await?;
+            let body = json!({ "messageID": message_id, "files": true });
+            match post(state, &format!("/api/session/{id}/revert/stage"), Some(body)).await {
+                Ok(_) => Ok(Done::Stay("已撤销到最后一条用户消息".to_string())),
+                Err(UpstreamError::Status(409, _)) => Err("会话正忙，暂不能撤销".to_string()),
+                Err(e) => Err(format!("撤销失败：{e}")),
+            }
+        }
+        "redo" => {
+            let method = reqwest::Method::DELETE;
+            match client::send_json(state, method, &format!("/api/session/{id}/revert"), None).await {
+                Ok(_) => Ok(Done::Stay("已重做撤销的改动".to_string())),
+                Err(UpstreamError::Status(409, _)) => Err("没有可重做的撤销".to_string()),
+                Err(e) => Err(format!("重做失败：{e}")),
+            }
+        }
+        "rename" => {
+            let title = forms::field(pairs, "title").unwrap_or("").trim();
+            if title.is_empty() {
+                return Err("标题不能为空".to_string());
+            }
+            if title.chars().count() > TITLE_MAX {
+                return Err(format!("标题不能超过 {TITLE_MAX} 个字符"));
+            }
+            patch(state, id, json!({ "title": title }))
+                .await
+                .map_err(|e| format!("改名失败：{e}"))?;
+            Ok(Done::Stay("已改名".to_string()))
+        }
+        "move" => {
+            let directory = forms::field(pairs, "directory").unwrap_or("").trim();
+            if !directory.starts_with('/') {
+                return Err("目标目录必须是绝对路径".to_string());
+            }
+            if directory.chars().count() > DIR_MAX {
+                return Err("目标目录过长".to_string());
+            }
+            post(
+                state,
+                &format!("/api/session/{id}/move"),
+                Some(json!({ "directory": directory })),
+            )
+            .await
+            .map_err(|e| format!("移动失败：{e}"))?;
+            Ok(Done::Stay("已移动会话".to_string()))
+        }
+        "archive" | "unarchive" => {
+            let archived = action == "archive";
+            patch(state, id, json!({ "archived": archived }))
+                .await
+                .map_err(|e| format!("归档失败：{e}"))?;
+            Ok(Done::Stay(if archived {
+                "已归档".to_string()
+            } else {
+                "已取消归档".to_string()
+            }))
+        }
+        "fork" => {
+            let value = post(state, &format!("/api/session/{id}/fork"), Some(json!({})))
+                .await
+                .map_err(|e| format!("分叉失败：{e}"))?;
+            let new_id = value
+                .get("data")
+                .and_then(|d| d.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|v| valid_session_id(v))
+                .ok_or_else(|| "分叉失败：上游没有返回新会话 ID".to_string())?;
+            Ok(Done::Session(
+                new_id.to_string(),
+                "已创建分叉会话".to_string(),
+            ))
+        }
+        "delete" => {
+            let method = reqwest::Method::DELETE;
+            client::send_json(state, method, &format!("/api/session/{id}"), None)
+                .await
+                .map_err(|e| format!("删除失败：{e}"))?;
+            Ok(Done::List("已删除会话".to_string()))
+        }
+        _ => Err("未知的会话动作".to_string()),
+    }
+}
+
+async fn post(state: &AppState, path: &str, body: Option<Value>) -> Result<Value, UpstreamError> {
+    client::send_json(state, reqwest::Method::POST, path, body).await
+}
+
+async fn patch(state: &AppState, id: &str, body: Value) -> Result<Value, UpstreamError> {
+    client::send_json(
+        state,
+        reqwest::Method::PATCH,
+        &format!("/api/session/{id}"),
+        Some(body),
+    )
+    .await
+}
+
+async fn last_user_message(state: &AppState, id: &str) -> Result<String, String> {
+    let value = client::get_json(
+        state,
+        &format!("/api/session/{id}/message"),
+        &[("limit", "50")],
+    )
+    .await
+    .map_err(|e| format!("读取消息失败：{e}"))?;
+    let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
+        return Err("没有可撤销的用户消息".to_string());
+    };
+    let mut best: Option<(u64, &str)> = None;
+    for message in list {
+        if message.get("type").and_then(|v| v.as_str()) != Some("user") {
+            continue;
+        }
+        let Some(message_id) = message.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let created = message
+            .get("time")
+            .and_then(|t| t.get("created"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if best.map(|(at, _)| created >= at).unwrap_or(true) {
+            best = Some((created, message_id));
+        }
+    }
+    best.map(|(_, id)| id.to_string())
+        .ok_or_else(|| "没有可撤销的用户消息".to_string())
+}
+
+fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {
+    let mut params: Vec<(&str, &str)> = Vec::new();
+    if let Some(message) = ok {
+        params.push(("ok", message));
+    }
+    if let Some(message) = err {
+        params.push(("err", message));
+    }
+    let location = if params.is_empty() {
+        path.to_string()
+    } else {
+        query_url(path, &params)
+    };
+    Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(LOCATION, location)
+        .body(Body::empty())
+        .unwrap_or_else(|_| {
+            render::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "响应构造失败",
+                "",
+                None,
+            )
+        })
+}
+
+fn cap_chars(text: &str) -> String {
+    let mut out: String = text.chars().take(FLASH_MAX).collect();
+    if text.chars().count() > FLASH_MAX {
+        out.push('…');
+    }
+    out
+}
+
+fn not_found() -> Response<Body> {
+    render::error(
+        StatusCode::NOT_FOUND,
+        "会话不存在",
+        "会话 ID 不合法或上游没有这个会话。",
+        Some("/"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_long_flash_messages() {
+        let text = "x".repeat(FLASH_MAX + 10);
+        let capped = cap_chars(&text);
+        assert_eq!(capped.chars().count(), FLASH_MAX + 1);
+        assert!(capped.ends_with('…'));
+        assert_eq!(cap_chars("short"), "short");
+    }
+
+    #[test]
+    fn action_list_covers_routes() {
+        for action in ["interrupt", "compact", "undo", "redo", "rename", "move", "archive", "unarchive", "fork", "delete"] {
+            assert!(ACTIONS.contains(&action), "{action}");
+        }
+        assert!(!ACTIONS.contains(&"drop"));
+    }
+}
