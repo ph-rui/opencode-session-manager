@@ -1,6 +1,6 @@
 //! TUI diff 偏好的只读部分（cli.json 的 diffs.view，§8.60）。
 //!
-//! 阶段 1 只在 /__health 里带回这个值；写入端点（PATCH /__config/diffs）留到阶段 2。
+//! /__health 把当前视图带回前端；写入走 PATCH /__config/diffs。
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;

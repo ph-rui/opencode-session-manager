@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenCode 跨工程会话管理器 (Node 版,49451 对照)
+Documentation=file://%h/tools/opencode-session-manager/README.md
+
+[Service]
+Type=simple
+WorkingDirectory=%h/tools/opencode-session-manager
+# 与默认单元共用同一份环境文件与同一个 OpenCode 服务,只换端口
+EnvironmentFile=-%h/.config/opencode-session-manager/env
+Environment=PATH=%h/.nvm/versions/node/v24.18.0/bin:%h/.opencode/shim:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=OCS_PORT=49451
+ExecStart=%h/.nvm/versions/node/v24.18.0/bin/node %h/tools/opencode-session-manager/server.js
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

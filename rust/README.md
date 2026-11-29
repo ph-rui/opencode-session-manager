@@ -1,7 +1,8 @@
-# Rust 并行实现(实验)
+# Rust 实现(默认入口)
 
-与 Node 版 `server.js` **并行**运行的同一个面板:共用 `public/` 静态文件、同一份
-`service.json` / `cli.json`、同一个 OpenCode 服务。Node 版仍是默认入口,本目录不替换它。
+与 Node 版 `server.js` 行为对齐的同一个面板:共用 `public/` 静态文件、同一份
+`service.json` / `cli.json`、同一个 OpenCode 服务。默认入口是本目录构建出的二进制(监听 `49450`),
+Node 版保留在 `49451` 作对照。
 
 ## 覆盖范围
 
@@ -23,12 +24,16 @@
 ```bash
 cd rust
 cargo build --release
-OCS_PORT=49451 ./target/release/ocs
+install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路径
+~/.local/bin/ocs                                     # 监听 49450
 ```
 
+对照用:另开一个终端跑 `OCS_PORT=49451 node ../server.js`。
+
 环境变量与 Node 版一致:`OCS_PORT`、`OCS_HOST`、`OCS_AUTH`、`OCS_ALLOW`、
-`OPENCODE_CONFIG_DIR`、`OCS_UPLOAD_DIR`。新增 `OCS_PUBLIC_DIR`(一般不用设:静态目录会
-从可执行文件所在位置逐级向上找 `public/`)。
+`OPENCODE_CONFIG_DIR`、`OCS_UPLOAD_DIR`。新增 `OCS_PUBLIC_DIR`:不设时依次查「可执行文件
+旁边 → 从可执行文件向上 4 层 → 当前目录及其父目录」,取第一个含 `index.html` 的 `public/`;
+装到 `~/.local/bin` 后要在仓库目录启动,或显式设置该变量(默认 systemd 单元就是显式设的)。
 
 ## 模块
 
@@ -52,17 +57,17 @@ OCS_PORT=49451 ./target/release/ocs
 
 ```bash
 cargo test                                          # 27 项纯逻辑单测
-OCS_PORT=49451 bash ../test/smoke.sh                # 412 通过 / 0 失败
-OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
-OCS_PORT=49451 bash ../test/e2e-attach.sh           # 38 / 0
-OCS_PORT=49451 bash ../test/e2e-capabilities.sh     # 26 / 0
-OCS_PORT=49451 bash ../test/e2e-commands.sh         # 40 / 0
-OCS_PORT=49451 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
-OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
+OCS_PORT=49450 bash ../test/smoke.sh                # 412 通过 / 0 失败
+OCS_PORT=49450 bash ../test/e2e-asks.sh             # 15 / 0
+OCS_PORT=49450 bash ../test/e2e-attach.sh           # 38 / 0
+OCS_PORT=49450 bash ../test/e2e-capabilities.sh     # 26 / 0
+OCS_PORT=49450 bash ../test/e2e-commands.sh         # 40 / 0
+OCS_PORT=49450 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
+OCS_PORT=49450 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 ```
 
-`config-e2e-run.js` 默认起 `node server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,
+`config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,
 同一批断言(鉴权顺序、键保留、权限、坏文件不改写)因此可逐项比对。
 
 `smoke.sh` 中按 `server.js` 文本做静态锁的断言读的仍是 Node 源码,与代理指向哪个端口无关,
@@ -70,9 +75,9 @@ OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 
 ## 对照实测
 
-本机同一时刻、同一 OpenCode 服务,Node 版已运行 11 天:
+本机同一时刻、同一 OpenCode 服务(测于切换默认入口之前,Node 版当时已运行 11 天):
 
-| 指标 | Node(`49450`) | Rust(`49451`) |
+| 指标 | Node 版 | Rust 版 |
 |---|---|---|
 | 空闲 RSS | 108.7 MB | 5.2 MB |
 | 取过一次 2.2 MB 消息列表后的 RSS | 134.0 MB | 67.3 MB |
@@ -91,7 +96,7 @@ OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 - SSE 全链路(上游真返回 600 KB 图)只做了单元级验证(跨 chunk 行缓冲、摘图、帧边界);
   HTTP 级只覆盖真实事件流的透传(`e2e-stream`)。
 - `POST /__update` 未实跑:它会真的升级 `opencode` 并重启服务,验证留到需要真更新时人工执行。
-- 没有提供 systemd 单元;并行运行需显式 `OCS_PORT=49451`。
+- 单元文件在上级目录 `systemd/`:默认单元跑 Rust/`49450`,另有 `opencode-session-manager-node.service` 跑 Node/`49451`。
 
-真面板经 `49451` 打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
+真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
 120 / 240 / 360 条时中位 6 / 8 / 11 ms,与 Node 版同量级。

@@ -1,10 +1,11 @@
-//! OpenCode 跨工程会话管理器 — Rust 并行实现（阶段 1）。
+//! OpenCode 跨工程会话管理器 — Rust 实现（默认入口）。
 //!
-//! 与 Node 版（server.js）并行运行、共用 public/ 与 OpenCode 服务；本版默认端口从
-//! OCS_PORT 读取，缺省仍是 49450（与 Node 版一致），实际并行时用 OCS_PORT=49451 启动。
+//! 与 Node 版（server.js）行为对齐、共用 public/ 与 OpenCode 服务；端口从 OCS_PORT
+//! 读取，缺省 49450。
 //!
-//! 阶段 1 覆盖：静态托管、/api/* 透明代理、SSE 按行改写、Basic 鉴权、来源白名单、
-//! /__health、附件暂存目录。其余 /__ 端点返回 501，留到阶段 2。
+//! 覆盖：静态托管、/api/* 透明代理、SSE 按行改写、Basic 鉴权、来源白名单、/__health、
+//! 附件暂存目录，以及 /__config/diffs、/__fs/mkdir、/__update-check、/__update、
+//! /__release-notes。
 
 mod allow;
 mod compress;
@@ -291,7 +292,7 @@ async fn main() {
     let addr = listener.local_addr().expect("读取监听地址失败");
 
     println!();
-    println!("  OpenCode 会话管理器已启动(Rust 版 · 阶段 1):");
+    println!("  OpenCode 会话管理器已启动(Rust 版):");
     println!("    http://{host}:{}", addr.port());
     println!(
         "  服务发现: {}",

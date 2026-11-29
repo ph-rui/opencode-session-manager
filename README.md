@@ -8,18 +8,35 @@
 ## 原理
 
 OpenCode V2 是客户端-服务器架构,后台服务持有**所有工程**的会话。浏览器无法跨域携带
-`Authorization` 头,因此本项目用一个本地 Node 代理:
+`Authorization` 头,因此本项目用一个本地代理:
 
 ```
-浏览器(同源 127.0.0.1:49450) ──► server.js(注入 Basic 鉴权、透传 SSE)──► OpenCode 服务(127.0.0.1:49374)
+浏览器(同源 127.0.0.1:49450) ──► 本地代理(注入 Basic 鉴权、透传 SSE)──► OpenCode 服务(127.0.0.1:49374)
 ```
 
-密码只在代理进程内读取,**不进入浏览器**。仅使用 Node 标准库,零依赖。
+密码只在代理进程内读取,**不进入浏览器**。代理有两份实现、行为对齐:默认入口是 `rust/` 下的
+单文件二进制,`server.js` 是 Node 版(零依赖),保留作对照。
 
 ## 运行
 
+默认入口是 Rust 实现:
+
 ```bash
-node server.js
+cd ~/tools/opencode-session-manager   # 静态文件默认取当前目录下的 public/
+~/.local/bin/ocs                      # 监听 49450
+```
+
+从源码构建(需要 Rust 工具链):
+
+```bash
+cd rust && cargo build --release
+install -m 755 target/release/ocs ~/.local/bin/ocs
+```
+
+Node 版保留作对照,可另开一个端口同时运行:
+
+```bash
+OCS_PORT=49451 node server.js
 ```
 
 然后浏览器打开终端里打印的地址(默认 `http://127.0.0.1:49450`)。
@@ -34,13 +51,14 @@ node server.js
 | `OCS_ALLOW` | `127.0.0.0/8,::1` | 来源地址白名单,逗号分隔。支持 `IPv4` / `IPv4/掩码` / `IPv6` / `IPv6/掩码`;`::ffff:1.2.3.4` 会先还原成 `1.2.3.4` 再比对。默认只放行回环;局域网 / VPN 地址要显式加。**空值 = 不限制**;**配了却一条都解析不出来 = 一律拒绝**(见下) |
 | `OPENCODE_CONFIG_DIR` | `~/.config/opencode` | 用于读取 `service.json` 中的密码 |
 | `OCS_UPLOAD_DIR` | `$TMPDIR/opencode-session-manager-uploads` | 附件的临时落盘目录(代理启动时建好,并定期清理 6 小时前的旧文件) |
+| `OCS_PUBLIC_DIR` | (自动定位) | Rust 版的静态文件目录。依次查「可执行文件旁边 → 从可执行文件向上 4 层 → 当前目录及其父目录」,取第一个含 `index.html` 的 `public/`;systemd 单元里显式指向仓库的 `public/` |
 
 ## 局域网访问与面板密码
 
 默认只监听 `127.0.0.1`(仅本机)。要让局域网其它机器访问:
 
 ```bash
-OCS_HOST=0.0.0.0 OCS_AUTH='用户名:密码' node server.js
+OCS_HOST=0.0.0.0 OCS_AUTH='用户名:密码' ~/.local/bin/ocs
 ```
 
 或用环境文件(推荐,配合 systemd):
@@ -544,22 +562,23 @@ worktree 已经覆盖「在 `+ 新建` 里新建」(§8.56)与 `/worktrees` 的�
 系统的文件/相册选择器)、以及给「只靠悬停才显示」的元素补常驻样式(核实过:仓库里没有这类元素,
 `hover` 只改颜色不改可见性)。
 
-## Rust 并行实现(实验)
+## Rust 实现(默认入口)
 
-`rust/` 下是同一面板的 Rust 实现,与 Node 版**并行**运行,不替换默认入口:共用 `public/`、
-`service.json`、`cli.json` 与同一个 OpenCode 服务。
+`rust/` 下是同一面板的 Rust 实现,**默认入口**(监听 `49450`);Node 版保留在 `49451` 作对照。
+两者共用 `public/`、`service.json`、`cli.json` 与同一个 OpenCode 服务。
 
 ```bash
 cd rust
 cargo build --release
-OCS_PORT=49451 ./target/release/ocs
+install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路径
 ```
 
 已对齐 `server.js` 的全部端点:静态托管、`/api/*` 透明代理、SSE 按行改写、Basic 鉴权、
 来源白名单、`/__health`、附件暂存、`/__config/diffs`、`/__fs/mkdir`、更新检查与更新说明。
 
 本机实测(同一 OpenCode 服务):空闲 RSS 5.2 MB(Node 版 108.7 MB);`smoke.sh` 412 通过、0 失败,
-`e2e-*` 各套件 0 失败,`config-e2e` 用 `OCS_SERVER_BIN` 指向 Rust 二进制后 40 项 0 失败。
+`e2e-*` 各套件 0 失败,`config-e2e` 用 `OCS_SERVER_BIN` 指向 Rust 二进制后 40 项 0 失败;
+换成 Rust 作默认入口(`49450`)后同一批套件重跑,结果相同。
 模块映射、逐项测试结果与已知差异见 [`rust/README.md`](rust/README.md)。
 
 ## 测试
@@ -787,15 +806,20 @@ UI_CASES='360,780' node test/ui-mobile-run.js   # 想量别的尺寸时覆盖(�
 
 ## 开机自启(systemd 用户服务)
 
-仓库内 `systemd/opencode-session-manager.service` 是可移植模板(`%h` 会展开为家目录)。
+仓库内有两份可移植模板(`%h` 会展开为家目录):
+
+- `systemd/opencode-session-manager.service`:默认入口,Rust 二进制 `~/.local/bin/ocs`,端口 `49450`
+- `systemd/opencode-session-manager-node.service`:Node 版对照,端口 `49451`
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp systemd/opencode-session-manager.service ~/.config/systemd/user/
+cp systemd/opencode-session-manager.service systemd/opencode-session-manager-node.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now opencode-session-manager.service
+systemctl --user enable --now opencode-session-manager.service opencode-session-manager-node.service
 systemctl --user status opencode-session-manager.service
 ```
+
+只想跑一份实现时,不启用另一份单元即可;两份都停掉后 `node server.js` 也能直接跑。
 
 未登录也开机自启(需要 `sudo`):
 
@@ -811,9 +835,10 @@ systemctl --user stop opencode-session-manager.service
 journalctl --user -u opencode-session-manager.service -f
 ```
 
-> 模板中的 node 路径指向 nvm 当前版本(`~/.nvm/versions/node/v24.18.0/bin/node`)。
-> 升级 Node 后需同步修改该路径。服务未启动时不影响使用——`server.js` 会惰性发现
-> OpenCode 服务(`/__health` 会显示未连接并自动重试)。
+> 默认单元执行 `~/.local/bin/ocs`,装二进制前先按上面的「运行」一节构建并 `install`。
+> Node 对照单元里的 node 路径指向 nvm 当前版本(`~/.nvm/versions/node/v24.18.0/bin/node`),
+> 升级 Node 后需同步修改。上游 OpenCode 服务未启动时,两个单元都会在请求时惰性重试,
+> `/__health` 会显示未连接。
 
 ## 实现备注(实测确认)
 
