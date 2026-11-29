@@ -27,6 +27,7 @@ pub struct ListPage<'a> {
     pub has_cursor: bool,
     pub flash_ok: String,
     pub flash_err: String,
+    pub csrf: String,
 }
 
 pub struct RowView {
@@ -85,6 +86,7 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             ("cursor", ""),
         ],
     );
+    let token = crate::web::csrf_token(req.headers());
     let page = ListPage {
         q: &params.q,
         dir: &params.dir,
@@ -99,10 +101,10 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         has_cursor: params.cursor.is_some(),
         flash_ok,
         flash_err,
+        csrf: token.value.clone(),
     };
     match page.render() {
         Ok(html) => {
-            let token = crate::web::csrf_token(req.headers());
             let cookies = if token.set_cookie {
                 vec![crate::web::csrf_cookie(&token.value)]
             } else {

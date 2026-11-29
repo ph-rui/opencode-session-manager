@@ -135,6 +135,59 @@
 {% if messages.is_empty() %}
 <section class="card"><p class="muted">这个会话还没有消息。</p></section>
 {% endif %}
+<section class="card composer">
+<h2>发送消息</h2>
+<form method="post" action="/s/{{ id }}/send" class="send" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<textarea name="text" rows="4" maxlength="100000" placeholder="输入正文"></textarea>
+<div class="send-row">
+<label class="file">附件
+<input type="file" name="files" multiple>
+</label>
+{% if running %}
+<label>投递方式
+<select name="delivery">
+<option value="steer">插话</option>
+<option value="queue">排队</option>
+</select>
+</label>
+{% endif %}
+<button type="submit">发送</button>
+</div>
+<p class="muted small">单个附件不超过 20 MB，最多 10 个。</p>
+</form>
+<details class="act-more">
+<summary>执行命令</summary>
+<form method="post" action="/s/{{ id }}/command">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
+<label>参数 <input type="text" name="args"></label>
+<button type="submit">执行</button>
+</form>
+</details>
+<details class="act-more">
+<summary>模型与智能体</summary>
+<form method="post" action="/s/{{ id }}/model">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>模型
+<select name="model">
+{% for m in models %}<option value="{{ m.key }}"{% if m.key == model_key %} selected{% endif %}>{{ m.label }}</option>
+{% endfor %}
+</select>
+</label>
+<button type="submit">切换</button>
+</form>
+<form method="post" action="/s/{{ id }}/agent">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>智能体 <input type="text" name="agent" value="{{ agent }}" list="agent-list" maxlength="64" required></label>
+<datalist id="agent-list">
+{% for a in agents %}<option value="{{ a }}"></option>
+{% endfor %}
+</datalist>
+<button type="submit">切换</button>
+</form>
+</details>
+</section>
 <section class="card">
 <nav class="pager">
 {% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}

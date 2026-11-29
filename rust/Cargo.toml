@@ -38,6 +38,7 @@ percent-encoding = "2"
 getrandom = "0.3"
 askama = "0.16"
 pulldown-cmark = "0.13"
+multer = "3"
 
 [profile.release]
 lto = "thin"

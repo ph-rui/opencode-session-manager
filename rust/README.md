@@ -36,7 +36,8 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 `docs/superpowers/specs/2026-11-29-rust-ssr-frontend-design.md`。当前包含列表页(搜索、
 目录筛选、归档切换、排序、cursor 翻页)、会话页(消息分页、Markdown、思考块、探索工具并组、
 工具卡片、改动 diff 的统一/并排视图、单条全文页)、会话动作(中断、压缩、撤销/重做、
-改名、移动、归档、删除、分叉)、`/ssr.css` 与 `POST /prefs/thinking` 偏好写入。开发实例固定用另一个端口,不要覆盖 49450:
+改名、移动、归档、删除、分叉、切换模型与智能体)、发送消息(含附件)、执行命令、
+`/ssr.css` 与 `POST /prefs/thinking` 偏好写入。开发实例固定用另一个端口,不要覆盖 49450:
 
 ```bash
 cargo build
@@ -81,12 +82,13 @@ OCS_PORT=49452 OCS_ALLOW=127.0.0.0/8 ./target/debug/ocs
 | `src/web/pages/session.rs` | 会话页与消息分页(阶段 3) |
 | `src/web/pages/part.rs` | 单条工具/文本全文页(阶段 3) |
 | `src/web/pages/actions.rs` | 会话动作与删除确认页(阶段 4) |
+| `src/web/pages/composer.rs` | 发送消息、附件与执行命令(阶段 4b) |
 | `src/web/pages/home.rs` | `POST /prefs/thinking` 偏好写入 |
 
 ## 测试
 
 ```bash
-cargo test                                          # 77 项纯逻辑单测
+cargo test                                          # 80 项纯逻辑单测
 OCS_PORT=49450 bash ../test/smoke.sh                # 412 通过 / 0 失败
 OCS_PORT=49450 bash ../test/e2e-asks.sh             # 15 / 0
 OCS_PORT=49450 bash ../test/e2e-attach.sh           # 38 / 0
@@ -96,7 +98,7 @@ OCS_PORT=49450 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
 OCS_PORT=49450 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 24 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 101 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 145 / 0
 ```
 
 `config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,

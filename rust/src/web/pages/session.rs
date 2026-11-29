@@ -3,7 +3,7 @@
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::web::client::{self, UpstreamError};
 use crate::web::messages::{messages_from, MessageView};
@@ -40,6 +40,14 @@ pub struct SessionPage {
     pub csrf: String,
     pub flash_ok: String,
     pub flash_err: String,
+    pub models: Vec<ModelOption>,
+    pub agents: Vec<String>,
+    pub model_key: String,
+}
+
+pub struct ModelOption {
+    pub key: String,
+    pub label: String,
 }
 
 pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
@@ -112,6 +120,13 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     if let Some(cursor) = cursor {
         message_query.push(("cursor", cursor));
     }
+    let (models_value, agents_value) = tokio::join!(
+        client::get_json(state, "/api/model", &[]),
+        client::get_json(state, "/api/agent", &[]),
+    );
+    let models = model_options(models_value.as_ref().ok());
+    let agents = agent_options(agents_value.as_ref().ok());
+
     let messages = match client::get_json(state, &messages_path, &message_query).await {
         Ok(value) => value,
         Err(e) => {
@@ -189,6 +204,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let token = csrf_token(headers);
     let at_root = row.archived;
     let running = row.running;
+    let model_key = row.model.clone();
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -211,6 +227,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         csrf: token.value.clone(),
         flash_ok,
         flash_err,
+        models,
+        agents,
+        model_key,
     };
     match page.render() {
         Ok(html) => {
@@ -228,4 +247,64 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             Some(&format!("/s/{id}")),
         ),
     }
+}
+
+fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
+    let Some(list) = value
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        if item.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        if let Some(kind) = item.get("type").and_then(|v| v.as_str()) {
+            if kind != "chat" {
+                continue;
+            }
+        }
+        let (Some(provider), Some(id)) = (
+            item.get("providerID").and_then(|v| v.as_str()),
+            item.get("modelID").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(id);
+        out.push(ModelOption {
+            key: format!("{provider}/{id}"),
+            label: format!("{name} · {provider}"),
+        });
+    }
+    out.sort_by(|a, b| a.label.cmp(&b.label));
+    out
+}
+
+fn agent_options(value: Option<&Value>) -> Vec<String> {
+    let Some(list) = value
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        if item.get("hidden").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        if item.get("mode").and_then(|v| v.as_str()) == Some("subagent") {
+            continue;
+        }
+        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+            out.push(id.to_string());
+        }
+    }
+    out.sort();
+    out
 }

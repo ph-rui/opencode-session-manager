@@ -94,6 +94,9 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
         ("POST", p) if p.starts_with("/s/") => {
             let segments: Vec<&str> = p["/s/".len()..].split('/').collect();
             match segments.as_slice() {
+                [session_id, action @ ("send" | "command")] => {
+                    pages::composer::handle(state, session_id, action, req).await
+                }
                 [session_id, action] => {
                     pages::actions::handle(state, session_id, action, req).await
                 }

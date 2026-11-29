@@ -31,7 +31,7 @@
 {% else %}
 <table class="sessions">
 <thead>
-<tr><th>会话</th><th>更新</th><th>模型</th><th>状态</th></tr>
+<tr><th>会话</th><th>更新</th><th>模型</th><th>状态</th><th>操作</th></tr>
 </thead>
 <tbody>
 {% for row in rows %}
@@ -42,6 +42,14 @@
 <td>
 {% if row.running %}<span class="badge run">运行中</span>{% endif %}
 {% if row.archived %}<span class="badge arch">已归档</span>{% endif %}
+</td>
+<td class="ops">
+<form method="post" action="/s/{{ row.id }}/{% if row.archived %}unarchive{% else %}archive{% endif %}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="back" value="list">
+<button type="submit" class="small">{% if row.archived %}取消归档{% else %}归档{% endif %}</button>
+</form>
+<a class="link small danger" href="/s/{{ row.id }}/delete">删除</a>
 </td>
 </tr>
 {% endfor %}

@@ -31,6 +31,8 @@ const ACTIONS: &[&str] = &[
     "archive",
     "unarchive",
     "fork",
+    "model",
+    "agent",
     "delete",
 ];
 
@@ -221,11 +223,16 @@ async fn run(
             patch(state, id, json!({ "archived": archived }))
                 .await
                 .map_err(|e| format!("归档失败：{e}"))?;
-            Ok(Done::Stay(if archived {
+            let message = if archived {
                 "已归档".to_string()
             } else {
                 "已取消归档".to_string()
-            }))
+            };
+            if forms::field(pairs, "back") == Some("list") {
+                Ok(Done::List(message))
+            } else {
+                Ok(Done::Stay(message))
+            }
         }
         "fork" => {
             let value = post(state, &format!("/api/session/{id}/fork"), Some(json!({})))
@@ -241,6 +248,37 @@ async fn run(
                 new_id.to_string(),
                 "已创建分叉会话".to_string(),
             ))
+        }
+        "model" => {
+            let raw = forms::field(pairs, "model").unwrap_or("").trim();
+            let Some((provider, model)) = raw.split_once('/') else {
+                return Err("请选择模型".to_string());
+            };
+            if provider.is_empty() || model.is_empty() || raw.chars().count() > 300 {
+                return Err("模型标识不合法".to_string());
+            }
+            post(
+                state,
+                &format!("/api/session/{id}/model"),
+                Some(json!({ "model": { "providerID": provider, "id": model } })),
+            )
+            .await
+            .map_err(|e| format!("切换模型失败：{e}"))?;
+            Ok(Done::Stay(format!("已切换到 {raw}")))
+        }
+        "agent" => {
+            let agent = forms::field(pairs, "agent").unwrap_or("").trim();
+            if !valid_agent_id(agent) {
+                return Err("智能体标识不合法".to_string());
+            }
+            post(
+                state,
+                &format!("/api/session/{id}/agent"),
+                Some(json!({ "agent": agent })),
+            )
+            .await
+            .map_err(|e| format!("切换智能体失败：{e}"))?;
+            Ok(Done::Stay(format!("已切换到智能体 {agent}")))
         }
         "delete" => {
             let method = reqwest::Method::DELETE;
@@ -297,6 +335,14 @@ async fn last_user_message(state: &AppState, id: &str) -> Result<String, String>
     }
     best.map(|(_, id)| id.to_string())
         .ok_or_else(|| "没有可撤销的用户消息".to_string())
+}
+
+fn valid_agent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {
@@ -358,9 +404,22 @@ mod tests {
 
     #[test]
     fn action_list_covers_routes() {
-        for action in ["interrupt", "compact", "undo", "redo", "rename", "move", "archive", "unarchive", "fork", "delete"] {
+        for action in [
+            "interrupt", "compact", "undo", "redo", "rename", "move", "archive", "unarchive", "fork",
+            "model", "agent", "delete",
+        ] {
             assert!(ACTIONS.contains(&action), "{action}");
         }
         assert!(!ACTIONS.contains(&"drop"));
+    }
+
+    #[test]
+    fn validates_agent_ids() {
+        for value in ["build", "plan", "a-b_c", "x1"] {
+            assert!(valid_agent_id(value), "{value}");
+        }
+        for value in ["", "a b", "a/b", "a;b", "a\nb"] {
+            assert!(!valid_agent_id(value), "{value:?}");
+        }
     }
 }

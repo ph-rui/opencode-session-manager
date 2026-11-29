@@ -578,3 +578,61 @@ button.danger,
     width: 100%;
   }
 }
+
+.composer h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.composer textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  resize: vertical;
+}
+
+.send-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.send-row label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.send-row label.file {
+  gap: 6px;
+}
+
+.send-row input[type="file"] {
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.sessions td.ops {
+  white-space: nowrap;
+}
+
+.sessions td.ops form {
+  display: inline;
+  margin-right: 6px;
+}
+
+button.small,
+.link.small {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 13px;
+}
