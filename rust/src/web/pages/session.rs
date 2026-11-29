@@ -32,6 +32,9 @@ pub struct SessionPage {
     pub older_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
+    pub diff_split: bool,
+    pub unified_href: String,
+    pub split_href: String,
 }
 
 pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
@@ -51,11 +54,13 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let cursor = forms::field(&pairs, "cursor")
         .map(str::trim)
         .filter(|v| !v.is_empty());
-    let thinking_hide = match forms::field(&pairs, "thinking") {
+    let thinking_param = forms::field(&pairs, "thinking").filter(|v| *v == "hide" || *v == "show");
+    let thinking_hide = match thinking_param {
         Some("hide") => true,
         Some("show") => false,
         _ => forms::cookie(headers, "ocs_thinking").as_deref() == Some("hide"),
     };
+    let diff_split = forms::field(&pairs, "diff") == Some("split");
 
     let path = format!("/api/session/{id}");
     let info = match client::get_json(state, &path, &[]).await {
@@ -121,17 +126,42 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .and_then(|v| v.as_str())
         .filter(|v| !v.is_empty())
         .map(|v| v.to_string());
-    let older_href = older.map(|cursor| {
-        query_url(
-            &format!("/s/{id}"),
-            &[("n", &limit_text), ("cursor", &cursor)],
-        )
+    let mut common: Vec<(&str, &str)> = Vec::new();
+    if limit != DEFAULT_MESSAGES {
+        common.push(("n", &limit_text));
+    }
+    if let Some(c) = cursor {
+        common.push(("cursor", c));
+    }
+    if let Some(t) = thinking_param {
+        common.push(("thinking", t));
+    }
+    let older_href = older.map(|next| {
+        let mut params = common.clone();
+        params.push(("cursor", &next));
+        if diff_split {
+            params.push(("diff", "split"));
+        }
+        query_url(&format!("/s/{id}"), &params)
     });
-    let latest_href = if limit == DEFAULT_MESSAGES {
+    let mut latest_params = common.clone();
+    latest_params.retain(|(k, _)| *k != "cursor");
+    if diff_split {
+        latest_params.push(("diff", "split"));
+    }
+    let latest_href = if latest_params.is_empty() {
         format!("/s/{id}")
     } else {
-        query_url(&format!("/s/{id}"), &[("n", &limit_text)])
+        query_url(&format!("/s/{id}"), &latest_params)
     };
+    let unified_href = if common.is_empty() {
+        format!("/s/{id}")
+    } else {
+        query_url(&format!("/s/{id}"), &common)
+    };
+    let mut split_params = common.clone();
+    split_params.push(("diff", "split"));
+    let split_href = query_url(&format!("/s/{id}"), &split_params);
     let created_ms = info
         .get("time")
         .and_then(|t| t.get("created"))
@@ -163,6 +193,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         older_href,
         latest_href,
         has_cursor: cursor.is_some(),
+        diff_split,
+        unified_href,
+        split_href,
     };
     match page.render() {
         Ok(html) => {

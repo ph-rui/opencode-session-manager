@@ -379,3 +379,101 @@ pre.error {
     padding: 12px;
   }
 }
+
+details.explore {
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+details.explore summary {
+  min-height: 36px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.explore-item {
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.diff-file {
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.dadd {
+  color: var(--ok);
+}
+
+.ddel {
+  color: var(--bad);
+}
+
+table.diff {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+table.diff td {
+  padding: 0 8px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+table.diff td.no {
+  width: 1%;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  white-space: nowrap;
+}
+
+table.diff tr.dhunk td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--line) 35%, transparent);
+}
+
+table.diff tr.add td.code {
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+table.diff tr.del td.code {
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+}
+
+table.diff.split td.code {
+  width: 48%;
+}
+
+table.diff.split td.code.old {
+  border-right: 1px solid var(--line);
+}
+
+pre.code {
+  margin: 0;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}

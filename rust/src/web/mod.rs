@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod csrf;
+pub mod diff;
 pub mod forms;
 pub mod list_query;
 pub mod markdown;

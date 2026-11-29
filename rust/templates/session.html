@@ -16,6 +16,9 @@
 <dt>更新</dt><dd>{{ updated }}</dd>
 </dl>
 </details>
+<p class="muted small">差异视图：
+{% if diff_split %}并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ split_href }}">并排</a> · 统一{% endif %}
+</p>
 <nav class="pager">
 {% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
 {% match older_href %}
@@ -32,22 +35,72 @@
 <span class="muted small">{{ m.time }}</span>
 </div>
 {% for b in m.blocks %}
+{% if b.kind == "explore" %}
+<details class="explore">
+<summary><span class="tname">探索</span> <span class="tin">{{ b.summary }}</span></summary>
+{% for c in b.children %}
+<div class="explore-item"><span class="tname">{{ c.name }}</span> <span class="tin">{{ c.summary }}</span>{% if c.truncated %} <a href="{{ c.href }}">全文</a>{% endif %}</div>
+{% endfor %}
+</details>
+{% else %}
 {% if b.kind == "tool" %}
 <details class="tool">
 <summary><span class="tname">{{ b.name }}</span> <span class="tin">{{ b.summary }}</span> <span class="badge">{{ b.status }}</span></summary>
-{% if !b.input.is_empty() %}<pre class="input">{{ b.input }}</pre>{% endif %}
+{% if !b.code.is_empty() %}
+<div class="diff-head"><span class="tname">{{ b.code_path }}</span> <span class="badge">写入</span></div>
+<pre class="code">{{ b.code }}</pre>
+{% endif %}
+{% match b.diff %}
+{% when Some with (d) %}
+{% for f in d.files %}
+<div class="diff-file">
+<div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
+{% if diff_split %}
+<table class="diff split">
+<tbody>
+{% for r in f.split %}
+{% if r.kind == "hunk" || r.kind == "meta" %}
+<tr class="dhunk"><td colspan="4">{{ r.old_text }}</td></tr>
+{% else %}
+<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_text }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_text }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<table class="diff">
+<tbody>
+{% for l in f.unified %}
+{% if l.kind == "hunk" || l.kind == "meta" %}
+<tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
+{% else %}
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.text }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if f.omitted %}<p class="muted small">补丁过长，本节只显示部分行。<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
+</div>
+{% endfor %}
+{% when None %}
+{% endmatch %}
+{% if !b.input.is_empty() && b.diff.is_none() && b.code.is_empty() %}<pre class="input">{{ b.input }}</pre>{% endif %}
 {% if !b.error.is_empty() %}<pre class="error">{{ b.error }}</pre>{% endif %}
 {% if !b.output.is_empty() %}<pre class="output">{{ b.output }}</pre>{% endif %}
-{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
+{% if b.truncated && b.code.is_empty() %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
 </details>
 {% else %}
 {% if b.kind == "reasoning" %}
 <details class="thinking"{% if !thinking_hide %} open{% endif %}>
 <summary>思考</summary>
 <div class="md">{{ b.html|safe }}</div>
+{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
 </details>
 {% else %}
 <div class="md">{{ b.html|safe }}</div>
+{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
+{% endif %}
 {% endif %}
 {% endif %}
 {% endfor %}

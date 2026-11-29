@@ -7,7 +7,31 @@
 <h1>{{ block.name }}</h1>
 <p class="muted small">{{ message_id }}</p>
 {% if !block.summary.is_empty() %}<p>{{ block.summary }}</p>{% endif %}
-{% if !block.input.is_empty() %}<h2>输入</h2><pre class="input">{{ block.input }}</pre>{% endif %}
+{% if !block.code.is_empty() %}
+<div class="diff-head"><span class="tname">{{ block.code_path }}</span> <span class="badge">写入</span></div>
+<pre class="code">{{ block.code }}</pre>
+{% endif %}
+{% match block.diff %}
+{% when Some with (d) %}
+{% for f in d.files %}
+<div class="diff-file">
+<div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
+<table class="diff">
+<tbody>
+{% for l in f.unified %}
+{% if l.kind == "hunk" || l.kind == "meta" %}
+<tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
+{% else %}
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.text }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endfor %}
+{% when None %}
+{% endmatch %}
+{% if block.diff.is_none() && block.code.is_empty() && !block.input.is_empty() %}<h2>输入</h2><pre class="input">{{ block.input }}</pre>{% endif %}
 {% if !block.error.is_empty() %}<h2>错误</h2><pre class="error">{{ block.error }}</pre>{% endif %}
 {% if !block.output.is_empty() %}<h2>输出</h2><pre class="output">{{ block.output }}</pre>{% endif %}
 {% else %}

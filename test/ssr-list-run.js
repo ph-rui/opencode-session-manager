@@ -123,6 +123,49 @@ const MSG_ASSISTANT = {
         metadata: { truncated: true },
       },
     },
+    {
+      type: 'tool',
+      id: 't2',
+      name: 'read',
+      state: { status: 'completed', input: { filePath: '/proj/a/x' }, content: [{ type: 'text', text: 'ok' }] },
+    },
+    {
+      type: 'tool',
+      id: 't3',
+      name: 'grep',
+      state: { status: 'completed', input: { pattern: 'needle' }, content: [{ type: 'text', text: 'match' }] },
+    },
+    {
+      type: 'tool',
+      id: 't4',
+      name: 'edit',
+      state: {
+        status: 'completed',
+        input: { filePath: '/proj/a/x.txt' },
+        content: [],
+        metadata: {
+          files: [{
+            file: '/proj/a/x.txt',
+            status: 'modified',
+            additions: 1,
+            deletions: 1,
+            patch: '@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n',
+          }],
+          truncated: false,
+        },
+      },
+    },
+    {
+      type: 'tool',
+      id: 't5',
+      name: 'write',
+      state: {
+        status: 'completed',
+        input: { path: '/proj/a/new.txt', content: 'hello write\n' },
+        content: [],
+      },
+    },
+    { type: 'text', text: 'Z'.repeat(13000) },
   ],
 };
 const MSG_OLD = {
@@ -325,6 +368,12 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('工具卡片含名称与参数', convo.raw.includes('class="tool"') && convo.raw.includes('ls -l'));
     ckTrue('工具状态徽标', convo.raw.includes('完成'));
     ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
+    ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('2 项'));
+    ckTrue('改动卡片含 diff 表', convo.raw.includes('class="diff"') && convo.raw.includes('+1') && convo.raw.includes('-1'));
+    ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
+    ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
+    ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('/proj/a/new.txt'));
+    ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/7'));
     ckTrue('有更早的消息链接', convo.raw.includes('更早的消息'));
     ckTrue('思考块默认展开', convo.raw.includes('class="thinking" open'));
 
@@ -332,6 +381,11 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('cookie 收起思考块', !thinkHide.raw.includes('class="thinking" open'));
     const thinkShow = await request(port, 'GET', '/s/ses_a1?thinking=show', { headers: { cookie: 'ocs_thinking=hide' } });
     ckTrue('查询参数覆盖 cookie', thinkShow.raw.includes('class="thinking" open'));
+
+    const split = await request(port, 'GET', '/s/ses_a1?diff=split');
+    ckTrue('并排视图表格', split.raw.includes('class="diff split"'));
+    ckTrue('并排把删增配成一行', split.raw.includes('<tr class="change">'));
+    ckTrue('并排保留统一入口', split.raw.includes('统一'));
 
     const older = await request(port, 'GET', '/s/ses_a1?cursor=older');
     ckTrue('翻到更早一页', older.raw.includes('更早的消息内容'));
