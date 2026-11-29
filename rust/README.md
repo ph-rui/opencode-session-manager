@@ -30,6 +30,19 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 对照用:另开一个终端跑 `OCS_PORT=49451 node ../server.js`。
 
+## SSR 前端(开发中)
+
+服务端渲染、页面零 JS 的前端在 `src/web/` 与 `templates/` 下逐阶段实现,设计见
+`docs/superpowers/specs/2026-11-29-rust-ssr-frontend-design.md`,本阶段(骨架)只有首页、
+`/ssr.css` 与「思考块默认状态」偏好表单。开发实例固定用另一个端口,不要覆盖 49450:
+
+```bash
+cargo build
+OCS_PORT=49452 OCS_ALLOW=127.0.0.0/8 ./target/debug/ocs
+```
+
+49450 仍运行旧前端;切换属于后续阶段,切换后才删除 `public/`。
+
 环境变量与 Node 版一致:`OCS_PORT`、`OCS_HOST`、`OCS_AUTH`、`OCS_ALLOW`、
 `OPENCODE_CONFIG_DIR`、`OCS_UPLOAD_DIR`。新增 `OCS_PUBLIC_DIR`:不设时依次查「可执行文件
 旁边 → 从可执行文件向上 4 层 → 当前目录及其父目录」,取第一个含 `index.html` 的 `public/`;
@@ -52,11 +65,17 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 | `src/update.rs` | `updateCheckHandler()` / `doUpdateHandler()` / `runOpencodeCli()` |
 | `src/release_notes.rs` | `releaseNotesHandler()` / `fetchReleaseNotes()` |
 | `src/fs_mkdir.rs` | `fsMkdir()` |
+| `src/web/mod.rs` | SSR 路由、CSRF 令牌下发、同源校验 |
+| `src/web/csrf.rs` / `src/web/forms.rs` | 令牌生成与比较、表单与 cookie 解析 |
+| `src/web/page.rs` | 分页参数与查询串 |
+| `src/web/client.rs` | 服务端调用上游 JSON API |
+| `src/web/render.rs` | 页面安全头、错误页、样式表 |
+| `src/web/pages/home.rs` | 首页骨架(阶段 1) |
 
 ## 测试
 
 ```bash
-cargo test                                          # 27 项纯逻辑单测
+cargo test                                          # 48 项纯逻辑单测
 OCS_PORT=49450 bash ../test/smoke.sh                # 412 通过 / 0 失败
 OCS_PORT=49450 bash ../test/e2e-asks.sh             # 15 / 0
 OCS_PORT=49450 bash ../test/e2e-attach.sh           # 38 / 0
@@ -65,6 +84,7 @@ OCS_PORT=49450 bash ../test/e2e-commands.sh         # 40 / 0
 OCS_PORT=49450 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
 OCS_PORT=49450 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 25 / 0
 ```
 
 `config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,

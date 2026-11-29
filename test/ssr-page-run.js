@@ -1,0 +1,267 @@
+'use strict';
+/* SSR 骨架的页面级断言（阶段 1）。
+ *
+ * 真起一份 Rust 代理（rust/target/debug/ocs）+ 一个假上游 + 一个假 opencode 脚本，
+ * 核对首页、CSRF 下发与校验、同源校验、样式表、上游不可用提示与 Basic 鉴权。
+ *
+ * 不碰线上 OpenCode 服务：`opencode service status` 由 PATH 里的假脚本顶掉。
+ *
+ * 用法: OCS_SERVER_BIN=/path/to/ocs node test/ssr-page-run.js
+ * 缺省二进制: rust/target/debug/ocs
+ * 退出码: 0 全部通过;1 有失败。
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const BIN = process.env.OCS_SERVER_BIN || path.join(ROOT, 'rust', 'target', 'debug', 'ocs');
+
+let pass = 0;
+let fail = 0;
+function ck(label, got, want) {
+  if (JSON.stringify(got) === JSON.stringify(want)) {
+    pass++;
+    console.log('PASS: ' + label);
+  } else {
+    fail++;
+    console.log('FAIL: ' + label + ' — got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+  }
+}
+function ckTrue(label, v) { ck(label, !!v, true); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = http.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+function request(port, method, urlPath, opts) {
+  opts = opts || {};
+  return new Promise((resolve, reject) => {
+    const body = opts.body == null ? null : Buffer.from(String(opts.body));
+    const headers = Object.assign({}, opts.headers);
+    if (body) headers['content-length'] = String(body.length);
+    const r = http.request(
+      { host: '127.0.0.1', port, path: urlPath, method, headers },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          resolve({ status: res.statusCode, headers: res.headers, raw });
+        });
+      }
+    );
+    r.on('error', reject);
+    if (body) r.write(body);
+    r.end();
+  });
+}
+
+function setCookies(res) {
+  const v = res.headers['set-cookie'];
+  if (!v) return [];
+  return Array.isArray(v) ? v : [v];
+}
+
+function cookieValue(res, name) {
+  for (const line of setCookies(res)) {
+    const m = line.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+    if (m) return m[1];
+  }
+  return null;
+}
+
+function startUpstream() {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      if (req.url.startsWith('/api/session')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ location: { directory: '/tmp' }, data: [] }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end('{"error":"not found"}');
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+function startProxy(env) {
+  const child = spawn(BIN, [], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, env),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout.on('data', (d) => { log += d.toString(); });
+  child.stderr.on('data', (d) => { log += d.toString(); });
+  return { child, log: () => log };
+}
+
+async function waitReady(port, proc, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (proc.child.exitCode !== null) throw new Error('代理提前退出:\n' + proc.log());
+    try {
+      const res = await request(port, 'GET', '/');
+      if (res.status === 200 || res.status === 401) return;
+    } catch (_) { /* 还没监听 */ }
+    await sleep(100);
+  }
+  throw new Error('等待代理就绪超时:\n' + proc.log());
+}
+
+(async () => {
+  if (!fs.existsSync(BIN)) {
+    console.error('找不到代理二进制: ' + BIN + '\n先运行 cd rust && cargo build');
+    process.exit(1);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-'));
+  const binDir = path.join(tmp, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'service.json'), JSON.stringify({ password: 'test-pw' }));
+
+  const upstream = await startUpstream();
+  const upstreamPort = upstream.address().port;
+  const shim = path.join(binDir, 'opencode');
+  fs.writeFileSync(
+    shim,
+    '#!/bin/sh\n' +
+      'if [ "$1" = "service" ] && [ "$2" = "status" ]; then\n' +
+      '  echo "http://127.0.0.1:' + upstreamPort + '"\n' +
+      '  exit 0\n' +
+      'fi\n' +
+      'exit 1\n'
+  );
+  fs.chmodSync(shim, 0o755);
+
+  const port = await freePort();
+  const baseEnv = {
+    OCS_PORT: String(port),
+    OCS_HOST: '127.0.0.1',
+    OCS_ALLOW: '127.0.0.0/8',
+    OPENCODE_CONFIG_DIR: tmp,
+    OCS_UPLOAD_DIR: path.join(tmp, 'uploads'),
+    PATH: binDir + path.delimiter + process.env.PATH,
+  };
+  let proc = startProxy(baseEnv);
+  let authProc = null;
+
+  try {
+    await waitReady(port, proc, 10000);
+
+    /* 1. 首页 */
+    const home = await request(port, 'GET', '/');
+    ck('GET / 状态', home.status, 200);
+    ckTrue('GET / 是 HTML', String(home.headers['content-type']).startsWith('text/html'));
+    ckTrue('含标题', home.raw.includes('OpenCode 会话管理器'));
+    ckTrue('含样式表链接', home.raw.includes('/ssr.css'));
+    ckTrue('页面无 script', !home.raw.includes('<script'));
+    ckTrue('含状态卡', home.raw.includes('上游可用'));
+
+    /* 2. 首次访问下发 CSRF cookie */
+    const csrf = cookieValue(home, 'ocs_csrf');
+    ckTrue('下发 64 位 CSRF cookie', csrf && /^[0-9a-f]{64}$/.test(csrf));
+    ckTrue('CSRF cookie 有 Path=/', setCookies(home).some((c) => c.includes('ocs_csrf=') && c.includes('Path=/')));
+    ckTrue('CSRF cookie 带 HttpOnly', setCookies(home).some((c) => c.includes('ocs_csrf=') && /HttpOnly/i.test(c)));
+
+    /* 3. 已带 cookie 时不再下发 */
+    const home2 = await request(port, 'GET', '/', { headers: { cookie: 'ocs_csrf=' + csrf } });
+    ck('带 cookie 时不下发 CSRF', setCookies(home2).filter((c) => c.startsWith('ocs_csrf=')), []);
+
+    /* 4. 样式表 */
+    const css = await request(port, 'GET', '/ssr.css');
+    ck('GET /ssr.css 状态', css.status, 200);
+    ckTrue('样式表类型', String(css.headers['content-type']).startsWith('text/css'));
+
+    /* 5. 偏好表单 */
+    const formToken = (home.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
+    ckTrue('首页表单带 CSRF 字段', !!formToken && formToken === csrf);
+    const setPref = await request(port, 'POST', '/prefs/thinking', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        origin: 'http://127.0.0.1:' + port,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf=' + csrf + '&value=hide',
+    });
+    ck('偏好表单 303', setPref.status, 303);
+    ck('偏好表单重定向', setPref.headers.location, '/');
+    ckTrue('偏好写入 cookie', setCookies(setPref).some((c) => c.startsWith('ocs_thinking=hide')));
+
+    /* 6-8. 拒绝路径 */
+    const noCsrf = await request(port, 'POST', '/prefs/thinking', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        origin: 'http://127.0.0.1:' + port,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'value=hide',
+    });
+    ck('缺 CSRF 字段 403', noCsrf.status, 403);
+
+    const badCsrf = await request(port, 'POST', '/prefs/thinking', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        origin: 'http://127.0.0.1:' + port,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf=deadbeef&value=hide',
+    });
+    ck('错误 CSRF 令牌 403', badCsrf.status, 403);
+
+    const noOrigin = await request(port, 'POST', '/prefs/thinking', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf=' + csrf + '&value=hide',
+    });
+    ck('缺 Origin 403', noOrigin.status, 403);
+
+    /* 9. 上游不可用 */
+    await new Promise((r) => upstream.close(r));
+    const down = await request(port, 'GET', '/');
+    ck('上游停止后仍返回页面', down.status, 200);
+    ckTrue('提示不可用', down.raw.includes('上游不可用'));
+    ckTrue('提供重试链接', down.raw.includes('重试'));
+
+    /* 10. Basic 鉴权 */
+    const authPort = await freePort();
+    authProc = startProxy(Object.assign({}, baseEnv, {
+      OCS_PORT: String(authPort),
+      OCS_AUTH: 'u:p',
+    }));
+    await waitReady(authPort, authProc, 10000);
+    const anon = await request(authPort, 'GET', '/');
+    ck('未认证 401', anon.status, 401);
+    ckTrue('带 WWW-Authenticate', !!anon.headers['www-authenticate']);
+    const basic = await request(authPort, 'GET', '/', {
+      headers: { authorization: 'Basic ' + Buffer.from('u:p').toString('base64') },
+    });
+    ck('认证后 200', basic.status, 200);
+  } catch (e) {
+    fail++;
+    console.log('FAIL: 未捕获错误 — ' + (e && e.message ? e.message : e));
+    console.log('代理日志:\n' + proc.log());
+  } finally {
+    if (authProc) authProc.child.kill('SIGKILL');
+    proc.child.kill('SIGKILL');
+    upstream.close();
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  }
+
+  console.log('结果: ' + pass + ' 通过, ' + fail + ' 失败');
+  process.exit(fail ? 1 : 0);
+})();

@@ -19,6 +19,7 @@ pub struct ErrorPage<'a> {
 }
 
 /// HTML 响应，附带安全头与 `cache-control: no-store`。
+#[allow(dead_code)] // 阶段 2 起供无 cookie 的页面使用。
 pub fn page(status: StatusCode, html: String) -> Response<Body> {
     page_with_cookies(status, html, &[])
 }

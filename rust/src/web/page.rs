@@ -4,7 +4,9 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 use super::forms;
 
+#[allow(dead_code)] // 阶段 2 的列表页与会话页分页使用。
 pub const DEFAULT_PAGE_SIZE: usize = 50;
+#[allow(dead_code)] // 阶段 2 的列表页与会话页分页使用。
 pub const MAX_PAGE_SIZE: usize = 200;
 
 /// 查询参数保留 RFC 3986 未保留字符，其余一律百分号编码（空格编码为 `%20`）。
@@ -14,12 +16,14 @@ const QUERY_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+#[allow(dead_code)] // 阶段 2 的列表页与会话页分页使用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageSpec {
     pub n: usize,
     pub cursor: Option<String>,
 }
 
+#[allow(dead_code)] // 阶段 2 的列表页与会话页分页使用。
 impl PageSpec {
     pub fn from_query(qs: &str) -> PageSpec {
         let pairs = forms::parse_urlencoded(qs.as_bytes());

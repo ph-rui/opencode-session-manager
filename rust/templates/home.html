@@ -10,6 +10,7 @@
 {% endif %}
 <p class="muted">{{ upstream_detail }}</p>
 <p class="muted">版本 {{ version }}</p>
+{% if !upstream_ok %}<p><a href="/">重试</a></p>{% endif %}
 </section>
 <section class="card">
 <h2>思考块默认状态</h2>
