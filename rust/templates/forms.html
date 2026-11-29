@@ -1,0 +1,67 @@
+{% extends "layout.html" %}
+{% block title %}待应答表单 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ session_id }}">返回会话</a> · <a href="/s/{{ session_id }}/permission">权限应答</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<h1>待应答表单 <span class="muted count">共 {{ forms.len() }} 个</span></h1>
+{% if !error.is_empty() %}<p class="flash bad">{{ error }}</p>{% endif %}
+{% if forms.is_empty() %}
+<p class="muted">当前没有等待回答的表单。</p>
+{% else %}
+{% for f in forms %}
+<div class="diff-file">
+<div class="diff-head"><span class="tname">{{ f.title }}</span> <span class="muted small">{{ f.id }}</span></div>
+<form method="post" action="/s/{{ session_id }}/form" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="formID" value="{{ f.id }}">
+{% for field in f.fields %}
+{% if field.hidden %}
+{% if field.kind == "boolean" %}
+{% if field.default_bool %}<input type="hidden" name="{{ field.name }}" value="1">{% endif %}
+{% else if field.kind == "multiselect" %}
+{% for v in field.default_values %}<input type="hidden" name="{{ field.name }}" value="{{ v }}">
+{% endfor %}
+{% else %}
+<input type="hidden" name="{{ field.name }}" value="{{ field.default_value }}">
+{% endif %}
+{% else %}
+<div class="field">
+<label>{{ field.title }}{% if field.required %} <span class="req">*</span>{% endif %}</label>
+{% if !field.description.is_empty() %}<p class="muted small">{{ field.description }}</p>{% endif %}
+{% if field.kind == "boolean" %}
+<label class="check"><input type="checkbox" name="{{ field.name }}" value="1"{% if field.default_bool %} checked{% endif %}> 是</label>
+{% else if field.kind == "multiselect" %}
+<div class="choices">
+{% for o in field.options %}
+<label class="check"><input type="checkbox" name="{{ field.name }}" value="{{ o.value }}"{% if field.default_values.contains(o.value) %} checked{% endif %}> {{ o.label }}</label>
+{% endfor %}
+</div>
+{% else if field.kind == "external" %}
+<p class="muted">此字段需要在上游完成：{{ field.title }}</p>
+{% else if !field.options.is_empty() %}
+<select name="{{ field.name }}"{% if field.required %} required{% endif %}>
+<option value="">请选择</option>
+{% for o in field.options %}
+<option value="{{ o.value }}"{% if o.value == field.default_value %} selected{% endif %}>{{ o.label }}</option>
+{% endfor %}
+</select>
+{% else if field.kind == "number" || field.kind == "integer" %}
+<input type="number" name="{{ field.name }}" value="{{ field.default_value }}"{% if field.kind == "integer" %} step="1"{% endif %}{% if !field.min.is_empty() %} min="{{ field.min }}"{% endif %}{% if !field.max.is_empty() %} max="{{ field.max }}"{% endif %}{% if field.required %} required{% endif %}>
+{% else %}
+<input type="text" name="{{ field.name }}" value="{{ field.default_value }}" placeholder="{{ field.placeholder }}"{% if field.required %} required{% endif %}>
+{% endif %}
+</div>
+{% endif %}
+{% endfor %}
+<div class="row-actions">
+<button type="submit" name="action" value="reply">提交</button>
+<button type="submit" name="action" value="cancel" class="small danger">取消表单</button>
+</div>
+</form>
+</div>
+{% endfor %}
+{% endif %}
+</section>
+{% endblock %}

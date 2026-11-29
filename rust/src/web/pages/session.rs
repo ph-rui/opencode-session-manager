@@ -5,6 +5,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
 use serde_json::{json, Value};
 
+use crate::config;
+use crate::health;
 use crate::web::client::{self, UpstreamError};
 use crate::web::messages::{messages_from, MessageView};
 use crate::web::page::query_url;
@@ -37,17 +39,24 @@ pub struct SessionPage {
     pub split_href: String,
     pub archived: bool,
     pub running: bool,
+    pub pinned: bool,
     pub csrf: String,
     pub flash_ok: String,
     pub flash_err: String,
     pub models: Vec<ModelOption>,
     pub agents: Vec<String>,
+    pub skills: Vec<SkillOption>,
     pub model_key: String,
 }
 
 pub struct ModelOption {
     pub key: String,
     pub label: String,
+}
+
+pub struct SkillOption {
+    pub id: String,
+    pub name: String,
 }
 
 pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
@@ -73,7 +82,16 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         Some("show") => false,
         _ => forms::cookie(headers, "ocs_thinking").as_deref() == Some("hide"),
     };
-    let diff_split = forms::field(&pairs, "diff") == Some("split");
+    let diff_split = match forms::field(&pairs, "diff") {
+        Some("split") => true,
+        Some("unified") => false,
+        _ => {
+            health::read_diff_view(&config::cli_config_file())
+                .view
+                .as_deref()
+                == Some("split")
+        }
+    };
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
 
@@ -120,12 +138,14 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     if let Some(cursor) = cursor {
         message_query.push(("cursor", cursor));
     }
-    let (models_value, agents_value) = tokio::join!(
+    let (models_value, agents_value, skills_value) = tokio::join!(
         client::get_json(state, "/api/model", &[]),
         client::get_json(state, "/api/agent", &[]),
+        client::get_json(state, "/api/skill", &[]),
     );
     let models = model_options(models_value.as_ref().ok());
     let agents = agent_options(agents_value.as_ref().ok());
+    let skills = skill_options(skills_value.as_ref().ok());
 
     let messages = match client::get_json(state, &messages_path, &message_query).await {
         Ok(value) => value,
@@ -224,11 +244,13 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         split_href,
         archived: at_root,
         running,
+        pinned: row.pinned,
         csrf: token.value.clone(),
         flash_ok,
         flash_err,
         models,
         agents,
+        skills,
         model_key,
     };
     match page.render() {
@@ -249,7 +271,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     }
 }
 
-fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
+pub(crate) fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
     let Some(list) = value
         .and_then(|v| v.get("data"))
         .and_then(|v| v.as_array())
@@ -286,7 +308,28 @@ fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
     out
 }
 
-fn agent_options(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn skill_options(value: Option<&Value>) -> Vec<SkillOption> {
+    value
+        .and_then(|v| v.get("data"))
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(|v| v.as_str())?.to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(&id)
+                        .to_string();
+                    Some(SkillOption { id, name })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn agent_options(value: Option<&Value>) -> Vec<String> {
     let Some(list) = value
         .and_then(|v| v.get("data"))
         .and_then(|v| v.as_array())

@@ -1,0 +1,13 @@
+{% extends "layout.html" %}
+{% block title %}会话转录 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ id }}">返回会话</a> · <a href="{{ download_href }}">下载 Markdown</a></p>
+<h1>转录 <span class="muted count">{{ title }}</span></h1>
+<p class="muted small">
+思考块：{% if thinking %}已显示 · <a href="{{ thinking_href }}">隐藏</a>{% else %}已隐藏 · <a href="{{ thinking_href }}">显示</a>{% endif %}
+· 工具行：{% if tools %}已显示 · <a href="{{ tools_href }}">隐藏</a>{% else %}已隐藏 · <a href="{{ tools_href }}">显示</a>{% endif %}
+</p>
+<pre class="transcript">{{ text }}</pre>
+</section>
+{% endblock %}

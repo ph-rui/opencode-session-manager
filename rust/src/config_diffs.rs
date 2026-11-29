@@ -117,7 +117,7 @@ async fn patch(file: &Path, req: Request<Body>) -> Response<Body> {
 }
 
 /// 读 cli.json → 改 diffs.view → 原子替换。返回新的 mtime（毫秒）。
-fn write_diff_view(file: &Path, view: &str) -> Result<u64, (StatusCode, String)> {
+pub(crate) fn write_diff_view(file: &Path, view: &str) -> Result<u64, (StatusCode, String)> {
     let mut mode: u32 = 0o600;
     let mut obj: Map<String, Value> = Map::new();
     match std::fs::read_to_string(file) {

@@ -6,6 +6,8 @@
 
 use serde_json::Value;
 
+use crate::web::highlight;
+
 const MAX_LINES_PER_FILE: usize = 300;
 const MAX_LINES_TOTAL: usize = 800;
 const MAX_FILES: usize = 20;
@@ -29,14 +31,19 @@ pub struct DiffLine {
     pub old_no: String,
     pub new_no: String,
     pub text: String,
+    pub html: String,
 }
 
 pub struct DiffPair {
     pub kind: &'static str,
     pub old_no: String,
     pub new_no: String,
+    #[allow(dead_code)]
     pub old_text: String,
+    #[allow(dead_code)]
     pub new_text: String,
+    pub old_html: String,
+    pub new_html: String,
 }
 
 /// 从工具 `state.metadata` 取改动。没有 `files` 时返回 `None`。
@@ -45,6 +52,11 @@ pub fn from_metadata(metadata: &Value, truncate: bool) -> Option<DiffView> {
     if files.is_empty() {
         return None;
     }
+    Some(from_files(files, truncate))
+}
+
+/// 上游 `/api/session/{id}/diff` 的 `data` 数组：每项是 `{file,patch,additions,deletions,status}`。
+pub fn from_files(files: &[Value], truncate: bool) -> DiffView {
     let mut out = Vec::new();
     let mut total = 0usize;
     for item in files.iter().take(MAX_FILES) {
@@ -61,12 +73,13 @@ pub fn from_metadata(metadata: &Value, truncate: bool) -> Option<DiffView> {
         let additions = item.get("additions").and_then(|v| v.as_u64()).unwrap_or(0);
         let deletions = item.get("deletions").and_then(|v| v.as_u64()).unwrap_or(0);
         let patch = item.get("patch").and_then(|v| v.as_str()).unwrap_or("");
+        let lang = highlight::language(&path);
         let limit = if truncate {
             MAX_LINES_PER_FILE.min(MAX_LINES_TOTAL.saturating_sub(total))
         } else {
             usize::MAX
         };
-        let (unified, split, cut) = parse_patch(patch, limit);
+        let (unified, split, cut) = parse_patch(patch, limit, lang);
         total += unified.len();
         out.push(DiffFile {
             path,
@@ -83,10 +96,10 @@ pub fn from_metadata(metadata: &Value, truncate: bool) -> Option<DiffView> {
             last.omitted = true;
         }
     }
-    Some(DiffView { files: out })
+    DiffView { files: out }
 }
 
-fn parse_patch(patch: &str, limit: usize) -> (Vec<DiffLine>, Vec<DiffPair>, bool) {
+fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<DiffPair>, bool) {
     let mut lines: Vec<DiffLine> = Vec::new();
     let mut old_no = 0u64;
     let mut new_no = 0u64;
@@ -119,6 +132,7 @@ fn parse_patch(patch: &str, limit: usize) -> (Vec<DiffLine>, Vec<DiffPair>, bool
                 old_no: String::new(),
                 new_no: String::new(),
                 text: raw.to_string(),
+                html: String::new(),
             });
             continue;
         }
@@ -132,6 +146,7 @@ fn parse_patch(patch: &str, limit: usize) -> (Vec<DiffLine>, Vec<DiffPair>, bool
                 old_no: String::new(),
                 new_no: String::new(),
                 text: raw.to_string(),
+                html: String::new(),
             });
             continue;
         }
@@ -169,10 +184,46 @@ fn parse_patch(patch: &str, limit: usize) -> (Vec<DiffLine>, Vec<DiffPair>, bool
             old_no: old,
             new_no: new,
             text: text.to_string(),
+            html: String::new(),
         });
     }
+    paint_lines(&mut lines, lang);
     let split = pair_lines(&lines);
     (lines, split, cut)
+}
+
+/// 计算删/增行的行内高亮并预生成转义好的 HTML；hunk 与上下文行只着色不点亮。
+fn paint_lines(lines: &mut [DiffLine], lang: &str) {
+    let mut ranges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].kind != "del" {
+            i += 1;
+            continue;
+        }
+        let del_start = i;
+        while i < lines.len() && lines[i].kind == "del" {
+            i += 1;
+        }
+        let add_start = i;
+        while i < lines.len() && lines[i].kind == "add" {
+            i += 1;
+        }
+        let n = (add_start - del_start).min(i - add_start);
+        for k in 0..n {
+            let (del, add) =
+                highlight::inline_ranges(&lines[del_start + k].text, &lines[add_start + k].text);
+            ranges[del_start + k] = del;
+            ranges[add_start + k] = add;
+        }
+    }
+    for (line, highlight) in lines.iter_mut().zip(ranges.iter()) {
+        line.html = if matches!(line.kind, "hunk" | "meta") {
+            highlight::paint(&line.text, "", &[])
+        } else {
+            highlight::paint(&line.text, lang, highlight)
+        };
+    }
 }
 
 /// 把删/增行按位置配成左右两栏；中间夹着上下文时另起一段。
@@ -189,6 +240,8 @@ fn pair_lines(lines: &[DiffLine]) -> Vec<DiffPair> {
                     new_no: String::new(),
                     old_text: line.text.clone(),
                     new_text: String::new(),
+                    old_html: line.html.clone(),
+                    new_html: String::new(),
                 });
                 i += 1;
             }
@@ -199,6 +252,8 @@ fn pair_lines(lines: &[DiffLine]) -> Vec<DiffPair> {
                     new_no: line.new_no.clone(),
                     old_text: line.text.clone(),
                     new_text: line.text.clone(),
+                    old_html: line.html.clone(),
+                    new_html: line.html.clone(),
                 });
                 i += 1;
             }
@@ -225,6 +280,8 @@ fn pair_lines(lines: &[DiffLine]) -> Vec<DiffPair> {
                         new_no: a.map(|l| l.new_no.clone()).unwrap_or_default(),
                         old_text: d.map(|l| l.text.clone()).unwrap_or_default(),
                         new_text: a.map(|l| l.text.clone()).unwrap_or_default(),
+                        old_html: d.map(|l| l.html.clone()).unwrap_or_default(),
+                        new_html: a.map(|l| l.html.clone()).unwrap_or_default(),
                     });
                 }
             }
@@ -289,6 +346,8 @@ mod tests {
         let change = rows.iter().find(|r| r.kind == "change").unwrap();
         assert_eq!(change.old_text, "two");
         assert_eq!(change.new_text, "TWO");
+        assert!(change.old_html.contains("<span class=\"hl\">two</span>"));
+        assert!(change.new_html.contains("<span class=\"hl\">TWO</span>"));
         let add_only = rows.iter().filter(|r| r.kind == "add").count();
         assert_eq!(add_only, 1);
         assert_eq!(view.files[0].status, "新增");

@@ -26,8 +26,18 @@
 <form method="post" action="/s/{{ id }}/undo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">撤销</button></form>
 <form method="post" action="/s/{{ id }}/redo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">重做</button></form>
 <form method="post" action="/s/{{ id }}/fork"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">分叉</button></form>
+<form method="post" action="/s/{{ id }}/pin"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{% if pinned %}取消置顶{% else %}置顶{% endif %}</button></form>
 <form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{% if archived %}取消归档{% else %}归档{% endif %}</button></form>
 <a class="link danger" href="/s/{{ id }}/delete">删除</a>
+<a class="link" href="/s/{{ id }}/family">家族</a>
+<a class="link" href="/s/{{ id }}/timeline">时间线</a>
+<a class="link" href="/s/{{ id }}/transcript">转录</a>
+<a class="link" href="/s/{{ id }}/diff">本轮变更</a>
+<a class="link" href="/s/{{ id }}/changes">变更总览</a>
+<a class="link" href="/s/{{ id }}/form">待应答表单</a>
+<a class="link" href="/s/{{ id }}/permission">权限应答</a>
+<a class="link" href="/s/{{ id }}/export.md">导出 Markdown</a>
+<a class="link" href="/s/{{ id }}/export.json">导出 JSON</a>
 </div>
 <details class="act-more">
 <summary>改名与移动</summary>
@@ -88,7 +98,7 @@
 {% if r.kind == "hunk" || r.kind == "meta" %}
 <tr class="dhunk"><td colspan="4">{{ r.old_text }}</td></tr>
 {% else %}
-<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_text }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_text }}</td></tr>
+<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_html|safe }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_html|safe }}</td></tr>
 {% endif %}
 {% endfor %}
 </tbody>
@@ -100,7 +110,7 @@
 {% if l.kind == "hunk" || l.kind == "meta" %}
 <tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
 {% else %}
-<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.text }}</td></tr>
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.html|safe }}</td></tr>
 {% endif %}
 {% endfor %}
 </tbody>
@@ -144,6 +154,14 @@
 <label class="file">附件
 <input type="file" name="files" multiple>
 </label>
+{% if !skills.is_empty() %}
+<label>技能
+<select name="skill" multiple size="3">
+{% for s in skills %}<option value="{{ s.id }}">{{ s.name }}</option>
+{% endfor %}
+</select>
+</label>
+{% endif %}
 {% if running %}
 <label>投递方式
 <select name="delivery">

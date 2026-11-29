@@ -27,6 +27,7 @@ struct Input {
     delivery: String,
     name: String,
     args: String,
+    skills: Vec<String>,
     files: Vec<SavedFile>,
 }
 
@@ -146,6 +147,12 @@ async fn read_urlencoded(req: Request<Body>) -> Result<Input, InputError> {
         delivery: forms::field(&pairs, "delivery").unwrap_or("").to_string(),
         name: forms::field(&pairs, "name").unwrap_or("").to_string(),
         args: forms::field(&pairs, "args").unwrap_or("").to_string(),
+        skills: pairs
+            .iter()
+            .filter(|(key, _)| key == "skill")
+            .map(|(_, value)| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect(),
         files: Vec::new(),
     })
 }
@@ -201,6 +208,12 @@ async fn read_multipart(
             "delivery" => input.delivery = String::from_utf8_lossy(&data).into_owned(),
             "name" => input.name = String::from_utf8_lossy(&data).into_owned(),
             "args" => input.args = String::from_utf8_lossy(&data).into_owned(),
+            "skill" => {
+                let value = String::from_utf8_lossy(&data).trim().to_string();
+                if !value.is_empty() {
+                    input.skills.push(value);
+                }
+            }
             "csrf" => input.csrf = String::from_utf8_lossy(&data).into_owned(),
             _ => {}
         }
@@ -221,6 +234,15 @@ async fn save_file(state: &AppState, file: &PendingFile) -> Result<SavedFile, In
         uri: format!("file://{}", absolute.display()),
         name: file.name.clone(),
     })
+}
+
+/// 技能 ID 由上游生成，这里只挡明显不合法的值。
+pub fn valid_skill_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':' || c == '.')
 }
 
 /// 附件文件名只留基名：去掉路径分隔与控制字符，前导点去掉，最长 120 字符。
@@ -261,6 +283,21 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
             .map(|file| json!({ "uri": file.uri, "name": file.name }))
             .collect();
         body["files"] = Value::Array(files);
+    }
+    if !input.skills.is_empty() {
+        let mut skills: Vec<Value> = Vec::new();
+        for skill in &input.skills {
+            if !valid_skill_id(skill) {
+                return Err("技能标识不合法".to_string());
+            }
+            if !skills.iter().any(|item| item.get("id").and_then(|v| v.as_str()) == Some(skill.as_str())) {
+                skills.push(json!({ "id": skill }));
+            }
+        }
+        if skills.len() > 20 {
+            return Err("一次最多附加 20 个技能".to_string());
+        }
+        body["skills"] = Value::Array(skills);
     }
     if input.delivery == "steer" || input.delivery == "queue" {
         body["delivery"] = json!(input.delivery);

@@ -1,0 +1,43 @@
+{% extends "layout.html" %}
+{% block title %}设置 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/">返回会话列表</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+<h1>设置</h1>
+<table class="kv">
+<tbody>
+<tr><th>面板版本</th><td>{{ version }}</td></tr>
+<tr><th>面板密码</th><td>{% if auth %}已启用{% else %}未启用{% endif %}</td></tr>
+<tr><th>附件暂存</th><td>{{ upload_dir }}</td></tr>
+<tr><th>静态目录</th><td>{{ public_dir }}</td></tr>
+</tbody>
+</table>
+<h2>思考块</h2>
+<form method="post" action="/prefs/thinking" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="/settings">
+<label>默认状态
+<select name="value">
+<option value="hide"{% if thinking_hide %} selected{% endif %}>收起</option>
+<option value="show"{% if !thinking_hide %} selected{% endif %}>展开</option>
+</select>
+</label>
+<button type="submit">保存</button>
+</form>
+<p class="muted small">偏好写入本机 cookie，只影响当前浏览器。</p>
+<h2>Diff 视图</h2>
+<form method="post" action="/settings/diff" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>默认视图
+<select name="view">
+<option value="auto"{% if diff_view == "auto" %} selected{% endif %}>自动</option>
+<option value="split"{% if diff_view == "split" %} selected{% endif %}>并排</option>
+<option value="unified"{% if diff_view == "unified" %} selected{% endif %}>统一</option>
+</select>
+</label>
+<button type="submit">保存</button>
+</form>
+<p class="muted small">写入 cli.json 的 <code>diffs.view</code>，与 TUI 共用；其它键保持不变。</p>
+</section>
+{% endblock %}

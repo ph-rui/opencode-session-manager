@@ -1,0 +1,29 @@
+{% extends "layout.html" %}
+{% block title %}权限应答 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ session_id }}">返回会话</a> · <a href="/s/{{ session_id }}/form">待应答表单</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<h1>权限应答 <span class="muted count">共 {{ rows.len() }} 个</span></h1>
+{% if !error.is_empty() %}<p class="flash bad">{{ error }}</p>{% endif %}
+{% if rows.is_empty() %}
+<p class="muted">当前没有等待处理的权限请求。</p>
+{% else %}
+{% for r in rows %}
+<div class="diff-file">
+<div class="diff-head"><span class="tname">{{ r.action }}</span> <span class="muted small">{{ r.id }}</span></div>
+{% if !r.message.is_empty() %}<p>{{ r.message }}</p>{% endif %}
+{% if !r.resources.is_empty() %}<pre class="code">{{ r.resources }}</pre>{% endif %}
+<form method="post" action="/s/{{ session_id }}/permission" class="row-actions">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="requestID" value="{{ r.id }}">
+<button type="submit" name="decision" value="once" class="small">允许一次</button>
+<button type="submit" name="decision" value="always" class="small">始终允许</button>
+<button type="submit" name="decision" value="reject" class="small danger">拒绝</button>
+</form>
+</div>
+{% endfor %}
+{% endif %}
+</section>
+{% endblock %}

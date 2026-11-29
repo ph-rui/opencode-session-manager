@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block title %}会话时间线 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ id }}">返回会话</a></p>
+<h1>时间线 <span class="muted count">{{ title }}</span></h1>
+{% if rows.is_empty() %}
+<p class="muted">这个会话还没有用户消息。</p>
+{% else %}
+<p class="muted small">最新的在前。点击跳到会话页中的对应消息；该消息不在当前页时需先翻页。</p>
+<ol class="timeline">
+{% for row in rows %}
+<li><a href="/s/{{ id }}#{{ row.id }}">{{ row.text }}</a> <span class="muted small">{{ row.time }}</span></li>
+{% endfor %}
+</ol>
+{% endif %}
+</section>
+{% endblock %}

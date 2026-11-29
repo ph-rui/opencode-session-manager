@@ -1,0 +1,53 @@
+{% extends "layout.html" %}
+{% block title %}worktree - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/">返回会话列表</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<h1>worktree</h1>
+{% if projects.is_empty() %}
+<p class="muted">上游没有返回项目。</p>
+{% else %}
+<p class="muted">选择项目后查看其 worktree。会话移动仍用会话页的「移动」表单。</p>
+<ul class="plain">
+{% for p in projects %}
+<li><a href="/worktrees?project={{ p.id }}">{{ p.label }}</a>{% if p.id == project %} <span class="badge">当前</span>{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if !project.is_empty() %}
+<h2>目录</h2>
+{% if worktrees.is_empty() %}
+<p class="muted">这个项目没有 worktree。</p>
+{% else %}
+<ul class="plain">
+{% for w in worktrees %}
+<li>
+<span class="tname">{{ w.directory }}</span>{% if !w.strategy.is_empty() %} <span class="badge">{{ w.strategy }}</span>{% endif %}
+<form method="post" action="/worktrees" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="delete">
+<input type="hidden" name="projectID" value="{{ project }}">
+<input type="hidden" name="directory" value="{{ w.directory }}">
+<label class="check"><input type="checkbox" name="force" value="1"> 强制</label>
+<button type="submit" class="small danger">删除</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+<h2>新建</h2>
+<form method="post" action="/worktrees" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="create">
+<input type="hidden" name="projectID" value="{{ project }}">
+<label>目录 <input type="text" name="directory" required placeholder="/path/to/worktree"></label>
+<label>名称 <input type="text" name="name" maxlength="120"></label>
+<label>分支 <input type="text" name="branch"></label>
+<label>起点 <input type="text" name="from" placeholder="/path/to/source"></label>
+<button type="submit">创建</button>
+</form>
+{% endif %}
+</section>
+{% endblock %}

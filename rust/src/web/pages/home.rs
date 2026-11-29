@@ -45,9 +45,15 @@ pub async fn prefs(_state: &AppState, req: Request<Body>) -> Response<Body> {
             Some("/"),
         );
     }
+    let next = forms::field(&pairs, "next").unwrap_or("");
+    let location = if next == "/settings" {
+        "/settings?ok=%E5%B7%B2%E4%BF%9D%E5%AD%98"
+    } else {
+        "/"
+    };
     Response::builder()
         .status(StatusCode::SEE_OTHER)
-        .header(LOCATION, "/")
+        .header(LOCATION, location)
         .header(
             SET_COOKIE,
             format!("ocs_thinking={value}; Path=/; SameSite=Lax; Max-Age=31536000"),

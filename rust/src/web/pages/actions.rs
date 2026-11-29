@@ -33,6 +33,7 @@ const ACTIONS: &[&str] = &[
     "fork",
     "model",
     "agent",
+    "pin",
     "delete",
 ];
 
@@ -280,6 +281,42 @@ async fn run(
             .map_err(|e| format!("切换智能体失败：{e}"))?;
             Ok(Done::Stay(format!("已切换到智能体 {agent}")))
         }
+        "pin" => {
+            let value = client::get_json(state, &format!("/api/session/{id}"), &[])
+                .await
+                .map_err(|e| format!("读取会话失败：{e}"))?;
+            let data = value
+                .get("data")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| "读取会话失败：上游没有返回会话".to_string())?;
+            let mut metadata = data
+                .get("metadata")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let current = metadata
+                .get("sessionManager")
+                .and_then(|v| v.get("pinned"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let pinned = !current;
+            let entry = metadata
+                .entry("sessionManager".to_string())
+                .or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            entry["pinned"] = json!(pinned);
+            patch(state, id, json!({ "metadata": metadata }))
+                .await
+                .map_err(|e| format!("置顶失败：{e}"))?;
+            let message = if pinned { "已置顶" } else { "已取消置顶" };
+            if forms::field(pairs, "back") == Some("list") {
+                Ok(Done::List(message.to_string()))
+            } else {
+                Ok(Done::Stay(message.to_string()))
+            }
+        }
         "delete" => {
             let method = reqwest::Method::DELETE;
             client::send_json(state, method, &format!("/api/session/{id}"), None)
@@ -337,7 +374,7 @@ async fn last_user_message(state: &AppState, id: &str) -> Result<String, String>
         .ok_or_else(|| "没有可撤销的用户消息".to_string())
 }
 
-fn valid_agent_id(value: &str) -> bool {
+pub(crate) fn valid_agent_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 64
         && value
@@ -406,7 +443,7 @@ mod tests {
     fn action_list_covers_routes() {
         for action in [
             "interrupt", "compact", "undo", "redo", "rename", "move", "archive", "unarchive", "fork",
-            "model", "agent", "delete",
+            "model", "agent", "pin", "delete",
         ] {
             assert!(ACTIONS.contains(&action), "{action}");
         }

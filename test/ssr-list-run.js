@@ -70,12 +70,14 @@ const SESSIONS = [
     title: 'Alpha 会话',
     model: { providerID: 'p', id: 'm1' },
     location: { directory: '/proj/a' },
+    metadata: { other: 'keep', sessionManager: { pinned: false } },
     time: { created: now - 3 * 86400000, updated: now - 120000, idle: now - 130000, busy: now - 125000 },
   },
   {
     id: 'ses_b1',
     title: 'Beta 会话',
     location: { directory: '/proj/b' },
+    metadata: { sessionManager: { pinned: true } },
     time: { created: now - 86400000, updated: now - 3600000, idle: now - 3600000 },
   },
   {
@@ -96,6 +98,13 @@ const SESSIONS = [
     title: '子会话',
     location: { directory: '/proj/a' },
     time: { created: now - 60000, updated: now - 30000 },
+  },
+  {
+    id: 'ses_grand',
+    parentID: 'ses_child',
+    title: '孙会话',
+    location: { directory: '/proj/a' },
+    time: { created: now - 20000, updated: now - 10000 },
   },
 ];
 
@@ -168,6 +177,31 @@ const MSG_ASSISTANT = {
     { type: 'text', text: 'Z'.repeat(13000) },
   ],
 };
+const MSG_EDIT = {
+  id: 'msg_e',
+  type: 'assistant',
+  time: { created: now - 200000 },
+  content: [
+    {
+      type: 'tool',
+      name: 'edit',
+      state: {
+        status: 'completed',
+        input: { filePath: '/proj/a/src/a.txt' },
+        metadata: {
+          files: [{
+            file: 'src/a.txt',
+            status: 'modified',
+            additions: 2,
+            deletions: 1,
+            patch: '@@ -1 +1,2 @@\n-old\n+new\n+more',
+          }],
+        },
+      },
+    },
+  ],
+};
+
 const MSG_OLD = {
   id: 'msg_o',
   type: 'user',
@@ -175,9 +209,16 @@ const MSG_OLD = {
   text: '更早的消息内容',
 };
 
+const FORM_FIELDS = [
+  { key: 'path', type: 'string', title: '路径', required: true, default: '/proj/a' },
+  { key: 'count', type: 'integer', title: '数量', minimum: 1, maximum: 9 },
+  { key: 'ok', type: 'boolean', title: '同意', default: true },
+  { key: 'tags', type: 'multiselect', title: '标签', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }], default: ['x'] },
+];
+
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastRequest: null, force409: false };
+    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false };
     const server = http.createServer((req, res) => {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
@@ -187,13 +228,24 @@ function startUpstream() {
         const bodyText = Buffer.concat(chunks).toString('utf8');
         state.lastQuery = u.search;
         state.lastRequest = { method: req.method, path: u.pathname, query: u.search, body: bodyText };
+        state.requests.push(req.method + ' ' + u.pathname + u.search);
         const send = (code, obj) => {
           res.writeHead(code, { 'content-type': 'application/json' });
           res.end(obj === undefined ? '' : JSON.stringify(obj));
         };
         const sessionMatch = u.pathname.match(/^\/api\/session\/([^/]+)$/);
         if (req.method === 'DELETE' && sessionMatch) { send(204); return; }
-        if (req.method === 'PATCH' && sessionMatch) { send(204); return; }
+        if (req.method === 'PATCH' && sessionMatch) {
+          const item = SESSIONS.find((x) => x.id === sessionMatch[1]);
+          if (item && bodyText) {
+            try {
+              const body = JSON.parse(bodyText);
+              if (body.metadata) item.metadata = body.metadata;
+            } catch (_) { /* 保持原样 */ }
+          }
+          send(204);
+          return;
+        }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/interrupt') { send(200, {}); return; }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/compact') {
           if (state.force409) send(409, { error: 'busy' });
@@ -212,6 +264,46 @@ function startUpstream() {
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/command') { send(204); return; }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/model') { send(204); return; }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/agent') { send(204); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session') {
+          send(200, { data: { id: 'ses_new1' } });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/config') {
+          send(200, [{ type: 'document', path: '/cfg/a.json', info: { model: 'p/m1', providers: { p: { name: 'P', models: { m1: {} } } } } }]);
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/mcp') {
+          send(200, { data: [
+            { name: 'pw', title: 'Playwright', status: { status: 'connected' } },
+            { name: 'broken', status: { status: 'failed', error: 'boom' } },
+          ] });
+          return;
+        }
+        if (u.pathname.startsWith('/api/experimental/mcp/')) {
+          if (req.method === 'PUT' || req.method === 'DELETE') { send(204); return; }
+          if (req.method === 'POST') { send(204); return; }
+        }
+        if (req.method === 'GET' && u.pathname === '/api/skill') {
+          send(200, { data: [{ id: 'sk1', name: '技能一', description: '技能说明', autoinvoke: true, path: '/sk.md', content: '' }] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/command') {
+          send(200, { data: [{ name: 'compact', description: '压缩上下文' }] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/experimental/session/stats') {
+          send(200, { data: { sessions: 3, prompts: 7, steps: 9, activeDays: 2, cost: { amount: 1.5 } } });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/project') {
+          send(200, [{ id: 'p1', canonical: '/proj', name: '项目一' }]);
+          return;
+        }
+        if (u.pathname === '/api/worktree') {
+          if (req.method === 'GET') { send(200, [{ directory: '/proj/.wt/a', strategy: 'git' }]); return; }
+          if (req.method === 'POST') { send(200, { directory: '/proj/.wt/new' }); return; }
+          if (req.method === 'DELETE') { send(204); return; }
+        }
         if (req.method === 'GET' && u.pathname === '/api/model') {
           send(200, { data: [
             { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', type: 'chat', enabled: true },
@@ -229,6 +321,37 @@ function startUpstream() {
           ] });
           return;
         }
+        if (u.pathname === '/api/session/ses_a1/form') {
+          if (req.method === 'POST') { send(200, { data: { id: 'frm_9' } }); return; }
+          send(200, { data: [{ id: 'frm_1', sessionID: 'ses_a1', title: '确认目录', fields: FORM_FIELDS }] });
+          return;
+        }
+        if (u.pathname === '/api/session/ses_a1/form/frm_1') {
+          if (req.method === 'DELETE') { send(204); return; }
+          send(200, { data: { id: 'frm_1', sessionID: 'ses_a1', title: '确认目录', state: { status: 'pending' }, fields: FORM_FIELDS } });
+          return;
+        }
+        if (u.pathname === '/api/session/ses_a1/form/frm_1/reply') { send(200, { data: {} }); return; }
+        if (u.pathname === '/api/session/ses_a1/permission') {
+          send(200, { data: [{ id: 'per_1', sessionID: 'ses_a1', action: 'bash', resources: ['/tmp/a', '/tmp/b'], message: '需要执行' }] });
+          return;
+        }
+        if (u.pathname === '/api/session/ses_a1/permission/per_1/reply') { send(200, {}); return; }
+        if (u.pathname === '/api/session/ses_a1/diff') {
+          send(200, { data: [{
+            file: 'src/a.txt',
+            patch: '@@ -1 +1 @@\n-old line\n+new line',
+            additions: 1,
+            deletions: 1,
+            status: 'modified',
+          }] });
+          return;
+        }
+        if (u.pathname === '/api/experimental/session/ses_a1/export') {
+          const item = SESSIONS.find((x) => x.id === 'ses_a1');
+          send(200, { data: { info: item, messages: [MSG_OLD, MSG_USER, MSG_ASSISTANT, MSG_EDIT] } });
+          return;
+        }
         if (u.pathname === '/api/session/ses_a1/message') {
           const body = p.get('cursor') === 'older'
             ? { data: [MSG_OLD] }
@@ -242,7 +365,10 @@ function startUpstream() {
         }
         if (req.method === 'GET' && u.pathname === '/api/session') {
           const archived = p.get('archived') === 'true';
-          let list = SESSIONS.filter((x) => !x.parentID && !!x.time.archived === archived);
+          const parent = p.get('parentID');
+          let list = SESSIONS.filter((x) => !!x.time.archived === archived);
+          if (parent === 'null') list = list.filter((x) => !x.parentID);
+          else if (parent) list = list.filter((x) => x.parentID === parent);
           const search = (p.get('search') || '').toLowerCase();
           if (search) list = list.filter((x) => String(x.title || '').toLowerCase().includes(search));
           const dir = p.get('directory');
@@ -356,6 +482,9 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('上游查询带 archived=false', upstream.state.lastQuery.includes('archived=false'));
     ckTrue('列表带 CSRF 字段', /name="csrf" value="[0-9a-f]{64}"/.test(home.raw));
     ckTrue('列表有行内归档', home.raw.includes('action="/s/ses_a1/archive"'));
+    ckTrue('列表显示置顶徽标', home.raw.includes('badge pin') && home.raw.includes('置顶'));
+    ckTrue('置顶会话排在前面', home.raw.indexOf('Beta 会话') < home.raw.indexOf('Alpha 会话'));
+    ckTrue('列表有置顶表单', home.raw.includes('action="/s/ses_a1/pin"'));
     ckTrue('列表有删除入口', home.raw.includes('href="/s/ses_a1/delete"'));
     const nextHref = (home.raw.match(/href="([^"]*cursor=p2[^"]*)"/) || [])[1];
     ckTrue('有下一页链接', !!nextHref);
@@ -518,6 +647,14 @@ async function waitReady(port, proc, timeoutMs) {
     ck('移动 303', move.status, 303);
     ck('移动请求体', JSON.parse(upstream.state.lastRequest.body).directory, '/tmp/new-dir');
 
+    const pinned = await act('/s/ses_a1/pin', { back: 'list' });
+    ckTrue('置顶回列表', pinned.headers.location.startsWith('/?ok='));
+    const pinBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('置顶写入 metadata', pinBody.metadata.sessionManager.pinned, true);
+    ck('置顶保留其它 metadata', pinBody.metadata.other, 'keep');
+    await act('/s/ses_a1/pin');
+    ck('再次置顶取消', JSON.parse(upstream.state.lastRequest.body).metadata.sessionManager.pinned, false);
+
     const archivedFromList = await act('/s/ses_a1/archive', { back: 'list' });
     ckTrue('列表归档回列表', archivedFromList.headers.location.startsWith('/?ok='));
     ck('列表归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, true);
@@ -544,22 +681,81 @@ async function waitReady(port, proc, timeoutMs) {
     ck('删除 303 回列表', deleted.headers.location, '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
     ck('删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/session/ses_a1');
 
+    /* 13a. 家族页 */
+    ckTrue('会话页有家族链接', convo.raw.includes('/s/ses_a1/family'));
+    const family = await request(port, 'GET', '/s/ses_a1/family');
+    ck('家族页 200', family.status, 200);
+    ckTrue('家族页列出子会话', family.raw.includes('子会话') && family.raw.includes('/s/ses_child'));
+    ckTrue('家族页列出孙会话', family.raw.includes('孙会话') && family.raw.includes('class="d1"'));
+    const timeline = await request(port, 'GET', '/s/ses_a1/timeline');
+    ck('时间线 200', timeline.status, 200);
+    ckTrue('时间线链接到消息锚点', timeline.raw.includes('/s/ses_a1#msg_u'));
+    ckTrue('时间线含用户消息', timeline.raw.includes('帮我看看') && timeline.raw.includes('更早的消息内容'));
+    ckTrue('时间线最新在前', timeline.raw.indexOf('帮我看看') < timeline.raw.indexOf('更早的消息内容'));
+    const parentFamily = await request(port, 'GET', '/s/ses_child/family');
+    ck('子会话家族页 200', parentFamily.status, 200);
+    ckTrue('家族页显示父链', parentFamily.raw.includes('Alpha 会话') && parentFamily.raw.includes('class="chain"'));
+    ckTrue('家族页显示孙会话', parentFamily.raw.includes('孙会话'));
+
+    /* 13c. 变更页 */
+    ckTrue('会话页有变更链接', convo.raw.includes('/s/ses_a1/diff'));
+    const diffPage = await request(port, 'GET', '/s/ses_a1/diff');
+    ck('变更页 200', diffPage.status, 200);
+    ckTrue('变更页列出文件', diffPage.raw.includes('src/a.txt') && diffPage.raw.includes('+1'));
+    ckTrue('变更页统一视图', diffPage.raw.includes('<table class="diff">') && diffPage.raw.includes('class="hl">new</span>'));
+    const splitDiff = await request(port, 'GET', '/s/ses_a1/diff?view=split&from=msg_u');
+    ckTrue('变更页并排视图', splitDiff.raw.includes('table class="diff split"') && splitDiff.raw.includes('class="hl">old</span>'));
+    ckTrue('并排切换保留区间', splitDiff.raw.includes('from=msg_u') && splitDiff.raw.includes('区间'));
+    ckTrue('变更查询带上游 from', upstream.state.requests.some((r) => r.includes('/diff?') && r.includes('from=msg_u')));
+    const changes = await request(port, 'GET', '/s/ses_a1/changes');
+    ck('变更总览 200', changes.status, 200);
+    ckTrue('变更总览合并文件', changes.raw.includes('src/a.txt') && changes.raw.includes('+2') && changes.raw.includes('-1'));
+    ckTrue('变更总览显示补丁', changes.raw.includes('>more<'));
+    ckTrue('会话页有总览链接', convo.raw.includes('/s/ses_a1/changes'));
+
+    const badDiff = await request(port, 'GET', '/s/ses_a1/diff?from=bad/x');
+    ck('非法消息 ID 400', badDiff.status, 400);
+
+    /* 13b. 导出 */
+    const exportMd = await request(port, 'GET', '/s/ses_a1/export.md');
+    ck('导出 Markdown 200', exportMd.status, 200);
+    ckTrue('导出 Markdown 类型', String(exportMd.headers['content-type']).startsWith('text/markdown'));
+    ckTrue('导出作为附件下载', String(exportMd.headers['content-disposition']).includes('attachment; filename="session-ses_a1.md"'));
+    ckTrue('导出含标题', exportMd.raw.includes('# Alpha 会话'));
+    ckTrue('导出含用户消息', exportMd.raw.includes('## 用户') && exportMd.raw.includes('帮我看看'));
+    ckTrue('导出含工具行', exportMd.raw.includes('- **bash**'));
+    ckTrue('导出默认不含思考', !exportMd.raw.includes('先确认目录'));
+
+    const exportThink = await request(port, 'GET', '/s/ses_a1/export.md?thinking=show');
+    ckTrue('导出可选思考', exportThink.raw.includes('> **思考**') && exportThink.raw.includes('先确认目录'));
+    const exportNoTools = await request(port, 'GET', '/s/ses_a1/export.md?tools=hide');
+    ckTrue('导出可关闭工具行', !exportNoTools.raw.includes('- **bash**'));
+
+    const exportJson = await request(port, 'GET', '/s/ses_a1/export.json');
+    ck('导出 JSON 200', exportJson.status, 200);
+    ckTrue('导出 JSON 类型', String(exportJson.headers['content-type']).startsWith('application/json'));
+    const exportPayload = JSON.parse(exportJson.raw);
+    ck('导出 JSON 带会话 ID', exportPayload.data.info.id, 'ses_a1');
+    ck('导出 JSON 带全部消息', exportPayload.data.messages.length, 4);
+
+    /* 14. 提示 */
     const listFlash = await request(port, 'GET', '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
     ckTrue('列表显示成功提示', listFlash.raw.includes('已删除会话'));
     const sessionFlash = await request(port, 'GET', '/s/ses_a1?err=%E4%BC%9A%E8%AF%9D%E6%AD%A3%E5%BF%99');
     ckTrue('会话页显示错误提示', sessionFlash.raw.includes('会话正忙') && sessionFlash.raw.includes('flash bad'));
 
-    /* 13. 发送与命令 */
+    /* 15. 发送与命令 */
     ckTrue('会话页有发送表单', convo.raw.includes('/s/ses_a1/send') && convo.raw.includes('<textarea name="text"'));
     ckTrue('运行中显示投递方式', convo.raw.includes('name="delivery"'));
     ckTrue('会话页有命令表单', convo.raw.includes('/s/ses_a1/command'));
 
-    const sent = await act('/s/ses_a1/send', { text: '你好，**世界**', delivery: 'queue' });
+    const sent = await act('/s/ses_a1/send', { text: '你好，**世界**', delivery: 'queue', skill: 'sk1' });
     ck('发送 303', sent.status, 303);
     ck('发送打到 prompt', upstream.state.lastRequest.path, '/api/session/ses_a1/prompt');
     const sentBody = JSON.parse(upstream.state.lastRequest.body);
     ck('发送保留 Markdown 原文', sentBody.text, '你好，**世界**');
     ck('发送带投递方式', sentBody.delivery, 'queue');
+    ck('发送带技能', sentBody.skills[0].id, 'sk1');
 
     ckTrue('发送表单支持附件', convo.raw.includes('enctype="multipart/form-data"') && convo.raw.includes('type="file" name="files"'));
     const boundary = '----ocs' + Date.now();
@@ -651,7 +847,266 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('非法命令名被拒', badCommand.headers.location.includes('err='));
     ck('非法命令不打上游', upstream.state.lastRequest, null);
 
-    /* 14. 上游不可用 */
+    /* 14. worktree */
+    const trees = await request(port, 'GET', '/worktrees');
+    ck('worktree 页 200', trees.status, 200);
+    ckTrue('worktree 页列项目', trees.raw.includes('/worktrees?project=p1') && trees.raw.includes('项目一'));
+    const treeList = await request(port, 'GET', '/worktrees?project=p1');
+    ckTrue('worktree 页列目录', treeList.raw.includes('/proj/.wt/a') && treeList.raw.includes('name="action" value="delete"'));
+    const treePost = (extra) => request(port, 'POST', '/worktrees', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form(extra),
+    });
+    const created = await treePost({ action: 'create', projectID: 'p1', directory: '/proj/.wt/new', name: 'n1', branch: 'b1', from: '/proj' });
+    ck('创建 worktree 303', created.status, 303);
+    ckTrue('创建后回项目页', created.headers.location.startsWith('/worktrees?project=p1&ok='));
+    const treeBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('创建请求带项目', treeBody.projectID, 'p1');
+    ck('创建请求带目录', treeBody.directory, '/proj/.wt/new');
+    ck('创建请求带名称', treeBody.name, 'n1');
+    ck('创建请求带分支', treeBody.branch, 'b1');
+    upstream.state.lastRequest = null;
+    const badTree = await treePost({ action: 'create', projectID: 'p1', directory: 'relative' });
+    ckTrue('相对目录被拒', badTree.headers.location.includes('err='));
+    ck('相对目录不打上游', upstream.state.lastRequest, null);
+    const removed = await treePost({ action: 'delete', projectID: 'p1', directory: '/proj/.wt/a', force: '1' });
+    ck('删除 worktree 303', removed.status, 303);
+    ck('删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/worktree');
+    ck('删除带 force', JSON.parse(upstream.state.lastRequest.body).force, true);
+    const noTreeCsrf = await request(port, 'POST', '/worktrees', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'action=delete&projectID=p1&directory=%2Fproj',
+    });
+    ck('worktree 缺 CSRF 403', noTreeCsrf.status, 403);
+    const badProject = await request(port, 'GET', '/worktrees?project=bad/x');
+    ck('非法项目 ID 400', badProject.status, 400);
+
+    /* 15. 管理页 */
+    ckTrue('导航有新页面链接', home.raw.includes('href="/new"') && home.raw.includes('href="/settings"'));
+    const statusPage = await request(port, 'GET', '/status');
+    ck('状态页 200', statusPage.status, 200);
+    ckTrue('状态页显示统计', statusPage.raw.includes('会话数') && statusPage.raw.includes('>3<') && statusPage.raw.includes('$1.50'));
+    ckTrue('状态页显示配置摘要', statusPage.raw.includes('1 个 · 1 个模型') && statusPage.raw.includes('p/m1'));
+    ckTrue('状态页显示 MCP 摘要', statusPage.raw.includes('2 个 · 1 已连接 · 1 异常'));
+    ckTrue('状态页显示鉴权与目录', statusPage.raw.includes('鉴权') && statusPage.raw.includes('配置目录'));
+    const autoStatus = await request(port, 'GET', '/status?auto=1');
+    ckTrue('状态页自动刷新', autoStatus.raw.includes('http-equiv="refresh" content="3"'));
+    const skills = await request(port, 'GET', '/skills');
+    ck('技能页 200', skills.status, 200);
+    ckTrue('技能页列出技能', skills.raw.includes('技能一') && skills.raw.includes('自动调用'));
+    const commandsPage = await request(port, 'GET', '/commands');
+    ck('命令页 200', commandsPage.status, 200);
+    ckTrue('命令页列出命令', commandsPage.raw.includes('/compact') && commandsPage.raw.includes('压缩上下文'));
+    const settings = await request(port, 'GET', '/settings');
+    ck('设置页 200', settings.status, 200);
+    ckTrue('设置页显示版本', settings.raw.includes('0.1.0'));
+    const pref = await request(port, 'POST', '/prefs/thinking', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form({ value: 'show', next: '/settings' }),
+    });
+    ck('设置保存 303', pref.status, 303);
+    ck('设置保存回设置页', pref.headers.location, '/settings?ok=%E5%B7%B2%E4%BF%9D%E5%AD%98');
+    ckTrue('设置保存写 cookie', String(pref.headers['set-cookie']).includes('ocs_thinking=show'));
+    ckTrue('设置页有 Diff 视图', settings.raw.includes('/settings/diff') && settings.raw.includes('value="auto"'));
+    const diffPref = await request(port, 'POST', '/settings/diff', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form({ view: 'split' }),
+    });
+    ck('保存 Diff 视图 303', diffPref.status, 303);
+    ckTrue('保存后回设置页', diffPref.headers.location.startsWith('/settings?ok='));
+    const cli = JSON.parse(fs.readFileSync(path.join(tmp, 'cli.json'), 'utf8'));
+    ck('Diff 视图写入 cli.json', cli.diffs.view, 'split');
+    const settingsAfter = await request(port, 'GET', '/settings');
+    ckTrue('设置页显示已保存视图', settingsAfter.raw.includes('value="split" selected'));
+    const splitSession = await request(port, 'GET', '/s/ses_a1');
+    ckTrue('会话页沿用 Diff 视图设置', splitSession.raw.includes('table class="diff split"'));
+    const badDiffPref = await request(port, 'POST', '/settings/diff', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form({ view: 'wide' }),
+    });
+    ckTrue('非法 Diff 视图被拒', badDiffPref.headers.location.includes('err='));
+    const savedCli = JSON.parse(fs.readFileSync(path.join(tmp, 'cli.json'), 'utf8'));
+    ck('非法 Diff 视图不写文件', savedCli.diffs.view, 'split');
+    const noDiffCsrf = await request(port, 'POST', '/settings/diff', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'view=auto',
+    });
+    ck('Diff 视图缺 CSRF 403', noDiffCsrf.status, 403);
+
+    const newPage = await request(port, 'GET', '/new');
+    ck('新建页 200', newPage.status, 200);
+    ckTrue('新建页有模型与智能体', newPage.raw.includes('value="anthropic/claude-x"') && newPage.raw.includes('value="build"'));
+    const newToken = (newPage.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
+    const createdSession = await request(port, 'POST', '/new', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie: 'ocs_csrf=' + newToken,
+      },
+      body: 'csrf=' + encodeURIComponent(newToken) + '&title=' + encodeURIComponent('新会话') + '&directory=' + encodeURIComponent('/proj/a') + '&model=' + encodeURIComponent('openai/gpt-x') + '&agent=build',
+    });
+    ck('新建会话 303', createdSession.status, 303);
+    ckTrue('新建后跳到会话页', createdSession.headers.location.startsWith('/s/ses_new1?ok='));
+    const newBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('新建请求带目录', newBody.location.directory, '/proj/a');
+    ck('新建请求带标题', newBody.title, '新会话');
+    ck('新建请求带模型', newBody.model.providerID + '/' + newBody.model.id, 'openai/gpt-x');
+    ck('新建请求带智能体', newBody.agent, 'build');
+    upstream.state.lastRequest = null;
+    const badNew = await request(port, 'POST', '/new', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie: 'ocs_csrf=' + newToken,
+      },
+      body: 'csrf=' + encodeURIComponent(newToken) + '&directory=relative',
+    });
+    ck('新建相对目录 400', badNew.status, 400);
+    ck('新建相对目录不打上游', upstream.state.lastRequest, null);
+    const noNewCsrf = await request(port, 'POST', '/new', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'directory=%2Fproj%2Fa',
+    });
+    ck('新建缺 CSRF 403', noNewCsrf.status, 403);
+
+    /* 16. MCP */
+    const mcps = await request(port, 'GET', '/mcps');
+    ck('MCP 页 200', mcps.status, 200);
+    ckTrue('MCP 页列服务与状态', mcps.raw.includes('pw') && mcps.raw.includes('connected') && mcps.raw.includes('boom'));
+    const mcpPost = (extra) => request(port, 'POST', '/mcps', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: form(extra),
+    });
+    const connected = await mcpPost({ action: 'connect', name: 'pw' });
+    ck('MCP 连接 303', connected.status, 303);
+    ck('MCP 连接路径', upstream.state.lastRequest.path, '/api/experimental/mcp/pw/connect');
+    const disconnected = await mcpPost({ action: 'disconnect', name: 'pw' });
+    ck('MCP 断开路径', upstream.state.lastRequest.path, '/api/experimental/mcp/pw/disconnect');
+    const savedMcp = await mcpPost({ action: 'put', name: 'new', config: '{"type":"local","command":["echo"]}' });
+    ck('MCP 保存 303', savedMcp.status, 303);
+    ck('MCP 保存发 PUT', upstream.state.lastRequest.method, 'PUT');
+    ck('MCP 保存包 config', JSON.parse(upstream.state.lastRequest.body).config.type, 'local');
+    upstream.state.lastRequest = null;
+    const badMcp = await mcpPost({ action: 'put', name: 'new', config: '{bad' });
+    ckTrue('MCP 非法 JSON 被拒', badMcp.headers.location.includes('err='));
+    ck('MCP 非法 JSON 不打上游', upstream.state.lastRequest, null);
+    const deletedMcp = await mcpPost({ action: 'delete', name: 'pw' });
+    ck('MCP 删除 303', deletedMcp.status, 303);
+    ck('MCP 删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/experimental/mcp/pw');
+    const noMcpCsrf = await request(port, 'POST', '/mcps', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'action=connect&name=pw',
+    });
+    ck('MCP 缺 CSRF 403', noMcpCsrf.status, 403);
+
+    /* 17. 表单与权限 */
+    const formsPage = await request(port, 'GET', '/s/ses_a1/form');
+    ck('表单页 200', formsPage.status, 200);
+    ckTrue('表单页列出表单与字段', formsPage.raw.includes('确认目录') && formsPage.raw.includes('name="f_path"') && formsPage.raw.includes('name="f_tags"'));
+    ckTrue('表单页回填默认值', formsPage.raw.includes('value="/proj/a"') && formsPage.raw.includes('checked'));
+    const formToken = (formsPage.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
+    const formCookie = 'ocs_csrf=' + formToken;
+    const formAct = (extra) => request(port, 'POST', '/s/ses_a1/form', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie: formCookie,
+      },
+      body: (() => {
+        const parts = ['csrf=' + encodeURIComponent(formToken)];
+        for (const k of Object.keys(extra || {})) {
+          const values = Array.isArray(extra[k]) ? extra[k] : [extra[k]];
+          for (const v of values) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
+        }
+        return parts.join('&');
+      })(),
+    });
+    const answered = await formAct({ formID: 'frm_1', action: 'reply', f_path: '/proj/b', f_count: '2', f_ok: '1', f_tags: ['x', 'y'] });
+    ck('表单应答 303', answered.status, 303);
+    ckTrue('表单应答回表单页', answered.headers.location.startsWith('/s/ses_a1/form?ok='));
+    const replyBody = JSON.parse(upstream.state.lastRequest.body).answer;
+    ck('表单应答字符串', replyBody.path, '/proj/b');
+    ck('表单应答整数', replyBody.count, 2);
+    ck('表单应答布尔', replyBody.ok, true);
+    ck('表单应答多选', replyBody.tags.join(','), 'x,y');
+    const beforeMissing = upstream.state.requests.length;
+    const missingField = await formAct({ formID: 'frm_1', action: 'reply', f_count: '2' });
+    ckTrue('必填缺失被拒', missingField.headers.location.includes('err='));
+    ckTrue('必填缺失不提交', !upstream.state.requests.slice(beforeMissing).some((r) => r.includes('/reply')));
+    const badNumber = await formAct({ formID: 'frm_1', f_path: '/p', f_count: 'abc' });
+    ckTrue('非法数字被拒', badNumber.headers.location.includes('err='));
+    const cancelledForm = await formAct({ formID: 'frm_1', action: 'cancel' });
+    ck('取消表单 303', cancelledForm.status, 303);
+    ck('取消发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/session/ses_a1/form/frm_1');
+    const noFormCsrf = await request(port, 'POST', '/s/ses_a1/form', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'formID=frm_1&action=cancel',
+    });
+    ck('表单缺 CSRF 403', noFormCsrf.status, 403);
+
+    const permissionsPage = await request(port, 'GET', '/s/ses_a1/permission');
+    ck('权限页 200', permissionsPage.status, 200);
+    ckTrue('权限页列请求', permissionsPage.raw.includes('bash') && permissionsPage.raw.includes('/tmp/a') && permissionsPage.raw.includes('需要执行'));
+    const permToken = (permissionsPage.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
+    const permAct = (decision) => request(port, 'POST', '/s/ses_a1/permission', {
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'http://127.0.0.1:' + port,
+        cookie: 'ocs_csrf=' + permToken,
+      },
+      body: 'csrf=' + encodeURIComponent(permToken) + '&requestID=per_1&decision=' + decision,
+    });
+    const allowedOnce = await permAct('once');
+    ck('权限应答 303', allowedOnce.status, 303);
+    ck('权限应答带决定', JSON.parse(upstream.state.lastRequest.body).decision, 'once');
+    ck('权限应答路径', upstream.state.lastRequest.path, '/api/session/ses_a1/permission/per_1/reply');
+    const badPerm = await permAct('maybe');
+    ckTrue('非法决定被拒', badPerm.headers.location.includes('err='));
+    const noPermCsrf = await request(port, 'POST', '/s/ses_a1/permission', {
+      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
+      body: 'requestID=per_1&decision=once',
+    });
+    ck('权限缺 CSRF 403', noPermCsrf.status, 403);
+    const badFormSession = await request(port, 'GET', '/s/..%2Fetc/form');
+    ck('表单页非法会话 404', badFormSession.status, 404);
+
+    /* 18. 转录页 */
+    ckTrue('会话页有转录链接', convo.raw.includes('/s/ses_a1/transcript'));
+    ckTrue('会话页技能下拉', convo.raw.includes('name="skill"') && convo.raw.includes('value="sk1"'));
+    const transcript = await request(port, 'GET', '/s/ses_a1/transcript');
+    ck('转录页 200', transcript.status, 200);
+    ckTrue('转录页含标题与正文', transcript.raw.includes('Alpha 会话') && transcript.raw.includes('帮我看看'));
+    ckTrue('转录页默认隐去思考', !transcript.raw.includes('先确认目录'));
+    ckTrue('转录页默认含工具行', transcript.raw.includes('**bash**') && transcript.raw.includes('ls -l'));
+    ckTrue('转录页有下载链接', transcript.raw.includes('/s/ses_a1/export.md?'));
+    const transcriptThinking = await request(port, 'GET', '/s/ses_a1/transcript?thinking=show&tools=hide');
+    ckTrue('转录页显示思考', transcriptThinking.raw.includes('先确认目录'));
+    ckTrue('转录页隐藏工具', !transcriptThinking.raw.includes('**bash**'));
+    ckTrue('转录页切换保留另一开关', transcriptThinking.raw.includes('thinking=hide') && transcriptThinking.raw.includes('tools=show'));
+    const missingTranscript = await request(port, 'GET', '/s/ses_zzz/transcript');
+    ck('未知会话转录 404', missingTranscript.status, 404);
+
+    /* 19. 上游不可用 */
     await new Promise((r) => upstream.server.close(r));
     const down = await request(port, 'GET', '/');
     ck('上游停止后 502', down.status, 502);

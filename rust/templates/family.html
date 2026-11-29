@@ -1,0 +1,24 @@
+{% extends "layout.html" %}
+{% block title %}会话家族 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="{{ child_href }}">返回会话</a></p>
+<h1>会话家族</h1>
+<p class="chain">
+{% for a in ancestors %}<a href="/s/{{ a.id }}">{{ a.title }}</a> <span class="muted">/</span> {% endfor %}
+<span>{{ title }}</span>
+</p>
+{% if nodes.is_empty() %}
+<p class="muted">这个会话没有子会话。</p>
+{% else %}
+<ul class="tree root">
+{% for n in nodes %}
+<li class="d{{ n.depth }}"><a href="/s/{{ n.id }}">{{ n.title }}</a> <span class="muted small">{{ n.status }}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if truncated %}
+<p class="muted small">家族过大，只显示前 200 个节点或前 5 层。</p>
+{% endif %}
+</section>
+{% endblock %}

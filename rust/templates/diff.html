@@ -1,0 +1,49 @@
+{% extends "layout.html" %}
+{% block title %}会话变更 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/s/{{ id }}">返回会话</a></p>
+<h1>变更 <span class="muted count">{{ title }}</span></h1>
+<p class="muted">
+{% if split %}<a href="{{ unified_href }}">统一</a> · 并排{% else %}并排 · <a href="{{ split_href }}">统一</a>{% endif %}
+· 共 {{ files.len() }} 个文件 <span class="dadd">+{{ additions }}</span> <span class="ddel">-{{ deletions }}</span>
+</p>
+{% if !from.is_empty() || !to.is_empty() %}<p class="muted small">区间：{{ from }}{% if !from.is_empty() && !to.is_empty() %} → {% endif %}{{ to }}</p>{% endif %}
+<p class="muted small">默认是最近一轮。可用 <code>from</code>、<code>to</code> 查询参数指定消息区间；跨度涉及目录变更时上游会拒绝。</p>
+{% if files.is_empty() %}
+<p class="muted">这一轮没有文件变更。</p>
+{% else %}
+{% for f in files %}
+<div class="diff-file">
+<div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
+{% if split %}
+<table class="diff split">
+<tbody>
+{% for r in f.split %}
+{% if r.kind == "hunk" || r.kind == "meta" %}
+<tr class="dhunk"><td colspan="4">{{ r.old_text }}</td></tr>
+{% else %}
+<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_html|safe }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_html|safe }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<table class="diff">
+<tbody>
+{% for l in f.unified %}
+{% if l.kind == "hunk" || l.kind == "meta" %}
+<tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
+{% else %}
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.html|safe }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if f.omitted %}<p class="muted small">补丁过长，只显示前 300 行。</p>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
+</section>
+{% endblock %}

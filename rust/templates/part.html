@@ -22,7 +22,7 @@
 {% if l.kind == "hunk" || l.kind == "meta" %}
 <tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
 {% else %}
-<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.text }}</td></tr>
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.html|safe }}</td></tr>
 {% endif %}
 {% endfor %}
 </tbody>

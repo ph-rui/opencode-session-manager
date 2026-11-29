@@ -10,6 +10,7 @@ pub struct SessionRow {
     pub updated_ms: u64,
     pub running: bool,
     pub archived: bool,
+    pub pinned: bool,
 }
 
 pub fn rows_from(value: &Value) -> Vec<SessionRow> {
@@ -55,6 +56,12 @@ fn row_from(value: &Value) -> Option<SessionRow> {
         .and_then(|t| t.get("updated"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let pinned = value
+        .get("metadata")
+        .and_then(|v| v.get("sessionManager"))
+        .and_then(|v| v.get("pinned"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let busy = time
         .and_then(|t| t.get("busy"))
         .and_then(|v| v.as_u64())
@@ -76,6 +83,7 @@ fn row_from(value: &Value) -> Option<SessionRow> {
         updated_ms,
         running: busy > idle,
         archived,
+        pinned,
     })
 }
 

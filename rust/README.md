@@ -30,21 +30,32 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 对照用:另开一个终端跑 `OCS_PORT=49451 node ../server.js`。
 
-## SSR 前端(开发中)
+## SSR 前端
 
-服务端渲染、页面零 JS 的前端在 `src/web/` 与 `templates/` 下逐阶段实现,设计见
-`docs/superpowers/specs/2026-11-29-rust-ssr-frontend-design.md`。当前包含列表页(搜索、
-目录筛选、归档切换、排序、cursor 翻页)、会话页(消息分页、Markdown、思考块、探索工具并组、
-工具卡片、改动 diff 的统一/并排视图、单条全文页)、会话动作(中断、压缩、撤销/重做、
-改名、移动、归档、删除、分叉、切换模型与智能体)、发送消息(含附件)、执行命令、
-`/ssr.css` 与 `POST /prefs/thinking` 偏好写入。开发实例固定用另一个端口,不要覆盖 49450:
+服务端渲染、页面零 JS 的前端在 `src/web/` 与 `templates/` 下实现,设计见
+`docs/superpowers/specs/2026-11-29-rust-ssr-frontend-design.md`,阶段记录与旧 SPA 对照见
+`docs/superpowers/plans/2026-11-30-ssr-frontend-phase5.md`、
+`docs/superpowers/plans/2026-11-30-ssr-coverage.md`。路由:
+
+- 列表:`GET /`(搜索、目录/归档筛选、排序、cursor 翻页、行内置顶/归档/删除)
+- 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文)
+- 输入:`POST /s/{id}/send`(正文、附件、技能、投递方式)、`POST /s/{id}/command`
+- 动作:中断、压缩、撤销/重做、改名、移动、归档、分叉、切换模型/智能体、删除确认
+- 只读:`/s/{id}/diff`、`/changes`、`/transcript`、`/timeline`、`/family`
+- 导出:`/s/{id}/export.md`、`.json`
+- 应答:`GET/POST /s/{id}/form`、`/permission`
+- 管理:`/new`、`/worktrees`、`/status`、`/mcps`、`/skills`、`/commands`、`/settings`
+- 偏好:`POST /prefs/thinking`
+
+所有写操作走表单 POST + CSRF + 同源校验;页面不含 `<script>`;样式集中在 `/ssr.css`。
+开发实例固定用另一个端口,不要覆盖 49450:
 
 ```bash
 cargo build
 OCS_PORT=49452 OCS_ALLOW=127.0.0.0/8 ./target/debug/ocs
 ```
 
-49450 仍运行旧前端;切换属于后续阶段,切换后才删除 `public/`。
+49450 的单元执行 Rust 版;`public/` 保留给 Node 对照版,SSR 页面不引用其中的脚本。
 
 环境变量与 Node 版一致:`OCS_PORT`、`OCS_HOST`、`OCS_AUTH`、`OCS_ALLOW`、
 `OPENCODE_CONFIG_DIR`、`OCS_UPLOAD_DIR`。新增 `OCS_PUBLIC_DIR`:不设时依次查「可执行文件
@@ -84,11 +95,20 @@ OCS_PORT=49452 OCS_ALLOW=127.0.0.0/8 ./target/debug/ocs
 | `src/web/pages/actions.rs` | 会话动作与删除确认页(阶段 4) |
 | `src/web/pages/composer.rs` | 发送消息、附件与执行命令(阶段 4b) |
 | `src/web/pages/home.rs` | `POST /prefs/thinking` 偏好写入 |
+| `src/web/highlight.rs` | diff 语法着色与行内高亮 |
+| `src/web/transcript.rs` | 导出 Markdown / 转录文本生成 |
+| `src/web/pages/diff.rs` | 本轮变更与变更总览 |
+| `src/web/pages/export.rs` / `transcript.rs` | Markdown/JSON 下载与转录页 |
+| `src/web/pages/family.rs` / `timeline.rs` | 家族树与时间线 |
+| `src/web/pages/interactions.rs` | 表单与权限应答 |
+| `src/web/pages/worktrees.rs` | worktree 列表、新建、删除 |
+| `src/web/pages/status.rs` / `mcps.rs` | 状态、配置摘要与 MCP 管理 |
+| `src/web/pages/skills.rs` / `commands.rs` / `settings.rs` / `new.rs` | 管理页 |
 
 ## 测试
 
 ```bash
-cargo test                                          # 80 项纯逻辑单测
+cargo test                                          # 102 项纯逻辑单测
 OCS_PORT=49450 bash ../test/smoke.sh                # 412 通过 / 0 失败
 OCS_PORT=49450 bash ../test/e2e-asks.sh             # 15 / 0
 OCS_PORT=49450 bash ../test/e2e-attach.sh           # 38 / 0
@@ -98,7 +118,7 @@ OCS_PORT=49450 bash ../test/e2e-controls.sh         # 22 / 0,1 跳过
 OCS_PORT=49450 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 24 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 145 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 288 / 0
 ```
 
 `config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,

@@ -1,0 +1,26 @@
+{% extends "layout.html" %}
+{% block title %}新建会话 - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/">返回会话列表</a></p>
+<h1>新建会话</h1>
+<form method="post" action="/new" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>标题 <input type="text" name="title" value="{{ title }}" maxlength="200" placeholder="可留空"></label>
+<label>目录 <input type="text" name="directory" value="{{ directory }}" required placeholder="/path/to/project"></label>
+<label>模型
+<select name="model">
+<option value="">使用默认</option>
+{% for m in models %}<option value="{{ m.key }}"{% if m.key == model_key %} selected{% endif %}>{{ m.label }}</option>
+{% endfor %}
+</select>
+</label>
+<label>智能体 <input type="text" name="agent" value="{{ agent }}" list="agent-list" maxlength="64" placeholder="使用默认"></label>
+<datalist id="agent-list">
+{% for a in agents %}<option value="{{ a }}"></option>
+{% endfor %}
+</datalist>
+<button type="submit">创建</button>
+</form>
+</section>
+{% endblock %}

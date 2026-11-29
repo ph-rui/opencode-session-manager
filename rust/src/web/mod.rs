@@ -7,6 +7,7 @@ pub mod client;
 pub mod csrf;
 pub mod diff;
 pub mod forms;
+pub mod highlight;
 pub mod list_query;
 pub mod markdown;
 pub mod messages;
@@ -14,6 +15,7 @@ pub mod page;
 pub mod pages;
 pub mod render;
 pub mod sessions;
+pub mod transcript;
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, Request, Response, StatusCode};
@@ -91,11 +93,33 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
         ("GET", "/") => pages::list::handle(state, req).await,
         ("GET", "/ssr.css") => render::css(),
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
+        ("GET", "/worktrees") | ("POST", "/worktrees") => {
+            pages::worktrees::handle(state, req).await
+        }
+        ("GET", "/status") => {
+            let query = req.uri().query().unwrap_or("").to_string();
+            pages::status::handle(state, &query).await
+        }
+        ("GET", "/skills") => pages::skills::handle(state).await,
+        ("GET", "/commands") => pages::commands::handle(state).await,
+        ("POST", "/settings/diff") => pages::settings::diff_view(state, req).await,
+        ("GET", "/settings") => {
+            let query = req.uri().query().unwrap_or("").to_string();
+            pages::settings::handle(state, &query, req.headers()).await
+        }
+        ("GET", "/new") | ("POST", "/new") => pages::new::handle(state, req).await,
+        ("GET", "/mcps") | ("POST", "/mcps") => pages::mcps::handle(state, req).await,
         ("POST", p) if p.starts_with("/s/") => {
             let segments: Vec<&str> = p["/s/".len()..].split('/').collect();
             match segments.as_slice() {
                 [session_id, action @ ("send" | "command")] => {
                     pages::composer::handle(state, session_id, action, req).await
+                }
+                [session_id, "form"] => {
+                    pages::interactions::submit_form(state, session_id, req).await
+                }
+                [session_id, "permission"] => {
+                    pages::interactions::submit_permission(state, session_id, req).await
                 }
                 [session_id, action] => {
                     pages::actions::handle(state, session_id, action, req).await
@@ -117,6 +141,34 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
                 }
                 [session_id, "delete"] => {
                     pages::actions::confirm(state, session_id, req.headers()).await
+                }
+                [session_id, "family"] => pages::family::handle(state, session_id).await,
+                [session_id, "timeline"] => pages::timeline::handle(state, session_id).await,
+                [session_id, "transcript"] => {
+                    pages::transcript::handle(state, session_id, &query).await
+                }
+                [session_id, "diff"] => {
+                    pages::diff::handle(state, session_id, &query).await
+                }
+                [session_id, "changes"] => {
+                    pages::diff::handle_changes(state, session_id, &query).await
+                }
+                [session_id, "form"] => {
+                    pages::interactions::forms_page(state, session_id, &query, req.headers())
+                        .await
+                }
+                [session_id, "permission"] => {
+                    pages::interactions::permissions_page(
+                        state,
+                        session_id,
+                        &query,
+                        req.headers(),
+                    )
+                    .await
+                }
+                [session_id, "export.md"] | [session_id, "export.json"] => {
+                    let format = p.rsplit('.').next().unwrap_or("");
+                    pages::export::handle(state, session_id, &query, format).await
                 }
                 [session_id, "part", message_id, index] => {
                     pages::part::handle(state, session_id, message_id, index).await

@@ -38,6 +38,7 @@ pub struct RowView {
     pub updated: String,
     pub running: bool,
     pub archived: bool,
+    pub pinned: bool,
 }
 
 pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
@@ -65,7 +66,7 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     };
 
     let now = crate::now_ms();
-    let rows: Vec<RowView> = rows_from(&value)
+    let mut rows: Vec<RowView> = rows_from(&value)
         .into_iter()
         .map(|row| RowView {
             id: row.id,
@@ -75,8 +76,10 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             updated: rel_time(now, row.updated_ms),
             running: row.running,
             archived: row.archived,
+            pinned: row.pinned,
         })
         .collect();
+    rows.sort_by_key(|row| !row.pinned);
     let next_href = next_cursor(&value).map(|cursor| list_href(&params, &[("cursor", &cursor)]));
     let latest_href = list_href(&params, &[("cursor", "")]);
     let toggle_href = list_href(

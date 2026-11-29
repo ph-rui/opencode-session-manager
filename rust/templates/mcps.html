@@ -1,0 +1,40 @@
+{% extends "layout.html" %}
+{% block title %}MCP - OpenCode 会话管理器{% endblock %}
+{% block content %}
+<section class="card">
+<p class="muted"><a href="/">返回会话列表</a></p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<h1>MCP 服务 <span class="muted count">共 {{ rows.len() }} 个</span></h1>
+{% if !error.is_empty() %}<p class="flash bad">{{ error }}</p>{% endif %}
+{% if rows.is_empty() %}
+<p class="muted">上游没有返回 MCP 服务。</p>
+{% else %}
+<ul class="plain">
+{% for r in rows %}
+<li>
+<span class="tname">{{ r.name }}</span>{% if !r.title.is_empty() %} <span class="muted">{{ r.title }}</span>{% endif %}
+<span class="badge">{{ r.status }}</span>
+{% if !r.error.is_empty() %}<div class="muted small">{{ r.error }}</div>{% endif %}
+<div class="mcp-ops">
+<form method="post" action="/mcps"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="connect"><input type="hidden" name="name" value="{{ r.name }}"><button type="submit" class="small">连接</button></form>
+<form method="post" action="/mcps"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="disconnect"><input type="hidden" name="name" value="{{ r.name }}"><button type="submit" class="small">断开</button></form>
+<form method="post" action="/mcps"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="name" value="{{ r.name }}"><button type="submit" class="small danger">删除</button></form>
+</div>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+<h2>新增或替换</h2>
+<form method="post" action="/mcps" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="put">
+<label>服务名 <input type="text" name="name" maxlength="100" required placeholder="playwright"></label>
+<label>配置 JSON
+<textarea name="config" rows="8" maxlength="131072" required placeholder='{"type":"local","command":["npx","..."]}'></textarea>
+</label>
+<button type="submit">保存</button>
+</form>
+<p class="muted small">配置结构由上游决定；本页原样提交 JSON 对象。</p>
+</section>
+{% endblock %}

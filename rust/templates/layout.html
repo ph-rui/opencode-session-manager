@@ -5,10 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}OpenCode 会话管理器{% endblock %}</title>
 <link rel="stylesheet" href="/ssr.css">
+{% block head %}{% endblock %}
 </head>
 <body>
 <header class="topbar">
 <a class="brand" href="/">OpenCode 会话管理器</a>
+<nav class="nav">
+<a href="/new">新建</a>
+<a href="/worktrees">worktree</a>
+<a href="/status">状态</a>
+<a href="/skills">技能</a>
+<a href="/mcps">MCP</a>
+<a href="/commands">命令</a>
+<a href="/settings">设置</a>
+</nav>
 </header>
 <main class="wrap">
 {% block content %}{% endblock %}

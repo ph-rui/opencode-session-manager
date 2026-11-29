@@ -41,9 +41,15 @@
 <td class="muted small">{{ row.model }}</td>
 <td>
 {% if row.running %}<span class="badge run">运行中</span>{% endif %}
+{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}
 {% if row.archived %}<span class="badge arch">已归档</span>{% endif %}
 </td>
 <td class="ops">
+<form method="post" action="/s/{{ row.id }}/pin">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="back" value="list">
+<button type="submit" class="small">{% if row.pinned %}取消置顶{% else %}置顶{% endif %}</button>
+</form>
 <form method="post" action="/s/{{ row.id }}/{% if row.archived %}unarchive{% else %}archive{% endif %}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="back" value="list">
