@@ -21,7 +21,9 @@
 <a href="/commands">命令</a>
 <a href="/settings">设置</a>
 </nav>
+{% block status %}{% endblock %}
 </header>
+{% block banner %}{% endblock %}
 <main class="wrap{% block wrap_class %}{% endblock %}">
 {% block content %}{% endblock %}
 </main>

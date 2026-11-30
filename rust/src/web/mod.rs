@@ -15,6 +15,7 @@ pub mod page;
 pub mod pages;
 pub mod render;
 pub mod sessions;
+pub mod status;
 pub mod transcript;
 
 use axum::body::Body;
@@ -44,7 +45,10 @@ pub fn csrf_token(headers: &HeaderMap) -> CsrfToken {
 }
 
 pub fn csrf_cookie(token: &str) -> String {
-    format!("ocs_csrf={token}; Path=/; SameSite=Lax; HttpOnly")
+    // 一年有效期：浏览器恢复上次标签、隔天再提交页面上的表单时，会话 cookie
+    // 已经消失而表单里的令牌还在，会被误判成 CSRF 攻击。令牌只是随机数，
+    // 长期保存不会扩大权限，真正的同源校验仍由 same_origin 负责。
+    format!("ocs_csrf={token}; Path=/; SameSite=Lax; HttpOnly; Max-Age=31536000")
 }
 
 /// 同源校验：优先看 `Sec-Fetch-Site`，缺失时比较 `Origin` 与 `Host`。
@@ -94,6 +98,8 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
         ("GET", "/ssr.css") => render::css(),
         ("GET", "/ocs_wasm.js") => render::js(),
         ("GET", "/ocs_wasm_bg.wasm") => render::wasm(),
+        ("POST", "/update") => crate::update::form_handler(state, req).await,
+        ("POST", "/update/later") => crate::update::later_handler(state, req).await,
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
         ("GET", "/worktrees") | ("POST", "/worktrees") => {
             pages::worktrees::handle(state, req).await

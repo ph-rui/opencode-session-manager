@@ -1,0 +1,25 @@
+<form method="get" action="{{ filter_action }}" class="topbar-form">
+{% if !filter_project.is_empty() %}<input type="hidden" name="project" value="{{ filter_project }}">{% endif %}
+<label class="f"><span>搜索</span>
+<input id="search" type="search" name="q" value="{{ filter_q }}" placeholder="标题关键字…" autocomplete="off">
+</label>
+<a class="chip primary nf" href="/new" title="在指定工程目录新建一个会话">+ 新建</a>
+<a class="chip nf" href="/new#import" title="从 JSON 文件导入会话">导入</a>
+<a class="chip nf" href="{{ latest_href }}" title="重新拉取会话列表">刷新</a>
+<label class="f nf"><span>工程目录</span>
+<select id="dirFilter" name="dir">
+<option value="">全部</option>
+{% for d in filter_dirs %}<option value="{{ d.name }}"{% if d.selected %} selected{% endif %}>{{ d.name }}</option>
+{% endfor %}
+</select>
+</label>
+<label class="f nf"><span>排序</span>
+<select id="order" name="order">
+<option value="desc"{% if filter_order == "desc" %} selected{% endif %}>最近更新</option>
+<option value="asc"{% if filter_order == "asc" %} selected{% endif %}>最早更新</option>
+</select>
+</label>
+<label class="chk nf" title="勾选后把已归档会话一并列出；归档只记录在本面板"><input type="checkbox" id="showArchived" name="archived" value="1"{% if show_archived %} checked{% endif %}> 显示已归档</label>
+<button type="submit" class="chip nf apply">筛选</button>
+<span class="hint nf" id="count">{{ count_text }}</span>
+</form>

@@ -1,0 +1,13 @@
+<div id="updateBar"{% if update_text.is_empty() %} hidden{% endif %}{% if update_busy %} class="busy"{% endif %} data-skip="{{ update_skip }}">
+<span id="updateText" class="ubtext">{{ update_text }}</span>
+<form method="post" action="/update">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ update_next }}">
+<button type="submit" class="chip primary" id="btnUpdateNow"{% if update_busy %} disabled{% endif %}>更新</button>
+</form>
+<form method="post" action="/update/later">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ update_next }}">
+<button type="submit" class="chip" id="btnUpdateLater"{% if update_busy %} disabled{% endif %}>稍后</button>
+</form>
+</div>

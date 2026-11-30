@@ -2282,3 +2282,326 @@ form.stack textarea {
     font-size: 12px;
   }
 }
+
+/* ---------- 共享顶栏（旧版 index.html 的顺序） ---------- */
+
+/* 表单本身不占格子，控件直接参与 .topbar 的 flex 排列。 */
+.topbar-form {
+  display: contents;
+}
+
+.topbar .f {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.topbar .f input,
+.topbar .f select {
+  min-height: 26px;
+  padding: 0 8px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.topbar .f input#search {
+  width: 170px;
+}
+
+.topbar .f select {
+  max-width: 260px;
+}
+
+.topbar .chk {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.topbar .chip {
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.topbar .status {
+  margin-left: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 38%;
+}
+
+.topbar .status.ok {
+  color: var(--ok);
+}
+
+.topbar .status.bad {
+  color: var(--bad);
+}
+
+/* 有脚本时输入/选择即时提交，不再需要「筛选」按钮。 */
+html.js .topbar .apply {
+  display: none;
+}
+
+/* 顶栏已有新建/导入，管理导航里不再重复。 */
+.list-page .nav a[href="/new"],
+.list-page .nav a[href="/new#import"],
+.chat-page .nav a[href="/new"],
+.chat-page .nav a[href="/new#import"] {
+  display: none;
+}
+
+/* ---------- OpenCode 更新条 ---------- */
+
+#updateBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 3px 16px;
+  background: #fff8e1;
+  border-bottom: 1px solid #ead9a0;
+  color: #5b4700;
+  font-size: 12px;
+}
+
+#updateBar[hidden] {
+  display: none;
+}
+
+#updateBar .ubtext {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#updateBar.busy .ubtext {
+  color: var(--muted);
+}
+
+#updateBar form {
+  display: inline-flex;
+  margin: 0;
+}
+
+/* ---------- 会话标签栏 ---------- */
+
+#sessionTabs {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  height: 36px;
+  overflow: hidden;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+#sessionTabs[hidden] {
+  display: none;
+}
+
+#tabStrip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+#tabStrip::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 190px;
+  border-right: 1px solid var(--line);
+}
+
+.tabmain {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 35px;
+  padding: 0 4px 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab.active {
+  background: var(--bg);
+}
+
+.tab.active .tabmain {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.tabtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabx {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  width: 24px;
+  height: 35px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 1.1em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tab:hover .tabx,
+.tab.active .tabx {
+  display: flex;
+}
+
+.tabx:hover {
+  color: var(--bad);
+  background: var(--card);
+}
+
+.tab.dragging {
+  opacity: 0.45;
+}
+
+.tab.drop-before {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.tab.drop-after {
+  box-shadow: inset -3px 0 0 var(--accent);
+}
+
+#tabStrip.tab-dragging {
+  cursor: grabbing;
+}
+
+/* ---------- 在 TUI 打开 ---------- */
+
+.chat-ops details.tui {
+  margin: 0;
+}
+
+.tui > summary {
+  list-style: none;
+}
+
+.tui-box {
+  margin-top: 6px;
+  max-width: 100%;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.tui-box code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  white-space: pre;
+}
+
+/* ---------- 会话页整页高度：顶栏/更新条再高，也不把输入区顶出屏幕 ---------- */
+
+body.chat-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.chat-page .topbar {
+  flex: none;
+}
+
+body.chat-page .wrap.chat {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+body.chat-page .chat-shell {
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- 输入区收起 ---------- */
+
+.chat-composer {
+  position: relative;
+}
+
+#btnComposer {
+  position: absolute;
+  top: 3px;
+  right: 10px;
+  z-index: 2;
+}
+
+#btnComposer[hidden] {
+  display: none;
+}
+
+.chat-composer.collapsed {
+  min-height: 32px;
+  padding: 0;
+}
+
+.chat-composer.collapsed .composer-tools {
+  margin: 0;
+  padding: 2px 92px 2px 14px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.chat-composer.collapsed .composer-tools > form {
+  display: none;
+}
+
+.chat-composer.collapsed .composer-tools > form.interrupt {
+  display: inline-flex;
+}
+
+.chat-composer.collapsed .cinput,
+.chat-composer.collapsed .send-row,
+.chat-composer.collapsed .prompt-footer {
+  display: none;
+}
+
+.chat-composer.collapsed .progress {
+  padding: 0 0 0 4px;
+}

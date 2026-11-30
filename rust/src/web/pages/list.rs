@@ -8,25 +8,34 @@ use serde_json::Value;
 use crate::web::client::{self, UpstreamError};
 use crate::web::list_query::{list_href, ListParams};
 use crate::web::render;
-use crate::web::sessions::{rel_time, rows_from};
+use crate::web::sessions::{dir_options, rel_time, rows_from, DirOption};
+use crate::web::status;
 use crate::AppState;
 
 #[derive(Template)]
 #[template(path = "list.html")]
-pub struct ListPage<'a> {
-    pub q: &'a str,
-    pub dir: &'a str,
-    pub project: &'a str,
-    pub archived: bool,
-    pub order: &'a str,
+pub struct ListPage {
     pub rows: Vec<RowView>,
-    pub count: usize,
+    pub count_text: String,
+    pub filter_q: String,
+    pub filter_project: String,
+    pub filter_order: String,
+    pub filter_dirs: Vec<DirOption>,
+    pub filter_action: String,
+    pub show_archived: bool,
     pub next_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
     pub flash_ok: String,
     pub flash_err: String,
     pub csrf: String,
+    pub status_text: String,
+    pub status_class: &'static str,
+    pub status_title: String,
+    pub update_text: String,
+    pub update_busy: bool,
+    pub update_skip: String,
+    pub update_next: String,
 }
 
 pub struct RowView {
@@ -96,20 +105,39 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         })
         .collect();
     rows.sort_by_key(|row| !row.pinned);
+    let dirs = dir_options(rows.iter().map(|row| row.directory.as_str()), &params.dir);
+    let count = rows.len();
+    let count_text = if params.cursor.is_some() {
+        format!("本页 {count} 个会话")
+    } else {
+        format!("共 {count} 个会话")
+    };
     let next_href = next_cursor(&value).map(|cursor| list_href(&params, &[("cursor", &cursor)]));
     let latest_href = list_href(&params, &[("cursor", "")]);
+    let connection = status::connection(state).await;
+    let skip = crate::web::forms::cookie(req.headers(), "ocs_update_skip").unwrap_or_default();
+    crate::update::warm(state);
+    let update = crate::update::bar(state, &skip);
     let token = crate::web::csrf_token(req.headers());
     let page = ListPage {
-        q: &params.q,
-        dir: &params.dir,
-        project: &params.project,
-        archived: params.archived,
-        order: &params.order,
-        count: rows.len(),
-        rows,
+        count_text,
+        filter_q: params.q.clone(),
+        filter_project: params.project.clone(),
+        filter_order: params.order.clone(),
+        filter_dirs: dirs,
+        filter_action: "/".to_string(),
+        show_archived: params.archived,
         next_href,
-        latest_href,
+        latest_href: latest_href.clone(),
         has_cursor: params.cursor.is_some(),
+        rows,
+        status_text: connection.text,
+        status_class: connection.class,
+        status_title: connection.title,
+        update_text: update.text,
+        update_busy: update.busy,
+        update_skip: update.skip,
+        update_next: latest_href,
         flash_ok,
         flash_err,
         csrf: token.value.clone(),

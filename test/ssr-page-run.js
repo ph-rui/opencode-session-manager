@@ -167,7 +167,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('GET / 是 HTML', String(home.headers['content-type']).startsWith('text/html'));
     ckTrue('含标题', home.raw.includes('OpenCode 会话管理器'));
     ckTrue('含样式表链接', home.raw.includes('/ssr.css'));
-    ckTrue('页面无 script', !home.raw.includes('<script'));
+    ckTrue('页面只有一个同源脚本', (home.raw.match(/<script/g) || []).length === 1 && home.raw.includes('<script src="/ocs_wasm.js"></script>') && !home.raw.includes('<script>'));
     ckTrue('空列表有提示', home.raw.includes('没有匹配的会话'));
 
     /* 2. 首次访问下发 CSRF cookie */
@@ -175,6 +175,31 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('下发 64 位 CSRF cookie', csrf && /^[0-9a-f]{64}$/.test(csrf));
     ckTrue('CSRF cookie 有 Path=/', setCookies(home).some((c) => c.includes('ocs_csrf=') && c.includes('Path=/')));
     ckTrue('CSRF cookie 带 HttpOnly', setCookies(home).some((c) => c.includes('ocs_csrf=') && /HttpOnly/i.test(c)));
+    ckTrue('CSRF cookie 一年有效', setCookies(home).some((c) => c.includes('ocs_csrf=') && c.includes('Max-Age=31536000')));
+
+    /* 2b. 更新条：无缓存版本时不显示；「稍后」写 cookie */
+    ckTrue('无更新时更新条隐藏', home.raw.includes('id="updateBar" hidden'));
+    const later = await request(port, 'POST', '/update/later', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        origin: 'http://127.0.0.1:' + port,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf=' + csrf,
+    });
+    ck('稍后 303', later.status, 303);
+    ckTrue('稍后记住版本', setCookies(later).some((c) => c.startsWith('ocs_update_skip=')));
+    const getUpdate = await request(port, 'GET', '/update');
+    ck('GET /update 405', getUpdate.status, 405);
+    const updateNoCsrf = await request(port, 'POST', '/update', {
+      headers: {
+        cookie: 'ocs_csrf=' + csrf,
+        origin: 'http://127.0.0.1:' + port,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: '',
+    });
+    ck('更新缺 CSRF 403', updateNoCsrf.status, 403);
 
     /* 3. 已带 cookie 时不再下发 */
     const home2 = await request(port, 'GET', '/', { headers: { cookie: 'ocs_csrf=' + csrf } });

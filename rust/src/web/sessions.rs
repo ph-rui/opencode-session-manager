@@ -97,6 +97,34 @@ fn row_from(value: &Value) -> Option<SessionRow> {
     })
 }
 
+/// 工程目录下拉的一项。选中状态在这里算好，模板只做输出。
+pub struct DirOption {
+    pub name: String,
+    pub selected: bool,
+}
+
+/// 工程目录下拉的选项：结果里出现过的目录去重排序，当前筛选值即使不在结果里也保留。
+pub fn dir_options<'a>(dirs: impl Iterator<Item = &'a str>, current: &str) -> Vec<DirOption> {
+    let mut names: Vec<String> = Vec::new();
+    for dir in dirs {
+        if dir.is_empty() || names.iter().any(|seen| seen == dir) {
+            continue;
+        }
+        names.push(dir.to_string());
+    }
+    names.sort();
+    if !current.is_empty() && !names.iter().any(|seen| seen == current) {
+        names.insert(0, current.to_string());
+    }
+    names
+        .into_iter()
+        .map(|name| DirOption {
+            selected: name == current,
+            name,
+        })
+        .collect()
+}
+
 /// 千分位：3962362 → "3,962,362"。
 fn thousands(n: u64) -> String {
     let digits = n.to_string();
@@ -197,6 +225,24 @@ mod tests {
         assert_eq!(rows[2].tokens, "");
         assert!(!rows[2].running);
         assert!(!rows[2].archived);
+    }
+
+    #[test]
+    fn dir_options_dedupes_sorts_and_keeps_current() {
+        let dirs: Vec<String> = dir_options(
+            ["/b", "/a", "", "/b", "/a", "/c"].into_iter(),
+            "/gone",
+        )
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+        assert_eq!(dirs, vec!["/gone", "/a", "/b", "/c"]);
+
+        let opts = dir_options(["/b", "/a"].into_iter(), "/b");
+        assert_eq!(opts.len(), 2);
+        assert!(opts[1].selected && opts[1].name == "/b");
+        assert!(!opts[0].selected);
+        assert!(dir_options(std::iter::empty(), "").is_empty());
     }
 
     #[test]

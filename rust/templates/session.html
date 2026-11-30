@@ -2,21 +2,14 @@
 {% block title %}{{ title }} - OpenCode 会话管理器{% endblock %}
 {% block body_class %}chat-page{% endblock %}
 {% block wrap_class %} chat{% endblock %}
+{% block topbar %}{% include "topbar.html" %}{% endblock %}
+{% block status %}{% include "conn_status.html" %}{% endblock %}
+{% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
+<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
-<form method="get" action="/s/{{ id }}" class="side-filters">
-{% if !list_dir.is_empty() %}<input type="hidden" name="dir" value="{{ list_dir }}">{% endif %}
-<input type="search" name="q" value="{{ list_q }}" placeholder="搜索标题">
-<select name="order">
-<option value="desc"{% if list_order == "desc" %} selected{% endif %}>最近更新</option>
-<option value="asc"{% if list_order == "asc" %} selected{% endif %}>最早更新</option>
-</select>
-<label class="check"><input type="checkbox" name="archived" value="1"{% if list_archived %} checked{% endif %}> 已归档</label>
-<button type="submit" class="chip">筛选</button>
-</form>
-<p class="side-count muted">{{ list_count }} 个会话</p>
 {% if !list_err.is_empty() %}<p class="side-err muted">{{ list_err }}</p>{% endif %}
 <div class="side-scroll">
 <table class="side-table">
@@ -43,6 +36,7 @@
 <a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
 </div>
 <section class="chat" id="chatpane">
+<nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
 <header class="chat-head">
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>
@@ -63,6 +57,10 @@
 <p class="chat-meta">更新 {{ updated }} · {{ short_id }}</p>
 <div class="chat-ops">
 <a class="chip" href="/s/{{ id }}/export.md">导出</a>
+<details class="tui">
+<summary class="chip" title="给出在终端 TUI 里继续该会话的命令">在 TUI 打开</summary>
+<div class="tui-box"><code>{{ tui_command }}</code></div>
+</details>
 <form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit" class="chip">{% if archived %}取消归档{% else %}归档{% endif %}</button>
@@ -162,7 +160,7 @@
 <button type="submit" class="chip">应用</button>
 </form>
 {% if running %}
-<form method="post" action="/s/{{ id }}/interrupt" class="ctl">
+<form method="post" action="/s/{{ id }}/interrupt" class="ctl interrupt">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit" class="chip danger">■ 中断</button>
 </form>
@@ -215,6 +213,7 @@
 {% if !footer_ctx.is_empty() %}<span class="pfoot-ctx" title="{{ footer_ctx_title }}"><span class="ctx-full">{{ footer_ctx }}</span><span class="ctx-compact">{{ footer_ctx_compact }}</span></span>{% endif %}
 {% if !footer_cost.is_empty() %}<span class="pfoot-cost" title="本会话费用">· {{ footer_cost }}</span>{% endif %}
 </div>
+<button type="button" id="btnComposer" class="chip" aria-expanded="true" aria-label="收起输入区" title="收起输入区（只留一条细边）" hidden>▾ 收起</button>
 </div>
 </section>
 {% if !flash_err.is_empty() %}<div id="toast" class="bad" role="alert">{{ flash_err }}</div>{% else if !flash_ok.is_empty() %}<div id="toast" class="ok" role="status">{{ flash_ok }}</div>{% endif %}

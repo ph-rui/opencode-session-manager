@@ -120,6 +120,8 @@ async fn handle(State(state): State<AppState>, req: Request<Body>) -> Response<B
         "/__config/diffs" => config_diffs::handle(&state, req).await,
         "/__update-check" => update::check_handler(&state).await,
         "/__update" => update::update_handler(&state, req).await,
+        "/update" => update::form_handler(&state, req).await,
+        "/update/later" => update::later_handler(&state, req).await,
         "/__fs/mkdir" => fs_mkdir::handle(req).await,
         "/__release-notes" => release_notes::handle(&state, req).await,
         "/" | "/ssr.css" | "/ocs_wasm.js" | "/ocs_wasm_bg.wasm" | "/prefs/thinking" | "/worktrees" | "/status" | "/skills" | "/commands"

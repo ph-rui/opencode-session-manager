@@ -63,11 +63,12 @@ impl ListParams {
         let mut query = vec![
             ("limit".to_string(), LIST_LIMIT.to_string()),
             ("parentID".to_string(), "null".to_string()),
-            (
-                "archived".to_string(),
-                if self.archived { "true" } else { "false" }.to_string(),
-            ),
         ];
+        // 「显示已归档」= 不限制 archived；默认只看未归档。上游把 archived
+        // 当过滤器，不传才是全部。
+        if !self.archived {
+            query.push(("archived".to_string(), "false".to_string()));
+        }
         for (key, value) in [
             ("search", &self.q),
             ("directory", &self.dir),
@@ -167,7 +168,7 @@ mod tests {
         let q = p.upstream_query();
         assert!(q.contains(&("cursor".into(), "abc".into())));
         assert!(!q.iter().any(|(k, _)| k == "order"));
-        assert!(q.contains(&("archived".into(), "true".into())));
+        assert!(!q.iter().any(|(k, _)| k == "archived"));
     }
 
     #[test]

@@ -14,7 +14,8 @@ use crate::web::messages::{
 };
 use crate::web::page::query_url;
 use crate::web::render;
-use crate::web::sessions::{rel_time, rows_from, valid_session_id};
+use crate::web::sessions::{dir_options, rel_time, rows_from, valid_session_id, DirOption};
+use crate::web::status;
 use crate::web::{csrf_cookie, csrf_token, forms};
 use crate::AppState;
 
@@ -50,12 +51,22 @@ pub struct SessionPage {
     pub model_key: String,
     pub short_id: String,
     pub list_rows: Vec<SideRow>,
-    pub list_q: String,
-    pub list_dir: String,
-    pub list_archived: bool,
-    pub list_order: String,
-    pub list_count: usize,
     pub list_err: String,
+    pub count_text: String,
+    pub filter_q: String,
+    pub filter_project: String,
+    pub filter_order: String,
+    pub filter_dirs: Vec<DirOption>,
+    pub filter_action: String,
+    pub show_archived: bool,
+    pub status_text: String,
+    pub status_class: &'static str,
+    pub status_title: String,
+    pub update_text: String,
+    pub update_busy: bool,
+    pub update_skip: String,
+    pub update_next: String,
+    pub tui_command: String,
     pub all_href: String,
     pub side_open: bool,
     pub side_href: String,
@@ -491,6 +502,16 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .collect();
     let self_href = query_url(&format!("/s/{id}"), &self_pairs);
     let list_count = list_rows.len();
+    let filter_dirs = dir_options(
+        list_rows.iter().map(|row| row.directory.as_str()),
+        &list_params.dir,
+    );
+    let count_text = format!("共 {list_count} 个会话");
+    let connection = status::connection(state).await;
+    let skip = forms::cookie(headers, "ocs_update_skip").unwrap_or_default();
+    crate::update::warm(state);
+    let update = crate::update::bar(state, &skip);
+    let tui_command = tui_command(&row.id, &dir);
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -518,12 +539,22 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         model_key,
         short_id,
         list_rows,
-        list_q: list_params.q.clone(),
-        list_dir: list_params.dir.clone(),
-        list_archived: list_params.archived,
-        list_order: list_params.order.clone(),
-        list_count,
         list_err,
+        count_text,
+        filter_q: list_params.q.clone(),
+        filter_project: list_params.project.clone(),
+        filter_order: list_params.order.clone(),
+        filter_dirs,
+        filter_action: format!("/s/{id}"),
+        show_archived: list_params.archived,
+        status_text: connection.text,
+        status_class: connection.class,
+        status_title: connection.title,
+        update_text: update.text,
+        update_busy: update.busy,
+        update_skip: update.skip,
+        update_next: self_href.clone(),
+        tui_command,
         all_href,
         side_open,
         side_href,
@@ -558,6 +589,14 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             Some(&format!("/s/{id}")),
         ),
     }
+}
+
+/// 在终端 TUI 里继续该会话的命令；目录用单引号包住，内部单引号按 shell 规则转义。
+pub(crate) fn tui_command(id: &str, dir: &str) -> String {
+    if dir.is_empty() {
+        return format!("opencode --session {id}");
+    }
+    format!("opencode --session {id} '{}'", dir.replace('\'', "'\\''"))
 }
 
 /// 会话页元信息行用的短号：去掉 `ses_` 前缀后取末尾 8 位。
@@ -714,6 +753,19 @@ fn abbreviate_home(dir: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tui_command_quotes_directory() {
+        assert_eq!(
+            tui_command("ses_a", "/tmp/a b"),
+            "opencode --session ses_a '/tmp/a b'"
+        );
+        assert_eq!(
+            tui_command("ses_a", "/tmp/it's"),
+            "opencode --session ses_a '/tmp/it'\\''s'"
+        );
+        assert_eq!(tui_command("ses_a", ""), "opencode --session ses_a");
+    }
 
     #[test]
     fn short_session_id_keeps_tail() {

@@ -1,24 +1,11 @@
 {% extends "layout.html" %}
 {% block title %}会话 - OpenCode 会话管理器{% endblock %}
+{% block body_class %}list-page{% endblock %}
 {% block wrap_class %} wide{% endblock %}
-{% block topbar %}
-<form method="get" action="/" class="filters">
-{% if !project.is_empty() %}<input type="hidden" name="project" value="{{ project }}">{% endif %}
-<label>搜索 <input type="search" name="q" value="{{ q }}" placeholder="标题关键字"></label>
-<label>目录 <input type="text" name="dir" value="{{ dir }}" placeholder="/path/to/project"></label>
-<label>排序
-<select name="order">
-<option value="desc"{% if order == "desc" %} selected{% endif %}>最近更新</option>
-<option value="asc"{% if order == "asc" %} selected{% endif %}>最早更新</option>
-</select>
-</label>
-<label class="check"><input type="checkbox" name="archived" value="1"{% if archived %} checked{% endif %}> 只看已归档</label>
-<button type="submit" class="primary">筛选</button>
-<a class="link" href="/">清除</a>
-<a class="link" href="{{ latest_href }}">刷新</a>
-<span class="hint">本页 {{ count }} 个</span>
-</form>
-{% endblock %}
+{% block topbar %}{% include "topbar.html" %}{% endblock %}
+{% block status %}{% include "conn_status.html" %}{% endblock %}
+{% block banner %}{% include "update_bar.html" %}{% endblock %}
+{% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}
 {% block content %}
 {% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
 {% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}

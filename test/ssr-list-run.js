@@ -403,9 +403,12 @@ function startUpstream() {
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/session') {
-          const archived = p.get('archived') === 'true';
+          const archived = p.get('archived');
           const parent = p.get('parentID');
-          let list = SESSIONS.filter((x) => !!x.time.archived === archived);
+          // 不传 archived 表示全部；archived=true/false 才是过滤。
+          let list = SESSIONS.filter((x) =>
+            archived === null ? true : !!x.time.archived === (archived === 'true'),
+          );
           if (parent === 'null') list = list.filter((x) => !x.parentID);
           else if (parent) list = list.filter((x) => x.parentID === parent);
           const search = (p.get('search') || '').toLowerCase();
@@ -510,11 +513,11 @@ async function waitReady(port, proc, timeoutMs) {
     const home = await request(port, 'GET', '/');
     ck('列表 200', home.status, 200);
     ckTrue('列表是 HTML', String(home.headers['content-type']).startsWith('text/html'));
-    ckTrue('页面无 script', !home.raw.includes('<script'));
+    ckTrue('列表页只加载一个同源脚本', (home.raw.match(/<script/g) || []).length === 1 && home.raw.includes('<script src="/ocs_wasm.js"></script>') && !home.raw.includes('<script>'));
     ckTrue('含 Alpha', home.raw.includes('Alpha 会话'));
     ckTrue('含 Beta', home.raw.includes('Beta 会话'));
     ckTrue('不含子会话', !home.raw.includes('子会话'));
-    ckTrue('不含已归档', !home.raw.includes('已归档会话'));
+    ckTrue('不含已归档', !home.raw.includes('>已归档会话</a>'));
     ckTrue('运行中徽标', home.raw.includes('运行中'));
     upstream.state.activePayload = { ses_b1: { type: 'retry' } };
     const retryHome = await request(port, 'GET', '/');
@@ -522,6 +525,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('未在重试的行不带重试', retryHome.raw.split('◌ 重试中').length === 2);
     upstream.state.activePayload = null;
     ckTrue('下发 CSRF cookie', /ocs_csrf=[0-9a-f]{64}/.test(String(home.headers['set-cookie'])));
+    ckTrue('CSRF cookie 一年有效', String(home.headers['set-cookie']).includes('Max-Age=31536000'));
     ckTrue('上游查询带 parentID=null', upstream.state.lastQuery.includes('parentID=null'));
     ckTrue('上游查询带 archived=false', upstream.state.lastQuery.includes('archived=false'));
     ckTrue('列表带 CSRF 字段', /name="csrf" value="[0-9a-f]{64}"/.test(home.raw));
@@ -531,8 +535,27 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('列表有置顶表单', home.raw.includes('action="/s/ses_a1/pin"'));
     ckTrue('列表有删除入口', home.raw.includes('href="/s/ses_a1/delete"'));
     ckTrue('列表显示 Tokens 合计', home.raw.includes('>1,300<'));
-    ckTrue('筛选条在顶栏内', home.raw.indexOf('class="filters"') < home.raw.indexOf('</header>'));
-    ckTrue('顶栏有新建入口', home.raw.includes('class="primary" href="/new"'));
+    const headerEnd = home.raw.indexOf('</header>');
+    const at = (needle) => home.raw.indexOf(needle);
+    ckTrue('筛选条在顶栏内', at('class="topbar-form"') > 0 && at('class="topbar-form"') < headerEnd);
+    ckTrue(
+      '顶栏顺序为搜索新建导入刷新目录排序归档筛选计数状态',
+      at('id="search"') < at('href="/new"') &&
+        at('href="/new"') < at('href="/new#import"') &&
+        at('id="search"') < at('id="dirFilter"') &&
+        at('id="dirFilter"') < at('id="order"') &&
+        at('id="order"') < at('id="showArchived"') &&
+        at('id="showArchived"') < at('class="chip nf apply"') &&
+        at('class="chip nf apply"') < at('id="count"') &&
+        at('id="count"') < at('id="status"'),
+    );
+    ckTrue('顶栏有新建入口', home.raw.includes('class="chip primary nf" href="/new"'));
+    ckTrue('顶栏有导入与刷新', home.raw.includes('href="/new#import"') && home.raw.includes('title="重新拉取会话列表"'));
+    ckTrue('顶栏目录下拉含 Alpha 目录', home.raw.includes('<option value="/proj/a"'));
+    ckTrue('顶栏计数文案', home.raw.includes('共') && home.raw.includes('个会话'));
+    ckTrue('顶栏有连接状态', home.raw.includes('id="status"') && /class="status (ok|bad)"/.test(home.raw));
+    ckTrue('无更新时不显示更新条', home.raw.includes('id="updateBar" hidden'));
+    ckTrue('顶栏有筛选提交按钮', home.raw.includes('class="chip nf apply"') && home.raw.includes('>筛选</button>'));
     const nextHref = (home.raw.match(/href="([^"]*cursor=p2[^"]*)"/) || [])[1];
     ckTrue('有下一页链接', !!nextHref);
     ckTrue('下一页链接不带 order', nextHref && !nextHref.includes('order='));
@@ -548,8 +571,11 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 4. 归档切换 */
     const archived = await request(port, 'GET', '/?archived=1');
-    ckTrue('归档视图只含归档会话', archived.raw.includes('已归档会话') && !archived.raw.includes('Alpha 会话'));
+    ckTrue('包含已归档时同时列出归档与未归档', archived.raw.includes('>已归档会话</a>') && archived.raw.includes('Alpha 会话'));
+    ckTrue('包含已归档时仍标已归档', archived.raw.includes('<span class="badge">已归档</span>'));
+    ckTrue('包含已归档时不传上游 archived', !upstream.state.lastQuery.includes('archived='));
     ckTrue('归档视图勾选归档框', archived.raw.includes('name="archived" value="1" checked'));
+    ckTrue('未勾选时归档框不带 checked', home.raw.includes('id="showArchived" name="archived" value="1">'));
 
     /* 5. 排序 */
     const asc = await request(port, 'GET', '/?order=asc');
@@ -561,6 +587,7 @@ async function waitReady(port, proc, timeoutMs) {
     const page2 = await request(port, 'GET', '/?cursor=p2');
     ckTrue('第二页含剩余会话', page2.raw.includes('alert(1)'));
     ckTrue('第二页有回到最新', page2.raw.includes('回到最新'));
+    ckTrue('有 cursor 时计数写本页', page2.raw.includes('本页') && page2.raw.includes('个会话'));
 
     /* 7. 转义 */
     const escaped = await request(port, 'GET', '/?dir=%2Fproj%2Fa');
@@ -593,7 +620,13 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell side-open"') && session.raw.includes('class="side"'));
     ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
     ckTrue('左栏当前会话高亮', session.raw.includes('<tr class="current">') && session.raw.includes('class="tmain"'));
-    ckTrue('左栏筛选提交回会话页', session.raw.includes('action="/s/ses_a1"'));
+    ckTrue('会话页筛选提交回会话页', session.raw.includes('class="topbar-form"') && session.raw.includes('action="/s/ses_a1"'));
+    ckTrue('会话页不再有左栏筛选', !session.raw.includes('class="side-filters"'));
+    ckTrue('会话页有 TUI 命令', session.raw.includes('opencode --session ses_a1') && session.raw.includes('/proj/a') && session.raw.includes('在 TUI 打开'));
+    ckTrue('会话页有标签栏骨架', session.raw.includes('id="sessionTabs"') && session.raw.includes('id="tabStrip"'));
+    ckTrue('会话页有标签数据节点', session.raw.includes('id="ocsSession" data-id="ses_a1" data-title="Alpha 会话"'));
+    ckTrue('输入区收起按钮默认隐藏', session.raw.includes('id="btnComposer"') && session.raw.includes('hidden'));
+    ckTrue('会话页有更新条位置', session.raw.includes('id="updateBar"'));
     ckTrue('左栏可回完整列表', session.raw.includes('>查看全部 →</a>'));
     ckTrue('有收起分栏手柄', session.raw.includes('class="handle"') && session.raw.includes('side=0'));
     const sideOpen = await request(port, 'GET', '/s/ses_a1?side=1');

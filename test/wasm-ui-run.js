@@ -3,7 +3,8 @@
  *
  * 用无头 Chromium 经 CDP 打开一份与 SSR 会话页同构的夹具（id 与
  * templates/session.html 一致），加载 rust/static 下已生成的 wasm 资源，
- * 逐条验证 WASM 客户端的实际行为。不依赖线上 OpenCode 服务。
+ * 逐条验证 WASM 客户端的实际行为：拖拽分栏、Enter 发送、滚动记忆、提示条、
+ * 顶栏即时筛选、会话标签栏、输入区收起。不依赖线上 OpenCode 服务。
  *
  * 用法: node test/wasm-ui-run.js
  * 退出码: 0 全部通过;1 有失败。
@@ -50,6 +51,16 @@ body { margin: 0; font: 14px/1.5 sans-serif; }
 #input { flex: 1; height: 40px; }
 #toast { position: fixed; top: 52px; right: 16px; padding: 6px 12px; background: #2e6b31; color: #fff; }
 #toast[hidden] { display: none; }
+html.js .topbar .apply { display: none; }
+#btnComposer[hidden] { display: none; }
+.chat-composer { position: relative; }
+#btnComposer { position: absolute; top: 3px; right: 10px; }
+.tab { display: inline-flex; align-items: center; height: 32px; }
+.tabmain, .tabx { height: 30px; }
+#sessionTabs { height: 32px; }
+#sessionTabs[hidden] { display: none; }
+.tabx { width: 22px; }
+.chat-composer.collapsed .cinput { display: none; }
 `;
 
 const FIXTURE_HTML = (withToast) => `<!doctype html>
@@ -60,18 +71,32 @@ const FIXTURE_HTML = (withToast) => `<!doctype html>
 <link rel="stylesheet" href="/fixture.css">
 </head>
 <body class="chat-page">
+<header class="topbar"><form method="get" action="/" class="topbar-form">
+<label class="f"><span>搜索</span><input id="search" type="search" name="q" placeholder="标题关键字…"></label>
+<label class="f"><span>排序</span><select id="order" name="order"><option value="desc">最近更新</option><option value="asc">最早更新</option></select></label>
+<label class="chk"><input type="checkbox" id="showArchived" name="archived" value="1"> 显示已归档</label>
+<button type="submit" class="chip apply">筛选</button>
+<span class="hint" id="count">共 3 个会话</span>
+<span class="status ok" id="status">已连接</span>
+</form></header>
+<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
 </aside>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
+<nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
 <div class="chat-body" id="messages"><div class="filler">消息正文</div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
+<div id="composer" class="chat-composer">
+<div class="composer-tools"><form method="post" action="/interrupt" class="ctl interrupt"><button type="submit">■ 中断</button></form><span class="progress">运行中</span></div>
 <form method="post" action="/send" id="sendform">
-<textarea name="text" id="input" rows="2" placeholder="输入消息后点发送"></textarea>
+<textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
 <button type="submit">发送</button>
 </form>
+<button type="button" id="btnComposer" class="chip" hidden>▾ 收起</button>
+</div>
 </section>
 </div>
 ${withToast ? '<div id="toast" class="ok" role="status">已发送</div>' : ''}
@@ -285,7 +310,90 @@ async function startChrome() {
     await sleep(2000);
     ckTrue('2.6 秒后提示条隐藏', await evalv(`document.querySelector('#toast').hasAttribute('hidden')`));
 
-    /* 7. 页面无异常 */
+    /* 7. 顶栏即时筛选 */
+    await open(base + '/');
+    ck('脚本标记 html.js', await evalv(`document.documentElement.classList.contains('js')`), true);
+    ck('有脚本时隐藏筛选按钮', await evalv(`getComputedStyle(document.querySelector('.topbar .apply')).display`), 'none');
+    await evalv(`(() => {
+      window.__submits = 0;
+      document.querySelector('.topbar-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        window.__submits++;
+      });
+      const s = document.querySelector('#search');
+      s.focus();
+      s.value = 'abc';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(600);
+    ck('搜索输入 250ms 后自动提交', await evalv(`window.__submits`), 1);
+    await evalv(`(() => {
+      window.__submits = 0;
+      const o = document.querySelector('#order');
+      o.value = 'asc';
+      o.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await sleep(150);
+    ck('下拉变更立即提交', await evalv(`window.__submits`), 1);
+    await evalv(`(() => {
+      window.__submits = 0;
+      const c = document.querySelector('#showArchived');
+      c.checked = true;
+      c.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await sleep(150);
+    ck('勾选归档立即提交', await evalv(`window.__submits`), 1);
+
+    /* 8. 会话标签栏 */
+    const seededTabs = JSON.stringify('ses_a\t甲\nses_b\t乙');
+    await evalv(`localStorage.setItem('ocs.tabs', ${seededTabs})`);
+    await open(base + '/');
+    ckTrue('标签栏可见', !(await evalv(`document.querySelector('#sessionTabs').hasAttribute('hidden')`)));
+    ck('当前会话追加到标签', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_a,ses_b,ses_test');
+    ck('当前标签高亮', await evalv(`document.querySelector('.tab.active').dataset.id`), 'ses_test');
+    await open(base + '/');
+    ck('重复打开不重复添加', await evalv(`document.querySelectorAll('.tab').length`), 3);
+    await evalv(`document.querySelector('.tab[data-id="ses_b"] .tabx').click()`);
+    await sleep(150);
+    ck('× 移出非当前标签', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_a,ses_test');
+    ck('× 后写回存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_a\t甲\nses_test\t会话页交互夹具');
+    const firstLeft = await evalv(`Math.round(document.querySelector('.tab').getBoundingClientRect().left)`);
+    await evalv(`(() => {
+      const tab = document.querySelector('.tab[data-id="ses_test"]');
+      const strip = document.querySelector('#tabStrip');
+      const r = tab.getBoundingClientRect();
+      const y = r.top + 8;
+      tab.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, clientX: r.left + 20, clientY: y, pointerId: 7 }));
+      strip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: ${firstLeft} + 2, clientY: y, pointerId: 7 }));
+      strip.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: ${firstLeft} + 2, clientY: y, pointerId: 7 }));
+    })()`);
+    await sleep(200);
+    ck('拖拽调整标签顺序', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_test,ses_a');
+    ck('拖拽后写回存储', await evalv(`localStorage.getItem('ocs.tabs').startsWith('ses_test\t')`), true);
+    const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);
+    await open(base + '/');
+    ck('标签最多 8 个', await evalv(`document.querySelectorAll('.tab').length`), 8);
+    ck('超出后丢最左边的', await evalv(`document.querySelectorAll('.tab')[0].dataset.id`), 'ses_2');
+
+    /* 9. 输入区收起 */
+    await evalv(`localStorage.removeItem('ocs.composerHidden')`);
+    await open(base + '/');
+    ckTrue('收起按钮由脚本显示', !(await evalv(`document.querySelector('#btnComposer').hasAttribute('hidden')`)));
+    await evalv(`document.querySelector('#btnComposer').click()`);
+    await sleep(150);
+    ck('点收起加 collapsed', await evalv(`document.querySelector('#composer').classList.contains('collapsed')`), true);
+    ck('收起写 localStorage', await evalv(`localStorage.getItem('ocs.composerHidden')`), '1');
+    ck('收起时保留中断按钮', await evalv(`getComputedStyle(document.querySelector('form.interrupt')).display !== 'none'`), true);
+    await open(base + '/');
+    ck('刷新后保持收起', await evalv(`document.querySelector('#composer').classList.contains('collapsed')`), true);
+    await evalv(`document.querySelector('#composer').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await sleep(150);
+    ck('点细边展开', await evalv(`document.querySelector('#composer').classList.contains('collapsed')`), false);
+    ck('展开后回到输入框', await evalv(`document.activeElement.id`), 'input');
+    await evalv(`localStorage.removeItem('ocs.composerHidden')`);
+
+    /* 10. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
       || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'));
     ck('页面无脚本异常', errors, []);
