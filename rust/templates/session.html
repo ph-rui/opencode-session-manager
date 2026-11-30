@@ -3,8 +3,8 @@
 {% block body_class %}chat-page{% endblock %}
 {% block wrap_class %} chat{% endblock %}
 {% block content %}
-<div class="chat-shell{% if side_open %} side-open{% endif %}">
-<aside class="side">
+<div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
+<aside class="side" id="listpane">
 <div class="side-inner">
 <form method="get" action="/s/{{ id }}" class="side-filters">
 {% if !list_dir.is_empty() %}<input type="hidden" name="dir" value="{{ list_dir }}">{% endif %}
@@ -39,10 +39,10 @@
 <a class="side-all" href="{{ all_href }}">查看全部 →</a>
 </div>
 </aside>
-<div class="rz">
-<a class="handle" href="{{ side_href }}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
+<div class="rz" id="resizer-mid" title="拖动调整宽度 · 双击复位">
+<a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
 </div>
-<section class="chat">
+<section class="chat" id="chatpane">
 <header class="chat-head">
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>
@@ -61,8 +61,6 @@
 </details>
 </div>
 <p class="chat-meta">更新 {{ updated }} · {{ short_id }}</p>
-{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
-{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
 <div class="chat-ops">
 <a class="chip" href="/s/{{ id }}/export.md">导出</a>
 <form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}">
@@ -128,7 +126,7 @@
 </details>
 </div>
 </header>
-<div class="chat-body">
+<div class="chat-body" id="messages">
 {% for m in messages %}
 <article class="msg {{ m.kind }}" id="{{ m.id }}">
 {{ m.body|safe }}
@@ -140,7 +138,7 @@
 <a class="jump" href="#latest">跳到最新 ↓</a>
 <div id="latest"></div>
 </div>
-<div class="chat-composer">
+<div class="chat-composer" id="composer">
 <div class="composer-tools">
 <form method="post" action="/s/{{ id }}/agent" class="ctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -179,11 +177,12 @@
 </form>
 </details>
 </div>
-<form method="post" action="/s/{{ id }}/send" class="send" enctype="multipart/form-data">
+<form method="post" action="/s/{{ id }}/send" class="send" id="sendform" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ self_href }}">
 <div class="cinput">
 <label class="attach" title="添加附件">📎<input type="file" name="files" multiple></label>
-<textarea name="text" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
+<textarea name="text" id="input" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
 <button type="submit" class="send-btn">发送</button>
 </div>
 <div class="send-row">
@@ -218,5 +217,7 @@
 </div>
 </div>
 </section>
+{% if !flash_err.is_empty() %}<div id="toast" class="bad" role="alert">{{ flash_err }}</div>{% else if !flash_ok.is_empty() %}<div id="toast" class="ok" role="status">{{ flash_ok }}</div>{% endif %}
 </div>
 {% endblock %}
+{% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}

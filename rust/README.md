@@ -47,7 +47,9 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 - 管理:`/new`、`/worktrees`、`/status`、`/mcps`、`/skills`、`/commands`、`/settings`
 - 偏好:`POST /prefs/thinking`
 
-所有写操作走表单 POST + CSRF + 同源校验;页面不含 `<script>`;样式集中在 `/ssr.css`。
+所有写操作走表单 POST + CSRF + 同源校验;样式集中在 `/ssr.css`。列表与管理页不含
+`<script>`;会话页只加载一个同源脚本 `/ocs_wasm.js`,负责分栏拖拽、Enter 发送、滚动位置记忆与
+右上角提示条。脚本由 Rust 编译成 WASM(`wasm/`),无脚本时页面仍可浏览、提交、收起左栏。
 开发实例固定用另一个端口,不要覆盖 49450:
 
 ```bash
@@ -96,7 +98,9 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/csrf.rs` / `src/web/forms.rs` | 令牌生成与比较、表单与 cookie 解析 |
 | `src/web/page.rs` | 分页参数与查询串 |
 | `src/web/client.rs` | 服务端调用上游 JSON API |
-| `src/web/render.rs` | 页面安全头、错误页、样式表 |
+| `src/web/render.rs` | 页面安全头、错误页、样式表、WASM 资源 |
+| `wasm/src/lib.rs` | 会话页交互(拖拽分栏、Enter 发送、滚动记忆、提示条) |
+| `wasm/src/logic.rs` | 上述交互的纯计算与宿主单测 |
 | `src/web/list_query.rs` | 列表页参数与上游查询 |
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
 | `src/web/markdown.rs` | Markdown 渲染与链接协议过滤 |
@@ -121,9 +125,11 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 102 项纯逻辑单测
+cargo test                                          # 109 项纯逻辑单测
+(cd wasm && cargo test)                             # 4 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 24 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 289 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 352 / 0
+node ../test/wasm-ui-run.js                         # 21 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -136,7 +142,15 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 
 `smoke.sh` 与 `e2e-*.sh` 断言的是 SPA 的 DOM 与交互;面板在 49450 切成 SSR 后,这些套件
 改打 Node 版 `49451`,继续覆盖 `server.js`。SSR 页面由 `ssr-page-run.js`、`ssr-list-run.js`
-配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。
+配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
+打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆与提示条。
+
+`/ocs_wasm.js` 与 `/ocs_wasm_bg.wasm` 已生成并提交在 `static/` 下,`cargo build` 不依赖
+`wasm-pack`。改动 `wasm/src/` 后重新生成:
+
+```bash
+cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-cli 0.2.130
+```
 
 `config-e2e-run.js` 默认起仓库根的 `server.js`;给它 `OCS_SERVER_BIN` 就起另一份实现,
 同一批断言(鉴权顺序、键保留、权限、坏文件不改写)因此可逐项比对。

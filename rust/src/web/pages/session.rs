@@ -59,6 +59,7 @@ pub struct SessionPage {
     pub all_href: String,
     pub side_open: bool,
     pub side_href: String,
+    pub self_href: String,
     pub state_text: String,
     pub state_class: &'static str,
     pub show_progress: bool,
@@ -140,7 +141,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     };
     let side_cookie = side_param.map(|open| {
         format!(
-            "ocs_side={}; Path=/; SameSite=Lax; HttpOnly; Max-Age=31536000",
+            "ocs_side={}; Path=/; SameSite=Lax; Max-Age=31536000",
             if open { "1" } else { "0" }
         )
     });
@@ -483,6 +484,12 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .collect();
     side_pairs.push(("side", if side_open { "0" } else { "1" }));
     let side_href = query_url(&format!("/s/{id}"), &side_pairs);
+    let self_pairs: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter(|(key, _)| key != "ok" && key != "err")
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let self_href = query_url(&format!("/s/{id}"), &self_pairs);
     let list_count = list_rows.len();
     let page = SessionPage {
         id: row.id,
@@ -520,6 +527,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         all_href,
         side_open,
         side_href,
+        self_href,
         state_text,
         state_class,
         show_progress,

@@ -1,0 +1,36 @@
+[package]
+name = "ocs-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "OpenCode 会话管理器的会话页交互（拖拽分栏、Enter 发送、滚动记忆）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Window",
+  "Document",
+  "Element",
+  "HtmlElement",
+  "HtmlTextAreaElement",
+  "HtmlFormElement",
+  "DomRect",
+  "Event",
+  "EventTarget",
+  "KeyboardEvent",
+  "MouseEvent",
+  "PointerEvent",
+  "Storage",
+  "Location",
+  "History",
+  "Url",
+  "UrlSearchParams",
+  "CssStyleDeclaration",
+  "DomTokenList",
+  "Node",
+  "console",
+] }

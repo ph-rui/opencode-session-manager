@@ -128,7 +128,7 @@ a {
 .chat-shell:has(.side:hover),
 .chat-shell:has(.rz:focus-within),
 .chat-shell:has(.side:focus-within) {
-  grid-template-columns: 560px 16px minmax(0, 1fr);
+  grid-template-columns: var(--side-w, 560px) 16px minmax(0, 1fr);
 }
 
 .side {
@@ -279,6 +279,14 @@ a {
   position: relative;
   z-index: 5;
   background: var(--card);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+body.resizing,
+body.resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .rz::before {
@@ -489,6 +497,10 @@ a {
   display: none;
 }
 
+.jump[hidden] {
+  display: none;
+}
+
 .jump {
   display: block;
   width: fit-content;
@@ -582,13 +594,14 @@ a {
   min-width: 0;
   width: 100%;
   min-height: 40px;
-  max-height: 160px;
+  max-height: 200px;
   padding: 6px;
   border: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
-  resize: vertical;
+  resize: none;
+  overflow-y: auto;
 }
 
 .send-btn {
@@ -1672,6 +1685,47 @@ pre.error {
 
 .flash.bad {
   color: var(--bad);
+}
+
+/* 旧版提示条：右上角固定，2.6 秒后自隐；无脚本时靠 CSS 动画收起。 */
+#toast {
+  position: fixed;
+  top: 52px;
+  right: 16px;
+  z-index: 50;
+  max-width: min(44vw, 480px);
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #333;
+  color: #fff;
+  font-size: 12.5px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  animation: toast-out 2.6s ease forwards;
+}
+
+#toast.ok {
+  background: #2e6b31;
+}
+
+#toast.bad {
+  background: #a4262c;
+}
+
+#toast[hidden] {
+  display: none;
+}
+
+@keyframes toast-out {
+  0%,
+  86% {
+    opacity: 1;
+    visibility: visible;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
 }
 
 /* ---------- 动作区 ---------- */

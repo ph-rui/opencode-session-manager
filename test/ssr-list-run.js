@@ -578,7 +578,18 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页含模型', session.raw.includes('p/m1'));
     ckTrue('会话页含目录', session.raw.includes('/proj/a'));
     ckTrue('会话页含状态', session.raw.includes('运行中'));
-    ckTrue('会话页无 script', !session.raw.includes('<script'));
+    ckTrue('会话页只加载一个同源脚本', session.raw.includes('<script src="/ocs_wasm.js"></script>') && (session.raw.match(/<script/g) || []).length === 1);
+    ckTrue('会话页没有内联脚本', !session.raw.includes('<script>'));
+    ckTrue('会话页带 wasm 数据属性', session.raw.includes('data-session-id="ses_a1"'));
+    ckTrue('会话页有分栏与滚动锚点', session.raw.includes('id="resizer-mid"') && session.raw.includes('id="messages"') && session.raw.includes('id="input"'));
+    ckTrue('CSP 放行同源 wasm', String(session.headers['content-security-policy']).includes("'wasm-unsafe-eval'") && String(session.headers['content-security-policy']).includes("connect-src 'self'"));
+    const wasmJs = await request(port, 'GET', '/ocs_wasm.js');
+    ck('wasm 胶水 200', wasmJs.status, 200);
+    ckTrue('wasm 胶水类型', String(wasmJs.headers['content-type']).startsWith('text/javascript'));
+    ckTrue('wasm 胶水加载模块', wasmJs.raw.includes('/ocs_wasm_bg.wasm'));
+    const wasmBin = await request(port, 'GET', '/ocs_wasm_bg.wasm');
+    ck('wasm 模块 200', wasmBin.status, 200);
+    ck('wasm 模块类型', String(wasmBin.headers['content-type']), 'application/wasm');
     ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell side-open"') && session.raw.includes('class="side"'));
     ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
     ckTrue('左栏当前会话高亮', session.raw.includes('<tr class="current">') && session.raw.includes('class="tmain"'));
@@ -832,7 +843,7 @@ async function waitReady(port, proc, timeoutMs) {
     const listFlash = await request(port, 'GET', '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
     ckTrue('列表显示成功提示', listFlash.raw.includes('已删除会话'));
     const sessionFlash = await request(port, 'GET', '/s/ses_a1?err=%E4%BC%9A%E8%AF%9D%E6%AD%A3%E5%BF%99');
-    ckTrue('会话页显示错误提示', sessionFlash.raw.includes('会话正忙') && sessionFlash.raw.includes('flash bad'));
+    ckTrue('会话页显示错误提示', sessionFlash.raw.includes('会话正忙') && sessionFlash.raw.includes('id="toast"') && sessionFlash.raw.includes('class="bad"'));
 
     /* 15. 发送与命令 */
     ckTrue('会话页有发送表单', convo.raw.includes('/s/ses_a1/send') && convo.raw.includes('<textarea name="text"'));
@@ -846,6 +857,12 @@ async function waitReady(port, proc, timeoutMs) {
     ck('发送保留 Markdown 原文', sentBody.text, '你好，**世界**');
     ck('发送带投递方式', sentBody.delivery, 'queue');
     ck('发送带技能', sentBody.skills[0].id, 'sk1');
+
+    const nextSend = await act('/s/ses_a1/send', { text: '带回跳', next: '/s/ses_a1?side=0&q=alpha' });
+    ckTrue('发送保留 side 与筛选参数', nextSend.headers.location.startsWith('/s/ses_a1?side=0&q=alpha'));
+    ckTrue('发送保留成功提示', decodeURIComponent(nextSend.headers.location).includes('ok=已发送'));
+    const badNext = await act('/s/ses_a1/send', { text: '非法回跳', next: 'https://evil.example/x' });
+    ckTrue('非法 next 回到默认页', badNext.headers.location.startsWith('/s/ses_a1?ok='));
 
     ckTrue('发送表单支持附件', convo.raw.includes('enctype="multipart/form-data"') && convo.raw.includes('type="file" name="files"'));
     const boundary = '----ocs' + Date.now();

@@ -8,7 +8,7 @@ use axum::http::header::{
 };
 use axum::http::{Response, StatusCode};
 
-const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'";
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -63,6 +63,26 @@ pub fn error(
     }
 }
 
+/// 返回内嵌的 wasm-bindgen 胶水脚本。
+pub fn js() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header(CACHE_CONTROL, "no-cache")
+        .body(Body::from(include_str!("../../static/ocs_wasm.js")))
+        .unwrap_or_else(|_| fallback(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+/// 返回内嵌的 wasm 模块；`application/wasm` 是 `instantiateStreaming` 的前提。
+pub fn wasm() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/wasm")
+        .header(CACHE_CONTROL, "no-cache")
+        .body(Body::from(include_bytes!("../../static/ocs_wasm_bg.wasm").as_slice()))
+        .unwrap_or_else(|_| fallback(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 /// 返回内嵌样式表。
 pub fn css() -> Response<Body> {
     Response::builder()
@@ -113,5 +133,23 @@ mod tests {
         let resp = css();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    }
+
+    #[test]
+    fn wasm_assets_are_served() {
+        let js = js();
+        assert_eq!(js.status(), StatusCode::OK);
+        assert_eq!(js.headers()[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        let wasm = wasm();
+        assert_eq!(wasm.status(), StatusCode::OK);
+        assert_eq!(wasm.headers()[header::CONTENT_TYPE], "application/wasm");
+    }
+
+    #[test]
+    fn csp_allows_same_origin_wasm() {
+        let resp = page(StatusCode::OK, String::new());
+        let csp = resp.headers()[CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(csp.contains("connect-src 'self'"));
     }
 }

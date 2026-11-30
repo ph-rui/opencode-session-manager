@@ -92,6 +92,8 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
     match (method.as_str(), path.as_str()) {
         ("GET", "/") => pages::list::handle(state, req).await,
         ("GET", "/ssr.css") => render::css(),
+        ("GET", "/ocs_wasm.js") => render::js(),
+        ("GET", "/ocs_wasm_bg.wasm") => render::wasm(),
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
         ("GET", "/worktrees") | ("POST", "/worktrees") => {
             pages::worktrees::handle(state, req).await

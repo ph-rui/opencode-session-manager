@@ -29,6 +29,7 @@ struct Input {
     args: String,
     skills: Vec<String>,
     files: Vec<SavedFile>,
+    next: String,
 }
 
 struct SavedFile {
@@ -116,10 +117,27 @@ pub async fn handle(
     } else {
         run_command(state, session_id, &input).await
     };
+    let back = safe_next(&input.next, session_id);
     match result {
-        Ok(message) => redirect(&format!("/s/{session_id}"), Some(&message), None),
-        Err(message) => redirect(&format!("/s/{session_id}"), None, Some(&message)),
+        Ok(message) => redirect(&back, Some(&message), None),
+        Err(message) => redirect(&back, None, Some(&message)),
     }
+}
+
+/// 只接受本会话页面的相对地址；否则回到默认页。
+fn safe_next(next: &str, session_id: &str) -> String {
+    let default = format!("/s/{session_id}");
+    let rest = match next.strip_prefix(&default) {
+        Some(rest) => rest,
+        None => return default,
+    };
+    if !rest.is_empty() && !rest.starts_with('?') && !rest.starts_with('#') {
+        return default;
+    }
+    if rest.chars().any(|c| c.is_control() || c == '\\') {
+        return default;
+    }
+    next.to_string()
 }
 
 async fn read_input(req: Request<Body>) -> Result<(Input, Vec<PendingFile>), InputError> {
@@ -154,6 +172,7 @@ async fn read_urlencoded(req: Request<Body>) -> Result<Input, InputError> {
             .filter(|value| !value.is_empty())
             .collect(),
         files: Vec::new(),
+        next: forms::field(&pairs, "next").unwrap_or("").to_string(),
     })
 }
 
@@ -215,6 +234,7 @@ async fn read_multipart(
                 }
             }
             "csrf" => input.csrf = String::from_utf8_lossy(&data).into_owned(),
+            "next" => input.next = String::from_utf8_lossy(&data).into_owned(),
             _ => {}
         }
     }
@@ -395,6 +415,21 @@ mod tests {
         assert_eq!(sanitize_name(""), "file");
         let long = "x".repeat(200);
         assert_eq!(sanitize_name(&long).chars().count(), 120);
+    }
+
+    #[test]
+    fn next_url_stays_on_session_page() {
+        assert_eq!(
+            safe_next("/s/ses_a1?side=0&q=x", "ses_a1"),
+            "/s/ses_a1?side=0&q=x"
+        );
+        assert_eq!(safe_next("/s/ses_a1", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("/s/ses_a1evil", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("https://evil.example/x", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("/s/ses_b1?x=1", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("//evil.example", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("/s/ses_a1?x=\\evil", "ses_a1"), "/s/ses_a1");
+        assert_eq!(safe_next("", "ses_a1"), "/s/ses_a1");
     }
 
     #[test]
