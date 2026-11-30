@@ -1,46 +1,100 @@
 {% extends "layout.html" %}
 {% block title %}{{ title }} - OpenCode 会话管理器{% endblock %}
+{% block body_class %}chat-page{% endblock %}
+{% block wrap_class %} chat{% endblock %}
 {% block content %}
-<section class="card">
-<p class="muted"><a href="/">返回会话列表</a></p>
-{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
-{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<div class="chat-shell">
+<aside class="side">
+<form method="get" action="/s/{{ id }}" class="side-filters">
+{% if !list_dir.is_empty() %}<input type="hidden" name="dir" value="{{ list_dir }}">{% endif %}
+<input type="search" name="q" value="{{ list_q }}" placeholder="搜索标题">
+<select name="order">
+<option value="desc"{% if list_order == "desc" %} selected{% endif %}>最近更新</option>
+<option value="asc"{% if list_order == "asc" %} selected{% endif %}>最早更新</option>
+</select>
+<label class="check"><input type="checkbox" name="archived" value="1"{% if list_archived %} checked{% endif %}> 已归档</label>
+<button type="submit" class="chip">筛选</button>
+</form>
+<p class="side-count muted">{{ list_count }} 个会话</p>
+{% if !list_err.is_empty() %}<p class="side-err muted">{{ list_err }}</p>{% endif %}
+<nav class="side-list">
+{% for r in list_rows %}
+<a class="side-row{% if r.current %} current{% endif %}" href="/s/{{ r.id }}">
+<span class="side-title">{{ r.title }}{% if r.running %}<span class="runmark">●</span>{% endif %}</span>
+<span class="side-meta"><span>{{ r.updated }}</span><span class="side-tok">{{ r.tokens }}</span></span>
+</a>
+{% endfor %}
+{% if list_rows.is_empty() %}<p class="muted small">没有匹配的会话。</p>{% endif %}
+</nav>
+<a class="side-all" href="{{ all_href }}">查看全部 →</a>
+</aside>
+<section class="chat">
+<header class="chat-head">
+<div class="chat-titleline">
+<a class="chip back" href="/">‹ 会话</a>
 <h1>{{ title }}</h1>
-<p class="muted small">{{ id }}</p>
-<details class="meta-box">
+<span class="state{% if running %} ok{% endif %}">{% if running %}● 运行中{% else %}{{ status }}{% endif %}</span>
+<details class="info">
 <summary>会话信息</summary>
 <dl class="meta">
 <dt>目录</dt><dd>{{ directory }}</dd>
 <dt>模型</dt><dd>{{ model }}</dd>
 <dt>智能体</dt><dd>{{ agent }}</dd>
-<dt>状态</dt><dd>{{ status }}</dd>
 <dt>创建</dt><dd>{{ created }}</dd>
 <dt>更新</dt><dd>{{ updated }}</dd>
+<dt>会话</dt><dd>{{ id }}</dd>
 </dl>
 </details>
-<div class="actions">
-{% if running %}
-<form method="post" action="/s/{{ id }}/interrupt"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">中断</button></form>
-{% endif %}
-<form method="post" action="/s/{{ id }}/compact"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">压缩上下文</button></form>
-<form method="post" action="/s/{{ id }}/undo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">撤销</button></form>
-<form method="post" action="/s/{{ id }}/redo"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">重做</button></form>
-<form method="post" action="/s/{{ id }}/fork"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">分叉</button></form>
-<form method="post" action="/s/{{ id }}/pin"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{% if pinned %}取消置顶{% else %}置顶{% endif %}</button></form>
-<form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{% if archived %}取消归档{% else %}归档{% endif %}</button></form>
-<a class="link danger" href="/s/{{ id }}/delete">删除</a>
-<a class="link" href="/s/{{ id }}/family">家族</a>
-<a class="link" href="/s/{{ id }}/timeline">时间线</a>
-<a class="link" href="/s/{{ id }}/transcript">转录</a>
-<a class="link" href="/s/{{ id }}/diff">本轮变更</a>
-<a class="link" href="/s/{{ id }}/changes">变更总览</a>
-<a class="link" href="/s/{{ id }}/form">待应答表单</a>
-<a class="link" href="/s/{{ id }}/permission">权限应答</a>
-<a class="link" href="/s/{{ id }}/export.md">导出 Markdown</a>
-<a class="link" href="/s/{{ id }}/export.json">导出 JSON</a>
 </div>
-<details class="act-more">
-<summary>改名与移动</summary>
+<p class="chat-meta">更新 {{ updated }} · {{ short_id }}</p>
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<div class="chat-ops">
+<a class="chip" href="/s/{{ id }}/export.md">导出</a>
+<form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="chip">{% if archived %}取消归档{% else %}归档{% endif %}</button>
+</form>
+{% if has_cursor %}<a class="chip" href="{{ latest_href }}">回到最新</a>{% endif %}
+{% match older_href %}
+{% when Some with (href) %}
+<a class="chip" href="{{ href }}">加载更旧消息</a>
+{% when None %}
+{% endmatch %}
+<details class="more">
+<summary class="chip">更多</summary>
+<div class="more-menu">
+<a href="/s/{{ id }}/family">家族</a>
+<a href="/s/{{ id }}/timeline">时间线</a>
+<a href="/s/{{ id }}/transcript">转录</a>
+<a href="/s/{{ id }}/diff">本轮变更</a>
+<a href="/s/{{ id }}/changes">变更总览</a>
+<a href="/s/{{ id }}/form">待应答表单</a>
+<a href="/s/{{ id }}/permission">权限应答</a>
+<a href="/s/{{ id }}/export.md">导出 Markdown</a>
+<a href="/s/{{ id }}/export.json">导出 JSON</a>
+<form method="post" action="/s/{{ id }}/compact">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">压缩上下文</button>
+</form>
+<form method="post" action="/s/{{ id }}/undo">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">撤销</button>
+</form>
+<form method="post" action="/s/{{ id }}/redo">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">重做</button>
+</form>
+<form method="post" action="/s/{{ id }}/fork">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">分叉</button>
+</form>
+<form method="post" action="/s/{{ id }}/pin">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">{% if pinned %}取消置顶{% else %}置顶{% endif %}</button>
+</form>
+<a class="danger" href="/s/{{ id }}/delete">删除</a>
+<div class="more-forms">
 <form method="post" action="/s/{{ id }}/rename">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>标题 <input type="text" name="title" value="{{ title }}" maxlength="200"></label>
@@ -51,24 +105,21 @@
 <label>目录 <input type="text" name="directory" value="{{ directory }}"></label>
 <button type="submit">移动</button>
 </form>
-</details>
+</div>
 <p class="muted small">差异视图：
 {% if diff_split %}并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ split_href }}">并排</a> · 统一{% endif %}
 </p>
-<nav class="pager">
-{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
-{% match older_href %}
-{% when Some with (href) %}
-<a href="{{ href }}">更早的消息</a>
-{% when None %}
-{% endmatch %}
-</nav>
-</section>
+</div>
+</details>
+</div>
+</header>
+<div class="chat-body">
 {% for m in messages %}
-<section class="msg {{ m.role_class }}" id="{{ m.id }}">
+<article class="msg {{ m.role_class }}" id="{{ m.id }}">
 <div class="msg-head">
-<span class="role">{{ m.role }}</span>
-<span class="muted small">{{ m.time }}</span>
+<span class="marker">{% if m.role_class == "user" %}❯{% else %}⏺{% endif %}</span>
+<span class="who">{% if m.role_class == "user" %}你{% else %}{{ m.role }}{% endif %}</span>
+<span class="muted time">{{ m.time }}</span>
 </div>
 {% for b in m.blocks %}
 {% if b.kind == "explore" %}
@@ -140,52 +191,26 @@
 {% endif %}
 {% endif %}
 {% endfor %}
-</section>
+</article>
 {% endfor %}
 {% if messages.is_empty() %}
-<section class="card"><p class="muted">这个会话还没有消息。</p></section>
+<p class="muted empty">这个会话还没有消息。</p>
 {% endif %}
-<section class="card composer">
-<h2>发送消息</h2>
-<form method="post" action="/s/{{ id }}/send" class="send" enctype="multipart/form-data">
+</div>
+<div class="chat-composer">
+<div class="composer-tools">
+<form method="post" action="/s/{{ id }}/agent" class="ctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<textarea name="text" rows="4" maxlength="100000" placeholder="输入正文"></textarea>
-<div class="send-row">
-<label class="file">附件
-<input type="file" name="files" multiple>
-</label>
-{% if !skills.is_empty() %}
-<label>技能
-<select name="skill" multiple size="3">
-{% for s in skills %}<option value="{{ s.id }}">{{ s.name }}</option>
+<label>智能体
+<select name="agent">
+<option value="">默认</option>
+{% for a in agents %}<option value="{{ a.name }}"{% if a.selected %} selected{% endif %}>{{ a.name }}</option>
 {% endfor %}
 </select>
 </label>
-{% endif %}
-{% if running %}
-<label>投递方式
-<select name="delivery">
-<option value="steer">插话</option>
-<option value="queue">排队</option>
-</select>
-</label>
-{% endif %}
-<button type="submit">发送</button>
-</div>
-<p class="muted small">单个附件不超过 20 MB，最多 10 个。</p>
+<button type="submit" class="chip">应用</button>
 </form>
-<details class="act-more">
-<summary>执行命令</summary>
-<form method="post" action="/s/{{ id }}/command">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
-<label>参数 <input type="text" name="args"></label>
-<button type="submit">执行</button>
-</form>
-</details>
-<details class="act-more">
-<summary>模型与智能体</summary>
-<form method="post" action="/s/{{ id }}/model">
+<form method="post" action="/s/{{ id }}/model" class="ctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>模型
 <select name="model">
@@ -193,27 +218,53 @@
 {% endfor %}
 </select>
 </label>
-<button type="submit">切换</button>
+<button type="submit" class="chip">应用</button>
 </form>
-<form method="post" action="/s/{{ id }}/agent">
+{% if running %}
+<form method="post" action="/s/{{ id }}/interrupt" class="ctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label>智能体 <input type="text" name="agent" value="{{ agent }}" list="agent-list" maxlength="64" required></label>
-<datalist id="agent-list">
-{% for a in agents %}<option value="{{ a }}"></option>
-{% endfor %}
-</datalist>
-<button type="submit">切换</button>
+<button type="submit" class="chip danger">■ 中断</button>
+</form>
+{% endif %}
+<details class="exec">
+<summary class="chip">执行命令</summary>
+<form method="post" action="/s/{{ id }}/command">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
+<label>参数 <input type="text" name="args"></label>
+<button type="submit">执行</button>
 </form>
 </details>
+</div>
+<form method="post" action="/s/{{ id }}/send" class="send" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="cinput">
+<label class="attach" title="添加附件">📎<input type="file" name="files" multiple></label>
+<textarea name="text" rows="2" maxlength="100000" placeholder="输入消息，Enter 发送（Shift+Enter 换行）；/ 命令，@ 可补全工程内的文件"></textarea>
+<button type="submit" class="send-btn">发送</button>
+</div>
+<div class="send-row">
+{% if !skills.is_empty() %}
+<details class="mini">
+<summary>技能</summary>
+<select name="skill" multiple size="3">
+{% for s in skills %}<option value="{{ s.id }}">{{ s.name }}</option>
+{% endfor %}
+</select>
+</details>
+{% endif %}
+{% if running %}
+<label class="muted small">投递方式
+<select name="delivery">
+<option value="steer">插话</option>
+<option value="queue">排队</option>
+</select>
+</label>
+{% endif %}
+<span class="muted small">单个附件不超过 20 MB，最多 10 个。</span>
+</div>
+</form>
+</div>
 </section>
-<section class="card">
-<nav class="pager">
-{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
-{% match older_href %}
-{% when Some with (href) %}
-<a href="{{ href }}">更早的消息</a>
-{% when None %}
-{% endmatch %}
-</nav>
-</section>
+</div>
 {% endblock %}

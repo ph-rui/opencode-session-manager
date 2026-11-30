@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::config;
 use crate::health;
 use crate::web::client::{self, UpstreamError};
+use crate::web::list_query::{list_href, ListParams};
 use crate::web::messages::{messages_from, MessageView};
 use crate::web::page::query_url;
 use crate::web::render;
@@ -44,14 +45,37 @@ pub struct SessionPage {
     pub flash_ok: String,
     pub flash_err: String,
     pub models: Vec<ModelOption>,
-    pub agents: Vec<String>,
+    pub agents: Vec<AgentOption>,
     pub skills: Vec<SkillOption>,
     pub model_key: String,
+    pub short_id: String,
+    pub list_rows: Vec<SideRow>,
+    pub list_q: String,
+    pub list_dir: String,
+    pub list_archived: bool,
+    pub list_order: String,
+    pub list_count: usize,
+    pub list_err: String,
+    pub all_href: String,
+}
+
+pub struct SideRow {
+    pub id: String,
+    pub title: String,
+    pub updated: String,
+    pub tokens: String,
+    pub running: bool,
+    pub current: bool,
 }
 
 pub struct ModelOption {
     pub key: String,
     pub label: String,
+}
+
+pub struct AgentOption {
+    pub name: String,
+    pub selected: bool,
 }
 
 pub struct SkillOption {
@@ -94,6 +118,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     };
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
+    // 左栏列表只借用 q/dir/archived/order；cursor 归消息分页，不参与列表。
+    let mut list_params = ListParams::from_query(query);
+    list_params.cursor = None;
 
     let path = format!("/api/session/{id}");
     let info = match client::get_json(state, &path, &[]).await {
@@ -138,13 +165,59 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     if let Some(cursor) = cursor {
         message_query.push(("cursor", cursor));
     }
-    let (models_value, agents_value, skills_value) = tokio::join!(
+    let list_query = list_params.upstream_query();
+    let list_refs: Vec<(&str, &str)> = list_query
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let now = crate::now_ms();
+    let (models_value, agents_value, skills_value, list_value) = tokio::join!(
         client::get_json(state, "/api/model", &[]),
         client::get_json(state, "/api/agent", &[]),
         client::get_json(state, "/api/skill", &[]),
+        client::get_json(state, "/api/session", &list_refs),
     );
+    let mut list_err = String::new();
+    let mut list_rows: Vec<SideRow> = match &list_value {
+        Ok(value) => rows_from(value)
+            .into_iter()
+            .map(|row| SideRow {
+                current: row.id == id,
+                id: row.id,
+                title: row.title,
+                updated: rel_time(now, row.updated_ms),
+                tokens: row.tokens,
+                running: row.running,
+            })
+            .collect(),
+        Err(e) => {
+            list_err = e.to_string();
+            Vec::new()
+        }
+    };
+    if !list_rows.iter().any(|row| row.current) {
+        // 当前会话不在首页时也要在左栏露出来，否则找不到自己在哪。
+        list_rows.insert(
+            0,
+            SideRow {
+                current: true,
+                id: row.id.clone(),
+                title: row.title.clone(),
+                updated: rel_time(now, row.updated_ms),
+                tokens: row.tokens.clone(),
+                running: row.running,
+            },
+        );
+    }
     let models = model_options(models_value.as_ref().ok());
-    let agents = agent_options(agents_value.as_ref().ok());
+    let agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
+        .into_iter()
+        .map(|name| AgentOption {
+            selected: Some(name.as_str())
+                == info.get("agent").and_then(|v| v.as_str()),
+            name,
+        })
+        .collect();
     let skills = skill_options(skills_value.as_ref().ok());
 
     let messages = match client::get_json(state, &messages_path, &message_query).await {
@@ -159,7 +232,6 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         }
     };
 
-    let now = crate::now_ms();
     let mut views = messages_from(&messages, id, now);
     views.reverse();
     let older = messages
@@ -177,6 +249,21 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     }
     if let Some(t) = thinking_param {
         common.push(("thinking", t));
+    }
+    if !list_params.q.is_empty() {
+        common.push(("q", &list_params.q));
+    }
+    if !list_params.dir.is_empty() {
+        common.push(("dir", &list_params.dir));
+    }
+    if !list_params.project.is_empty() {
+        common.push(("project", &list_params.project));
+    }
+    if list_params.archived {
+        common.push(("archived", "1"));
+    }
+    if list_params.order != "desc" {
+        common.push(("order", &list_params.order));
     }
     let older_href = older.map(|next| {
         let mut params = common.clone();
@@ -225,6 +312,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let at_root = row.archived;
     let running = row.running;
     let model_key = row.model.clone();
+    let short_id = short_session_id(&row.id);
+    let all_href = list_href(&list_params, &[]);
+    let list_count = list_rows.len();
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -252,6 +342,15 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         agents,
         skills,
         model_key,
+        short_id,
+        list_rows,
+        list_q: list_params.q.clone(),
+        list_dir: list_params.dir.clone(),
+        list_archived: list_params.archived,
+        list_order: list_params.order.clone(),
+        list_count,
+        list_err,
+        all_href,
     };
     match page.render() {
         Ok(html) => {
@@ -269,6 +368,18 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             Some(&format!("/s/{id}")),
         ),
     }
+}
+
+/// 会话页元信息行用的短号：去掉 `ses_` 前缀后取末尾 8 位。
+fn short_session_id(id: &str) -> String {
+    let tail = id.strip_prefix("ses_").unwrap_or(id);
+    tail.chars()
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 pub(crate) fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
@@ -350,4 +461,16 @@ pub(crate) fn agent_options(value: Option<&Value>) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_session_id_keeps_tail() {
+        assert_eq!(short_session_id("ses_eb5ed39f1ffe"), "d39f1ffe");
+        assert_eq!(short_session_id("ses_12345678"), "12345678");
+        assert_eq!(short_session_id("abcdef"), "abcdef");
+    }
 }

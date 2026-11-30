@@ -537,6 +537,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页含目录', session.raw.includes('/proj/a'));
     ckTrue('会话页含状态', session.raw.includes('运行中'));
     ckTrue('会话页无 script', !session.raw.includes('<script'));
+    ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell"') && session.raw.includes('class="side"'));
+    ckTrue('左栏当前会话高亮', session.raw.includes('class="side-row current"') && session.raw.includes('class="side-title"'));
+    ckTrue('左栏筛选提交回会话页', session.raw.includes('action="/s/ses_a1"'));
+    ckTrue('左栏可回完整列表', session.raw.includes('>查看全部 →</a>'));
 
     /* 10. 消息渲染 */
     const convo = await request(port, 'GET', '/s/ses_a1');
@@ -553,8 +557,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
     ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('/proj/a/new.txt'));
     ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/7'));
-    ckTrue('有更早的消息链接', convo.raw.includes('更早的消息'));
+    ckTrue('有更早的消息链接', convo.raw.includes('加载更旧消息'));
     ckTrue('思考块默认展开', convo.raw.includes('class="thinking" open'));
+    ckTrue('消息行头有标记与身份', convo.raw.includes('class="marker"') && convo.raw.includes('>你</span>') && convo.raw.includes('>助手</span>'));
+    ckTrue('输入区在聊天栏底部', convo.raw.includes('class="chat-composer"') && convo.raw.includes('class="cinput"'));
 
     const thinkHide = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_thinking=hide' } });
     ckTrue('cookie 收起思考块', !thinkHide.raw.includes('class="thinking" open'));

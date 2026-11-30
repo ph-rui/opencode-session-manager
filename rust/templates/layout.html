@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/ssr.css">
 {% block head %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <header class="topbar">
 <a class="brand" href="/">OpenCode 会话管理器</a>
 {% block topbar %}{% endblock %}
