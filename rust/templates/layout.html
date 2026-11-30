@@ -10,8 +10,9 @@
 <body>
 <header class="topbar">
 <a class="brand" href="/">OpenCode 会话管理器</a>
+{% block topbar %}{% endblock %}
 <nav class="nav">
-<a href="/new">新建</a>
+<a class="primary" href="/new">+ 新建</a>
 <a href="/worktrees">worktree</a>
 <a href="/status">状态</a>
 <a href="/skills">技能</a>
@@ -20,7 +21,6 @@
 <a href="/settings">设置</a>
 </nav>
 </header>
-{% block subbar %}{% endblock %}
 <main class="wrap{% block wrap_class %}{% endblock %}">
 {% block content %}{% endblock %}
 </main>

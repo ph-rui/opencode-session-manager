@@ -23,7 +23,6 @@ pub struct ListPage<'a> {
     pub count: usize,
     pub next_href: Option<String>,
     pub latest_href: String,
-    pub toggle_href: String,
     pub has_cursor: bool,
     pub flash_ok: String,
     pub flash_err: String,
@@ -35,6 +34,7 @@ pub struct RowView {
     pub title: String,
     pub directory: String,
     pub model: String,
+    pub tokens: String,
     pub updated: String,
     pub running: bool,
     pub archived: bool,
@@ -73,6 +73,7 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             title: row.title,
             directory: row.directory,
             model: row.model,
+            tokens: row.tokens,
             updated: rel_time(now, row.updated_ms),
             running: row.running,
             archived: row.archived,
@@ -82,13 +83,6 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     rows.sort_by_key(|row| !row.pinned);
     let next_href = next_cursor(&value).map(|cursor| list_href(&params, &[("cursor", &cursor)]));
     let latest_href = list_href(&params, &[("cursor", "")]);
-    let toggle_href = list_href(
-        &params,
-        &[
-            ("archived", if params.archived { "" } else { "1" }),
-            ("cursor", ""),
-        ],
-    );
     let token = crate::web::csrf_token(req.headers());
     let page = ListPage {
         q: &params.q,
@@ -100,7 +94,6 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         rows,
         next_href,
         latest_href,
-        toggle_href,
         has_cursor: params.cursor.is_some(),
         flash_ok,
         flash_err,

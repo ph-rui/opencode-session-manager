@@ -1,8 +1,7 @@
 {% extends "layout.html" %}
 {% block title %}会话 - OpenCode 会话管理器{% endblock %}
 {% block wrap_class %} wide{% endblock %}
-{% block subbar %}
-<div class="subbar">
+{% block topbar %}
 <form method="get" action="/" class="filters">
 {% if !project.is_empty() %}<input type="hidden" name="project" value="{{ project }}">{% endif %}
 <label>搜索 <input type="search" name="q" value="{{ q }}" placeholder="标题关键字"></label>
@@ -16,10 +15,9 @@
 <label class="check"><input type="checkbox" name="archived" value="1"{% if archived %} checked{% endif %}> 只看已归档</label>
 <button type="submit" class="primary">筛选</button>
 <a class="link" href="/">清除</a>
-</form>
+<a class="link" href="{{ latest_href }}">刷新</a>
 <span class="hint">本页 {{ count }} 个</span>
-{% if archived %}<a href="{{ toggle_href }}">返回未归档</a>{% else %}<a href="{{ toggle_href }}">查看已归档</a>{% endif %}
-</div>
+</form>
 {% endblock %}
 {% block content %}
 {% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
@@ -29,20 +27,17 @@
 {% else %}
 <div class="listpane">
 <table class="sessions">
+<colgroup><col class="c-title"><col class="c-tok"><col class="c-upd"><col class="c-model"><col class="c-ops"></colgroup>
 <thead>
-<tr><th>会话</th><th class="c-upd">更新</th><th class="c-model">模型</th><th class="c-state">状态</th><th class="c-ops">操作</th></tr>
+<tr><th>会话</th><th class="num">Tokens</th><th>更新</th><th>模型</th><th>操作</th></tr>
 </thead>
 <tbody>
 {% for row in rows %}
 <tr{% if row.archived %} class="archived"{% endif %}>
-<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a><div class="muted path">{{ row.directory }}</div></td>
-<td class="muted">{{ row.updated }}</td>
+<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a>{% if row.running %}<span class="runmark">● 运行中</span>{% endif %}{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}<div class="muted path">{{ row.directory }}</div></td>
+<td class="muted num">{{ row.tokens }}</td>
+<td class="muted upd">{{ row.updated }}</td>
 <td class="muted model" title="{{ row.model }}">{{ row.model }}</td>
-<td class="statecol">
-{% if row.running %}<span class="badge run">运行中</span>{% endif %}
-{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}
-{% if row.archived %}<span class="badge arch">已归档</span>{% endif %}
-</td>
 <td class="ops">
 <form method="post" action="/s/{{ row.id }}/pin">
 <input type="hidden" name="csrf" value="{{ csrf }}">

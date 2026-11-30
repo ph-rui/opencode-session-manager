@@ -7,6 +7,7 @@ pub struct SessionRow {
     pub title: String,
     pub directory: String,
     pub model: String,
+    pub tokens: String,
     pub updated_ms: u64,
     pub running: bool,
     pub archived: bool,
@@ -51,6 +52,14 @@ fn row_from(value: &Value) -> Option<SessionRow> {
         (Some(provider), None) => provider.to_string(),
         (None, None) => String::new(),
     };
+    // 与旧版 fmtTokens 一致：只算 input + output，按千分位显示；没有 tokens 字段就留空。
+    let tokens = value.get("tokens").map(|t| {
+        let sum = ["input", "output"]
+            .iter()
+            .filter_map(|key| t.get(*key).and_then(|v| v.as_u64()))
+            .sum::<u64>();
+        thousands(sum)
+    });
     let time = value.get("time");
     let updated_ms = time
         .and_then(|t| t.get("updated"))
@@ -80,11 +89,25 @@ fn row_from(value: &Value) -> Option<SessionRow> {
         title,
         directory,
         model,
+        tokens: tokens.unwrap_or_default(),
         updated_ms,
         running: busy > idle,
         archived,
         pinned,
     })
+}
+
+/// 千分位：3962362 → "3,962,362"。
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// 相对时间：一分钟内「刚刚」，之后按分钟 / 小时 / 天，30 天以上给 UTC 日期。
@@ -150,6 +173,7 @@ mod tests {
                     "title": "  会话 A  ",
                     "model": {"providerID": "p", "id": "m"},
                     "location": {"directory": "/tmp/a"},
+                    "tokens": {"input": 1234, "output": 66},
                     "time": {"updated": 11, "busy": 20, "idle": 10, "archived": 99}
                 },
                 {"id": "ses_b"},
@@ -163,14 +187,24 @@ mod tests {
         assert_eq!(rows[0].title, "会话 A");
         assert_eq!(rows[0].model, "p/m");
         assert_eq!(rows[0].directory, "/tmp/a");
+        assert_eq!(rows[0].tokens, "1,300");
         assert!(rows[0].running);
         assert!(rows[0].archived);
         assert_eq!(rows[1].id, "ses_b");
         assert_eq!(rows[1].title, "(无标题)");
         assert_eq!(rows[2].id, "ses_c");
         assert_eq!(rows[2].title, "(无标题)");
+        assert_eq!(rows[2].tokens, "");
         assert!(!rows[2].running);
         assert!(!rows[2].archived);
+    }
+
+    #[test]
+    fn thousands_separates_groups() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(3962362), "3,962,362");
     }
 
     #[test]

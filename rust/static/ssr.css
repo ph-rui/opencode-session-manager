@@ -52,7 +52,6 @@ a {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 6px 12px;
   padding: 7px 16px;
   border-bottom: 1px solid var(--line);
@@ -70,11 +69,12 @@ a {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
+  margin-left: auto;
   font-size: 13px;
 }
 
 .nav a {
-  padding: 4px 8px;
+  padding: 4px 6px;
   border-radius: 6px;
   color: var(--muted);
   text-decoration: none;
@@ -85,29 +85,16 @@ a {
   color: var(--fg);
 }
 
-/* 列表页的筛选条，贴着顶栏 */
-.subbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--card);
+.nav a.primary {
+  margin-right: 4px;
+  background: var(--accent);
+  color: #fff;
 }
 
-.subbar .hint {
-  margin-left: auto;
-}
-
-.subbar > a {
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.subbar > a:hover {
-  color: var(--accent);
-  text-decoration: underline;
+.nav a.primary:hover {
+  background: var(--accent);
+  color: #fff;
+  filter: brightness(1.08);
 }
 
 /* ---------- 容器 ---------- */
@@ -119,7 +106,7 @@ a {
 }
 
 .wrap.wide {
-  max-width: none;
+  max-width: 1500px;
 }
 
 .card {
@@ -208,9 +195,9 @@ select {
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 6px 8px;
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 .filters label {
@@ -223,12 +210,26 @@ select {
   white-space: nowrap;
 }
 
+.filters input[type="search"] {
+  width: 140px;
+}
+
 .filters input[type="text"] {
-  width: 240px;
+  width: 210px;
 }
 
 .filters input[name="dir"] {
-  width: 300px;
+  width: 210px;
+}
+
+.filters select {
+  max-width: 120px;
+}
+
+.filters .hint {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .filters .check {
@@ -344,20 +345,33 @@ table.sessions td .path {
   font-size: 12px;
 }
 
+.c-title {
+  width: 46%;
+}
+
+.c-tok {
+  width: 12%;
+}
+
 .c-upd {
-  width: 92px;
+  width: 11%;
 }
 
 .c-model {
-  width: 180px;
-}
-
-.c-state {
-  width: 96px;
+  width: 17%;
 }
 
 .c-ops {
-  width: 208px;
+  width: 14%;
+}
+
+th.num,
+td.num {
+  text-align: right;
+}
+
+td.num {
+  font-variant-numeric: tabular-nums;
 }
 
 td.model {
@@ -365,10 +379,6 @@ td.model {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-}
-
-td.statecol {
-  white-space: nowrap;
 }
 
 td.ops {
@@ -401,6 +411,13 @@ td.ops form {
 
 .badge.arch {
   color: var(--muted);
+}
+
+.runmark {
+  margin-left: 6px;
+  color: var(--ok);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .empty {
@@ -936,10 +953,22 @@ form.stack textarea {
 
 /* ---------- 窄屏 ---------- */
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .c-model,
   table.sessions td.model {
     display: none;
+  }
+  .c-title {
+    width: 58%;
+  }
+  .c-tok {
+    width: 14%;
+  }
+  .c-upd {
+    width: 14%;
+  }
+  .c-ops {
+    width: 14%;
   }
 }
 
@@ -991,5 +1020,18 @@ form.stack textarea {
   }
   td.ops {
     margin-top: 4px;
+  }
+  table.sessions td.num {
+    text-align: left;
+  }
+  table.sessions td.num::before {
+    content: "Tokens ";
+    color: var(--muted);
+    font-size: 12px;
+  }
+  table.sessions td.upd::before {
+    content: "更新 ";
+    color: var(--muted);
+    font-size: 12px;
   }
 }

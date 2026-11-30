@@ -69,6 +69,7 @@ const SESSIONS = [
     id: 'ses_a1',
     title: 'Alpha 会话',
     model: { providerID: 'p', id: 'm1' },
+    tokens: { input: 1234, output: 66 },
     location: { directory: '/proj/a' },
     metadata: { other: 'keep', sessionManager: { pinned: false } },
     time: { created: now - 3 * 86400000, updated: now - 120000, idle: now - 130000, busy: now - 125000 },
@@ -487,6 +488,9 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('置顶会话排在前面', home.raw.indexOf('Beta 会话') < home.raw.indexOf('Alpha 会话'));
     ckTrue('列表有置顶表单', home.raw.includes('action="/s/ses_a1/pin"'));
     ckTrue('列表有删除入口', home.raw.includes('href="/s/ses_a1/delete"'));
+    ckTrue('列表显示 Tokens 合计', home.raw.includes('>1,300<'));
+    ckTrue('筛选条在顶栏内', home.raw.indexOf('class="filters"') < home.raw.indexOf('</header>'));
+    ckTrue('顶栏有新建入口', home.raw.includes('class="primary" href="/new"'));
     const nextHref = (home.raw.match(/href="([^"]*cursor=p2[^"]*)"/) || [])[1];
     ckTrue('有下一页链接', !!nextHref);
     ckTrue('下一页链接不带 order', nextHref && !nextHref.includes('order='));
@@ -503,7 +507,7 @@ async function waitReady(port, proc, timeoutMs) {
     /* 4. 归档切换 */
     const archived = await request(port, 'GET', '/?archived=1');
     ckTrue('归档视图只含归档会话', archived.raw.includes('已归档会话') && !archived.raw.includes('Alpha 会话'));
-    ckTrue('归档视图有返回链接', archived.raw.includes('返回未归档'));
+    ckTrue('归档视图勾选归档框', archived.raw.includes('name="archived" value="1" checked'));
 
     /* 5. 排序 */
     const asc = await request(port, 'GET', '/?order=asc');
