@@ -6,7 +6,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" hidden></div>
+<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -41,7 +41,7 @@
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>
 <h1>{{ title }}</h1>
-<span class="state {{ state_class }}">{{ state_text }}</span>
+<span class="state {{ state_class }}" id="stateBadge">{{ state_text }}</span>
 <details class="info">
 <summary>会话信息</summary>
 <dl class="meta">
@@ -54,7 +54,7 @@
 </dl>
 </details>
 </div>
-<p class="chat-meta">更新 {{ updated }} · {{ short_id }}</p>
+<p class="chat-meta">更新 <span id="updatedText">{{ updated }}</span> · {{ short_id }}</p>
 <div class="chat-ops">
 <a class="chip" href="/s/{{ id }}/export.md">导出</a>
 <details class="tui">
@@ -125,14 +125,7 @@
 </div>
 </header>
 <div class="chat-body" id="messages">
-{% for m in messages %}
-<article class="msg {{ m.kind }}" id="{{ m.id }}">
-{{ m.body|safe }}
-</article>
-{% endfor %}
-{% if messages.is_empty() %}
-<p class="muted empty">这个会话还没有消息。</p>
-{% endif %}
+<div id="msgList">{% include "messages.html" %}</div>
 <a class="jump" href="#latest">跳到最新 ↓</a>
 <div id="latest"></div>
 </div>
@@ -159,12 +152,10 @@
 </label>
 <button type="submit" class="chip">应用</button>
 </form>
-{% if running %}
-<form method="post" action="/s/{{ id }}/interrupt" class="ctl interrupt">
+<form method="post" action="/s/{{ id }}/interrupt" class="ctl interrupt" id="interruptForm"{% if !running %} hidden{% endif %}>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit" class="chip danger">■ 中断</button>
 </form>
-{% endif %}
 <details class="exec">
 <summary class="chip">执行命令</summary>
 <form method="post" action="/s/{{ id }}/command">
@@ -183,6 +174,7 @@
 <textarea name="text" id="input" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
 <button type="submit" class="send-btn">发送</button>
 </div>
+<div class="attach-list" id="attachList" aria-live="polite"></div>
 <div class="send-row">
 {% if !skills.is_empty() %}
 <details class="mini">
@@ -204,9 +196,7 @@
 <span class="muted small">单个附件不超过 20 MB，最多 10 个。</span>
 </div>
 </form>
-{% if show_progress %}
-<div class="progress{% if progress_retry %} retry{% endif %}" title="正在执行 · 连按两下 Esc 中断"><span class="pbar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
-{% endif %}
+<div class="progress{% if progress_retry %} retry{% endif %}" id="progress" title="正在执行 · 连按两下 Esc 中断"{% if !show_progress %} hidden{% endif %}><span class="pbar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
 <div class="prompt-footer">
 <span class="pfoot-agent" title="{{ footer_agent }}">{{ footer_agent }}</span>
 <span class="pfoot-dir" title="{{ footer_dir_title }}">{{ footer_dir }}</span>

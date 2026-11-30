@@ -122,3 +122,53 @@
 - [x] `bash /tmp/opencode/regress.sh`（26 套件，允许按新增套件更新）。
 - [x] `cargo build --release`，安装到 `~/.local/bin/ocs`，重启用户单元，49450 截图核对 1440/390。
 - [x] 更新 `rust/README.md` 与本计划状态，中文前缀提交并双推。
+
+## 后续修复：跨机提交、实时刷新与附件粘贴
+
+用户实测发现按钮点击、粘贴截图、发送、进度条与消息刷新均无反应。排查与实现记录如下。
+
+### Task 6: 修复跨机提交被 403
+
+**Files:**
+- Modify: `rust/src/web/render.rs`
+
+- [x] 定位：响应头 `Referrer-Policy: no-referrer` 让跨机表单 POST 的 `Origin` 变成 `null`，同源校验拒绝。
+- [x] 改为 `same-origin`；在 `test/ssr-page-run.js` 断言该响应头。
+- [x] 从另一台内网机器复测：POST 带正确 `Origin`，空消息返回 400 提示页而不是 403。
+
+### Task 7: 会话页轮询
+
+**Files:**
+- Add: `rust/src/web/pages/live.rs`、`rust/templates/messages.html`
+- Modify: `rust/src/web/pages/mod.rs`、`rust/src/web/mod.rs`、`rust/src/web/pages/session.rs`、`rust/templates/session.html`
+
+**Interfaces:**
+- Produces: `GET /s/{id}/live?since=<fp>&thinking=hide&diff=unified`；指纹由 `info.time.updated`、active 类型和最新一条消息组成，未变返回 204。
+- Produces: `live::fingerprint(updated, active, newest) -> String`，首屏与轮询共用。
+- Produces: `#msgList`、`#stateBadge`、`#updatedText`、`#progress`、`#interruptForm`、`#ocsSession[data-fp]`。
+
+- [x] 抽出消息片段模板 `messages.html`，首屏与轮询共用。
+- [x] 状态徽标、更新时间和进度条/中断按钮始终渲染，用 `hidden` 切换。
+- [x] 页面带 `cursor` 时前端不轮询，避免覆盖已加载的旧消息分页。
+- [x] 替换 `#msgList` 时保留 `details[open]`、滚动位置；选中文字时跳过本轮。
+- [x] 进度条动画在 CSS 中完成，不依赖逐帧脚本。
+- [x] `cargo test` 覆盖指纹与状态判断；`ssr-page-run.js` 覆盖 204 路径。
+
+### Task 8: 附件粘贴与拖放
+
+**Files:**
+- Modify: `rust/wasm/src/lib.rs`、`rust/wasm/Cargo.toml`、`rust/templates/session.html`、`rust/static/ssr.css`
+- Modify: `test/wasm-ui-run.js`
+
+- [x] 粘贴图片与拖放文件进入 `input[type=file]`，用 `DataTransfer` 重建 `FileList`。
+- [x] `#attachList` 显示文件名、大小与移除按钮；超过 20 MB 或 10 个时提示忽略数量。
+- [x] 粘贴不拦默认行为，剪贴板里的文字照旧落进输入框。
+- [x] 输入区收起时拖放文件自动展开。
+- [x] 无头 Chromium 覆盖粘贴、拖放、移除、超限与轮询换消息。
+
+### Task 9: 回归与部署
+
+- [x] `cargo test`(114)、wasm `cargo test`(9)、`wasm-ui-run`(54)、`ssr-page-run`(33)、`ssr-list-run`(370)。
+- [x] `/tmp/opencode/regress.sh` 26 套件全部通过。
+- [x] `cargo build --release`，安装到 `~/.local/bin/ocs` 并重启用户单元。
+- [x] 从另一台内网机器实测 49450：点击发送、粘贴、拖放、进度动画与轮询 204；1440/390 截图核对。

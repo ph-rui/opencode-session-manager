@@ -71,6 +71,9 @@ pub struct SessionPage {
     pub side_open: bool,
     pub side_href: String,
     pub self_href: String,
+    pub live_fp: String,
+    pub live_thinking: String,
+    pub live_diff: String,
     pub state_text: String,
     pub state_class: &'static str,
     pub show_progress: bool,
@@ -512,6 +515,20 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     crate::update::warm(state);
     let update = crate::update::bar(state, &skip);
     let tui_command = tui_command(&row.id, &dir);
+    // 首屏指纹必须与 /s/{id}/live 的算法一致：会话更新时间、运行状态、最新一条消息。
+    let newest = messages
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|list| list.first());
+    let live_fp = super::live::fingerprint(
+        info.get("time")
+            .and_then(|t| t.get("updated"))
+            .and_then(|v| v.as_u64()),
+        active_type,
+        newest,
+    );
+    let live_thinking = if thinking_hide { "hide" } else { "show" }.to_string();
+    let live_diff = if diff_split { "split" } else { "unified" }.to_string();
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -559,6 +576,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         side_open,
         side_href,
         self_href,
+        live_fp,
+        live_thinking,
+        live_diff,
         state_text,
         state_class,
         show_progress,

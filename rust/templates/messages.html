@@ -1,0 +1,8 @@
+{% for m in messages %}
+<article class="msg {{ m.kind }}" id="{{ m.id }}">
+{{ m.body|safe }}
+</article>
+{% endfor %}
+{% if messages.is_empty() %}
+<p class="muted empty">这个会话还没有消息。</p>
+{% endif %}

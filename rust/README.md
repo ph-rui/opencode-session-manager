@@ -39,6 +39,7 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 - 列表:`GET /`(共享顶栏的搜索、目录/归档筛选、排序、cursor 翻页、行内置顶/归档/删除)
 - 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文)
+- 轮询:`GET /s/{id}/live?since=<指纹>`(指纹未变返回 204,变了返回状态、进度与最新 100 条消息片段)
 - 输入:`POST /s/{id}/send`(正文、附件、技能、投递方式)、`POST /s/{id}/command`
 - 动作:中断、压缩、撤销/重做、改名、移动、归档、分叉、切换模型/智能体、删除确认
 - 只读:`/s/{id}/diff`、`/changes`、`/transcript`、`/timeline`、`/family`
@@ -49,9 +50,12 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 - 偏好:`POST /prefs/thinking`
 
 所有写操作走表单 POST + CSRF + 同源校验;样式集中在 `/ssr.css`。列表与会话页只加载
-一个同源脚本 `/ocs_wasm.js`,负责顶栏即时筛选、分栏拖拽、Enter 发送、滚动位置记忆、
-会话标签栏、输入区收起与右上角提示条。脚本由 Rust 编译成 WASM(`wasm/`),无脚本时
-页面仍可浏览、提交、筛选、收起左栏,只是少了即时反馈。
+一个同源脚本 `/ocs_wasm.js`,负责顶栏即时筛选、分栏拖拽、Enter 发送、粘贴/拖放附件、
+滚动位置记忆、会话标签栏、输入区收起、运行状态轮询与右上角提示条。脚本由 Rust 编译成
+WASM(`wasm/`),无脚本时页面仍可浏览、提交、筛选、收起左栏,只是少了即时反馈。
+
+跨机访问时浏览器按 `Referrer-Policy` 生成 `Origin`;响应头因此固定为 `same-origin`,
+若退回 `no-referrer`,`Origin` 会变成 `null`,写操作会被同源校验挡成 403。
 
 顶栏、计数、连接状态与 OpenCode 更新条都由服务端首屏渲染。更新条只读版本缓存,
 过期时后台请求 GitHub,不阻塞首屏;结果在下次刷新可见。`ocs_csrf` cookie 有效期一年,
@@ -105,7 +109,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/page.rs` | 分页参数与查询串 |
 | `src/web/client.rs` | 服务端调用上游 JSON API |
 | `src/web/render.rs` | 页面安全头、错误页、样式表、WASM 资源 |
-| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽、Enter 发送、滚动记忆、标签栏、输入区收起、提示条 |
+| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽、Enter 发送、附件粘贴拖放、滚动记忆、标签栏、输入区收起、轮询、提示条 |
 | `wasm/src/logic.rs` | 上述交互的纯计算与宿主单测(含标签栏存取与移动) |
 | `src/web/list_query.rs` | 列表页参数与上游查询 |
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
@@ -114,6 +118,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/diff.rs` | unified patch 解析、行号、并排行配对 |
 | `src/web/pages/list.rs` | 列表页(阶段 2) |
 | `src/web/pages/session.rs` | 会话页与消息分页(阶段 3) |
+| `src/web/pages/live.rs` | 会话页轮询(指纹、状态、消息片段) |
 | `src/web/pages/part.rs` | 单条工具/文本全文页(阶段 3) |
 | `src/web/pages/actions.rs` | 会话动作与删除确认页(阶段 4) |
 | `src/web/pages/composer.rs` | 发送消息、附件与执行命令(阶段 4b) |
@@ -131,11 +136,11 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 111 项纯逻辑单测
+cargo test                                          # 114 项纯逻辑单测
 (cd wasm && cargo test)                             # 9 项交互逻辑单测
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 30 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 33 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 370 / 0
-node ../test/wasm-ui-run.js                         # 43 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 54 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -150,7 +155,7 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 改打 Node 版 `49451`,继续覆盖 `server.js`。SSR 页面由 `ssr-page-run.js`、`ssr-list-run.js`
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
-顶栏即时筛选、标签栏与输入区收起。
+顶栏即时筛选、标签栏、输入区收起、附件粘贴/拖放与轮询换消息。
 
 `/ocs_wasm.js` 与 `/ocs_wasm_bg.wasm` 已生成并提交在 `static/` 下,`cargo build` 不依赖
 `wasm-pack`。改动 `wasm/src/` 后重新生成:

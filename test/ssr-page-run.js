@@ -210,6 +210,15 @@ async function waitReady(port, proc, timeoutMs) {
     ck('GET /ssr.css 状态', css.status, 200);
     ckTrue('样式表类型', String(css.headers['content-type']).startsWith('text/css'));
 
+    /* 4b. 跨机提交时浏览器按 Referrer-Policy 生成 Origin；no-referrer 会让它变成 null */
+    ck('Referrer-Policy 为 same-origin', home.headers['referrer-policy'], 'same-origin');
+
+    /* 4c. 轮询端点：会话不存在或上游没有数据时返回 204，页面照常显示 */
+    const liveBad = await request(port, 'GET', '/s/ses_missing/live?since=x');
+    ck('无效会话轮询 204', liveBad.status, 204);
+    const liveEmpty = await request(port, 'GET', '/s/ses_00000000000000000000000000/live?since=x');
+    ck('上游无数据轮询 204', liveEmpty.status, 204);
+
     /* 5. 偏好表单（令牌取自 cookie） */
     const setPref = await request(port, 'POST', '/prefs/thinking', {
       headers: {

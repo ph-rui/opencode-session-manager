@@ -1,0 +1,234 @@
+//! 会话页轮询：状态、进度条与消息列表的增量刷新。
+//!
+//! 页面首屏由服务端渲染；脚本就位后每 2.5 秒请求一次 `/s/{id}/live`。
+//! 请求带上页面渲染时的指纹，指纹没变就返回 204，不重绘消息。
+//! 指纹由会话更新时间、运行状态和最新一条消息组成；会话运行中内容变化时
+//! 更新时间与最新消息都会变。
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use askama::Template;
+use axum::body::Body;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use axum::http::{Response, StatusCode};
+use serde_json::{json, Value};
+
+use crate::config;
+use crate::web::client;
+use crate::web::messages::{
+    last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
+};
+use crate::web::pages::session::model_infos;
+use crate::web::render;
+use crate::web::sessions::{rel_time, valid_session_id};
+use crate::web::forms;
+use crate::AppState;
+
+const LIVE_MESSAGES: usize = 100;
+
+#[derive(Template)]
+#[template(path = "messages.html")]
+struct MessagesFrag {
+    messages: Vec<MessageView>,
+}
+
+pub struct State {
+    pub text: String,
+    pub class: &'static str,
+    pub running: bool,
+    pub retrying: bool,
+}
+
+/// 与页面首屏相同的运行状态判断，供轮询复用。
+pub fn state_of(active: Option<&str>, messages: &Value) -> State {
+    let compaction_running = messages
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|list| list.first())
+        .map(|m| {
+            m.get("type").and_then(|v| v.as_str()) == Some("compaction")
+                && m.get("status").and_then(|v| v.as_str()) == Some("running")
+        })
+        .unwrap_or(false);
+    let running = active.is_some() || compaction_running;
+    let retrying =
+        active == Some("retry") || (active.is_none() && last_is_retry(messages));
+    let (text, class) = if retrying {
+        ("◌ 重试中".to_string(), "retry")
+    } else if running {
+        ("● 运行中".to_string(), "running")
+    } else {
+        ("空闲".to_string(), "")
+    };
+    State {
+        text,
+        class,
+        running,
+        retrying,
+    }
+}
+
+/// 页面首屏与轮询共用的指纹：会话更新时间、运行状态、最新一条消息。
+pub fn fingerprint(updated: Option<u64>, active: Option<&str>, newest: Option<&Value>) -> String {
+    let mut hasher = DefaultHasher::new();
+    if let Some(value) = newest {
+        if let Ok(text) = serde_json::to_string(value) {
+            text.hash(&mut hasher);
+        }
+    }
+    format!(
+        "{}:{}:{:016x}",
+        updated.unwrap_or(0),
+        active.unwrap_or(""),
+        hasher.finish()
+    )
+}
+
+pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
+    if !valid_session_id(id) {
+        return no_content();
+    }
+    let pairs = forms::parse_urlencoded(query.as_bytes());
+    let since = forms::field(&pairs, "since").unwrap_or("");
+    let thinking_open = forms::field(&pairs, "thinking") == Some("show");
+    let split = forms::field(&pairs, "diff") == Some("split");
+
+    let info = match client::get_json(state, &format!("/api/session/{id}"), &[]).await {
+        Ok(value) => value,
+        // 上游暂时不可用时不打扰页面；下一轮再试。
+        Err(_) => return no_content(),
+    };
+    let Some(info) = info.get("data").filter(|v| v.is_object()) else {
+        return no_content();
+    };
+    let directory = info
+        .get("directory")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let updated = info
+        .get("time")
+        .and_then(|t| t.get("updated"))
+        .and_then(|v| v.as_u64());
+
+    let loc: [(&str, &str); 1] = [("location[directory]", directory.as_str())];
+    let one: [(&str, &str); 1] = [("limit", "1")];
+    let messages_path = format!("/api/session/{id}/message");
+    let (active_value, latest_value) = tokio::join!(
+        client::get_json(state, "/api/session/active", &[]),
+        client::get_json(state, &messages_path, &one),
+    );
+    let active_type = active_value
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("data"))
+        .and_then(|d| d.get(id))
+        .and_then(|e| e.get("type"))
+        .and_then(|v| v.as_str());
+    // 上游失败时用空消息列表，状态退回「空闲」，下一轮再纠正。
+    let latest = latest_value
+        .unwrap_or_else(|_| json!({ "data": [] }));
+
+    let current = state_of(active_type, &latest);
+    let newest = latest
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|list| list.first());
+    let fp = fingerprint(updated, active_type, newest);
+    if fp == since {
+        return no_content();
+    }
+
+    let limit_text = LIVE_MESSAGES.to_string();
+    let hundred: [(&str, &str); 1] = [("limit", limit_text.as_str())];
+    let (messages_value, models_value) = tokio::join!(
+        client::get_json(state, &messages_path, &hundred),
+        client::get_json(state, "/api/model", &loc),
+    );
+    let Ok(messages) = messages_value else {
+        return no_content();
+    };
+
+    let model_infos: Vec<ModelInfo> = model_infos(models_value.as_ref().ok());
+    let home = config::home_dir().display().to_string();
+    let now = crate::now_ms();
+    let ctx = RenderCtx {
+        session_id: id,
+        directory: &directory,
+        home: &home,
+        models: &model_infos,
+        now_ms: now,
+        split,
+        thinking_open,
+    };
+    let views = messages_from(&messages, &ctx);
+    let Ok(html) = (MessagesFrag { messages: views }).render() else {
+        return no_content();
+    };
+
+    let body = json!({
+        "fp": fp,
+        "state_text": current.text,
+        "state_class": current.class,
+        "running": current.running,
+        "retrying": current.retrying,
+        "updated": rel_time(now, updated.unwrap_or(0)),
+        "html": html,
+    })
+    .to_string();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(CACHE_CONTROL, "no-store")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| no_content())
+}
+
+fn no_content() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::empty())
+        .unwrap_or_else(|_| render::error(StatusCode::INTERNAL_SERVER_ERROR, "轮询失败", "", None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, text: &str) -> Value {
+        json!({ "id": id, "type": "assistant", "content": [{ "type": "text", "text": text }] })
+    }
+
+    #[test]
+    fn fingerprint_changes_with_newest_message() {
+        let a = fingerprint(Some(10), Some("busy"), Some(&msg("m1", "a")));
+        let b = fingerprint(Some(10), Some("busy"), Some(&msg("m1", "b")));
+        assert_ne!(a, b);
+        assert_eq!(
+            a,
+            fingerprint(Some(10), Some("busy"), Some(&msg("m1", "a")))
+        );
+    }
+
+    #[test]
+    fn state_prefers_retry_then_running() {
+        let empty = json!({ "data": [] });
+        assert_eq!(state_of(Some("retry"), &empty).text, "◌ 重试中");
+        assert_eq!(state_of(Some("busy"), &empty).text, "● 运行中");
+        assert_eq!(state_of(None, &empty).text, "空闲");
+        assert!(state_of(Some("busy"), &empty).running);
+    }
+
+    #[test]
+    fn state_sees_running_compaction() {
+        let messages = json!({
+            "data": [{ "type": "compaction", "status": "running" }]
+        });
+        let state = state_of(None, &messages);
+        assert!(state.running);
+        assert_eq!(state.text, "● 运行中");
+    }
+}

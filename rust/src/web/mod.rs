@@ -148,6 +148,7 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
                 [session_id] => {
                     pages::session::handle(state, session_id, &query, req.headers()).await
                 }
+                [session_id, "live"] => pages::live::handle(state, session_id, &query).await,
                 [session_id, "delete"] => {
                     pages::actions::confirm(state, session_id, req.headers()).await
                 }

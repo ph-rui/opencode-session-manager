@@ -32,7 +32,7 @@ pub fn page_with_cookies(status: StatusCode, html: String, cookies: &[String]) -
         .header(CACHE_CONTROL, "no-store")
         .header(CONTENT_SECURITY_POLICY, CSP)
         .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(REFERRER_POLICY, "no-referrer");
+        .header(REFERRER_POLICY, "same-origin");
     for cookie in cookies {
         builder = builder.header(SET_COOKIE, cookie);
     }
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
         assert_eq!(h[CACHE_CONTROL], "no-store");
         assert_eq!(h[X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert_eq!(h[REFERRER_POLICY], "no-referrer");
+        assert_eq!(h[REFERRER_POLICY], "same-origin");
         assert!(h[CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap()

@@ -17,5 +17,6 @@ pub mod worktrees;
 pub mod home;
 pub mod interactions;
 pub mod list;
+pub mod live;
 pub mod part;
 pub mod session;

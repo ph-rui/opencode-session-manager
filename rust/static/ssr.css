@@ -615,6 +615,68 @@ body.resizing * {
   cursor: pointer;
 }
 
+/* 粘贴/拖放进来的附件先列队，提交时随表单一起上传。 */
+.attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 6px;
+  font-size: 12px;
+}
+
+.attach-list:empty {
+  display: none;
+}
+
+.achip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.achip .aname {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.achip .asize {
+  color: var(--muted);
+  flex: none;
+}
+
+.achip button {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.achip button:hover {
+  background: var(--line);
+  color: var(--fg);
+}
+
+.attach-note {
+  color: #b8860b;
+}
+
+.chat-composer.dragover {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
 .send-row {
   display: flex;
   flex-wrap: wrap;
@@ -1575,6 +1637,14 @@ pre.error {
   line-height: 1;
   color: var(--accent);
   letter-spacing: 1px;
+}
+
+.progress[hidden] {
+  display: none;
+}
+
+.ctl.interrupt[hidden] {
+  display: none;
 }
 
 .progress.retry .pbar {

@@ -61,9 +61,13 @@ html.js .topbar .apply { display: none; }
 #sessionTabs[hidden] { display: none; }
 .tabx { width: 22px; }
 .chat-composer.collapsed .cinput { display: none; }
+.progress[hidden] { display: none; }
+.ctl.interrupt[hidden] { display: none; }
+.attach-list { display: flex; gap: 4px; }
+#attachList:empty { display: none; }
 `;
 
-const FIXTURE_HTML = (withToast) => `<!doctype html>
+const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -79,7 +83,7 @@ const FIXTURE_HTML = (withToast) => `<!doctype html>
 <span class="hint" id="count">共 3 个会话</span>
 <span class="status ok" id="status">已连接</span>
 </form></header>
-<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" hidden></div>
+<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-fp="${live ? 'stale' : 'fixture-fp'}" data-thinking="hide" data-diff="unified" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -87,13 +91,16 @@ const FIXTURE_HTML = (withToast) => `<!doctype html>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
-<div class="chat-body" id="messages"><div class="filler">消息正文</div></div>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="composer" class="chat-composer">
-<div class="composer-tools"><form method="post" action="/interrupt" class="ctl interrupt"><button type="submit">■ 中断</button></form><span class="progress">运行中</span></div>
-<form method="post" action="/send" id="sendform">
+<div class="composer-tools"><span class="state running" id="stateBadge">● 运行中</span><form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form><div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div></div>
+<p class="chat-meta">更新 <span id="updatedText">刚刚</span> · 夹具</p>
+<form method="post" action="/send" id="sendform" enctype="multipart/form-data">
+<label class="attach">📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
 <button type="submit">发送</button>
+<div class="attach-list" id="attachList" aria-live="polite"></div>
 </form>
 <button type="button" id="btnComposer" class="chip" hidden>▾ 收起</button>
 </div>
@@ -122,8 +129,25 @@ function serveFixture() {
       if (url.pathname === '/ocs_wasm.js') return ok('text/javascript; charset=utf-8', wasmJs);
       if (url.pathname === '/ocs_wasm_bg.wasm') return ok('application/wasm', wasmBin);
       if (url.pathname === '/fixture.css') return ok('text/css; charset=utf-8', FIXTURE_CSS);
+      if (url.pathname === '/s/ses_test/live') {
+        const since = url.searchParams.get('since') || '';
+        if (since !== 'stale') {
+          res.writeHead(204, { 'cache-control': 'no-store' });
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({
+          fp: 'fresh',
+          state_text: '● 运行中',
+          state_class: 'running',
+          running: true,
+          retrying: false,
+          updated: '刚刚',
+          html: '<article class="msg assistant" id="msg_live">实时更新</article>',
+        }));
+      }
       if (url.pathname === '/') {
-        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok')));
+        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -393,7 +417,57 @@ async function startChrome() {
     ck('展开后回到输入框', await evalv(`document.activeElement.id`), 'input');
     await evalv(`localStorage.removeItem('ocs.composerHidden')`);
 
-    /* 10. 页面无异常 */
+    /* 10. 粘贴与拖放附件 */
+    await evalv(`localStorage.removeItem('ocs.composerHidden')`);
+    await open(base + '/');
+    ck('粘贴图片进待发送列表', await evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([1,2,3])], 'shot.png', { type: 'image/png' }));
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: dt });
+      document.querySelector('#input').dispatchEvent(ev);
+      const files = document.querySelector('#sendform input[type=file]').files;
+      return { chips: document.querySelectorAll('#attachList .achip').length, files: files.length, name: files[0] && files[0].name, textIntact: !ev.defaultPrevented };
+    })()`), { chips: 1, files: 1, name: 'shot.png', textIntact: true });
+    ck('拖放文件追加到列表', await evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hello'], 'note.txt', { type: 'text/plain' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const files = document.querySelector('#sendform input[type=file]').files;
+      return { chips: document.querySelectorAll('#attachList .achip').length, names: [...files].map((f) => f.name) };
+    })()`), { chips: 2, names: ['shot.png', 'note.txt'] });
+    ck('移除附件重建 FileList', await evalv(`(() => {
+      document.querySelector('#attachList button[data-index="0"]').click();
+      const files = document.querySelector('#sendform input[type=file]').files;
+      return { chips: document.querySelectorAll('#attachList .achip').length, names: [...files].map((f) => f.name) };
+    })()`), { chips: 1, names: ['note.txt'] });
+    ck('超过 20 MB 的文件被忽略', await evalv(`(() => {
+      const big = new Uint8Array(21 * 1024 * 1024);
+      const dt = new DataTransfer();
+      dt.items.add(new File([big], 'big.bin', { type: 'application/octet-stream' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return { files: document.querySelector('#sendform input[type=file]').files.length, note: !!document.querySelector('#attachList .attach-note') };
+    })()`), { files: 1, note: true });
+    await evalv(`document.querySelector('#btnComposer').click()`);
+    await sleep(120);
+    ckTrue('收起后拖放自动展开输入区', await evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'x.txt', { type: 'text/plain' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return !document.querySelector('#composer').classList.contains('collapsed');
+    })()`));
+
+    /* 11. 轮询刷新状态与消息 */
+    await open(base + '/?live=1');
+    await sleep(3200);
+    ck('轮询后状态文字更新', await evalv(`document.querySelector('#stateBadge').textContent`), '● 运行中');
+    ckTrue('轮询后消息替换为最新内容', await evalv(`!!document.querySelector('#msgList #msg_live')`));
+    ck('轮询后隐藏旧消息', await evalv(`document.querySelectorAll('#msgList .filler').length`), 0);
+    ckTrue('轮询后进度条可见', !(await evalv(`document.querySelector('#progress').hasAttribute('hidden')`)));
+    ckTrue('运行中显示中断按钮', !(await evalv(`document.querySelector('#interruptForm').hasAttribute('hidden')`)));
+    ckTrue('轮询响应不回退滚动', await atBottom());
+
+    /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
       || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'));
     ck('页面无脚本异常', errors, []);

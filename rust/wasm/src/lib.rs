@@ -11,8 +11,8 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    Document, Element, HtmlElement, HtmlFormElement, HtmlTextAreaElement, KeyboardEvent,
-    MouseEvent, PointerEvent, Window,
+    Document, Element, HtmlElement, HtmlFormElement, HtmlInputElement, HtmlTextAreaElement,
+    KeyboardEvent, MouseEvent, PointerEvent, Window,
 };
 
 use logic::{
@@ -39,6 +39,8 @@ pub fn start() -> Result<(), JsValue> {
     setup_toast(&win, &doc)?;
     setup_tabs(&win, &doc, &session)?;
     setup_composer_toggle(&win, &doc)?;
+    setup_attach(&win, &doc)?;
+    setup_live(&win, &doc, &session)?;
     Ok(())
 }
 
@@ -898,6 +900,468 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
     )?;
     hide.forget();
     Ok(())
+}
+
+/* ---------------- 会话页轮询：状态、进度条与消息重绘 ---------------- */
+
+const LIVE_MS: i32 = 2500;
+
+fn setup_live(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
+    let Some(meta) = doc.get_element_by_id("ocsSession") else {
+        return Ok(());
+    };
+    // 翻到更旧消息时不轮询：重绘会用最新 100 条覆盖当前分页。
+    if win
+        .location()
+        .search()
+        .map(|s| s.contains("cursor="))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let fp = Rc::new(RefCell::new(
+        meta.get_attribute("data-fp").unwrap_or_default(),
+    ));
+    let thinking = meta
+        .get_attribute("data-thinking")
+        .unwrap_or_else(|| "hide".to_string());
+    let diff = meta
+        .get_attribute("data-diff")
+        .unwrap_or_else(|| "unified".to_string());
+    let busy = Rc::new(Cell::new(false));
+    let tick = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let fp = fp.clone();
+        let busy = busy.clone();
+        let session = session.to_string();
+        Closure::<dyn FnMut()>::new(move || {
+            // 后台标签页不发请求；上一轮没回来也不叠加。
+            if busy.get() || doc.hidden() {
+                return;
+            }
+            busy.set(true);
+            let win = win.clone();
+            let doc = doc.clone();
+            let fp = fp.clone();
+            let busy = busy.clone();
+            let session = session.clone();
+            let thinking = thinking.clone();
+            let diff = diff.clone();
+            let since = js_sys::encode_uri_component(&fp.borrow())
+                .as_string()
+                .unwrap_or_default();
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = format!(
+                    "/s/{session}/live?since={since}&thinking={thinking}&diff={diff}"
+                );
+                if let Some((status, body)) = fetch_get(&win, &url).await {
+                    if status == 200 {
+                        if let Ok(value) =
+                            serde_json::from_str::<serde_json::Value>(&body)
+                        {
+                            if apply_live(&win, &doc, &session, &value) {
+                                if let Some(next) = value
+                                    .get("fp")
+                                    .and_then(|v| v.as_str())
+                                {
+                                    *fp.borrow_mut() = next.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                busy.set(false);
+            });
+        })
+    };
+    win.set_interval_with_callback_and_timeout_and_arguments_0(
+        tick.as_ref().unchecked_ref(),
+        LIVE_MS,
+    )?;
+    tick.forget();
+    Ok(())
+}
+
+async fn fetch_get(win: &Window, url: &str) -> Option<(u16, String)> {
+    let init = web_sys::RequestInit::new();
+    init.set_method("GET");
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    let req = web_sys::Request::new_with_str_and_init(url, &init).ok()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    let resp: web_sys::Response = value.dyn_into().ok()?;
+    let status = resp.status();
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().ok()?)
+        .await
+        .ok()?
+        .as_string()?;
+    Some((status, text))
+}
+
+/// 返回 false 表示这一轮没重绘消息（用户选中了文字），指纹保持不变，下一轮再试。
+fn apply_live(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    value: &serde_json::Value,
+) -> bool {
+    let running = value.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
+    let retrying = value
+        .get("retrying")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(badge) = doc.get_element_by_id("stateBadge") {
+        if let Some(text) = value.get("state_text").and_then(|v| v.as_str()) {
+            let node: &web_sys::Node = badge.unchecked_ref();
+            node.set_text_content(Some(text));
+        }
+        let class = value
+            .get("state_class")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let _ = badge.set_class_name(&format!("state {class}"));
+    }
+    if let Some(progress) = doc.get_element_by_id("progress") {
+        if running {
+            let _ = progress.remove_attribute("hidden");
+        } else {
+            let _ = progress.set_attribute("hidden", "");
+        }
+        let _ = if retrying {
+            progress.class_list().add_1("retry")
+        } else {
+            progress.class_list().remove_1("retry")
+        };
+    }
+    if let Some(form) = doc.get_element_by_id("interruptForm") {
+        if running {
+            let _ = form.remove_attribute("hidden");
+        } else {
+            let _ = form.set_attribute("hidden", "");
+        }
+    }
+    if let Some(updated) = doc.get_element_by_id("updatedText") {
+        if let Some(text) = value.get("updated").and_then(|v| v.as_str()) {
+            let node: &web_sys::Node = updated.unchecked_ref();
+            node.set_text_content(Some(text));
+        }
+    }
+
+    let Some(html) = value.get("html").and_then(|v| v.as_str()) else {
+        return true;
+    };
+    if html.is_empty() {
+        return true;
+    }
+    let Some(list) = doc.get_element_by_id("msgList") else {
+        return true;
+    };
+    let Some(box_el) = doc.get_element_by_id("messages") else {
+        return false;
+    };
+    // 正在选中文字时不替换 DOM，否则选区会消失。
+    if let Ok(Some(selection)) = win.get_selection() {
+        if !selection.is_collapsed() {
+            return false;
+        }
+    }
+    let open = open_details(&list);
+    let at_bottom = is_near_bottom(&box_el);
+    let top = box_el.scroll_top();
+    list.set_inner_html(html);
+    restore_details(&list, &open);
+    if at_bottom {
+        box_el.set_scroll_top(box_el.scroll_height());
+    } else {
+        box_el.set_scroll_top(top);
+    }
+    let jump = doc.query_selector(".jump").ok().flatten();
+    update_jump(&box_el, jump.as_ref());
+    save_scroll(win, &format!("ocs.scroll.{session}"), &box_el);
+    true
+}
+
+fn open_details(list: &Element) -> Vec<u32> {
+    let mut open = Vec::new();
+    let Ok(nodes) = list.query_selector_all("details") else {
+        return open;
+    };
+    for i in 0..nodes.length() {
+        if let Some(node) = nodes.item(i) {
+            if let Some(el) = node.dyn_ref::<Element>() {
+                if el.has_attribute("open") {
+                    open.push(i);
+                }
+            }
+        }
+    }
+    open
+}
+
+fn restore_details(list: &Element, open: &[u32]) {
+    if open.is_empty() {
+        return;
+    }
+    let Ok(nodes) = list.query_selector_all("details") else {
+        return;
+    };
+    for i in open {
+        if let Some(node) = nodes.item(*i) {
+            if let Some(el) = node.dyn_ref::<Element>() {
+                let _ = el.set_attribute("open", "");
+            }
+        }
+    }
+}
+
+/* ---------------- 附件：粘贴截图、拖放文件、待发送列表 ---------------- */
+
+const MAX_FILES: usize = 10;
+const MAX_FILE_BYTES: f64 = 20.0 * 1024.0 * 1024.0;
+
+fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(form) = doc.get_element_by_id("sendform") else {
+        return Ok(());
+    };
+    let Some(input) = form
+        .query_selector("input[type=file]")
+        .ok()
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let input: HtmlInputElement = input.dyn_into()?;
+    let Some(list) = doc.get_element_by_id("attachList") else {
+        return Ok(());
+    };
+    let comp = doc.get_element_by_id("composer");
+    let btn = doc.get_element_by_id("btnComposer");
+
+    // 移除单个附件：重建 FileList 后重绘。
+    let remove = {
+        let doc = doc.clone();
+        let list = list.clone();
+        let input = input.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            let Ok(Some(button)) = target.closest("button[data-index]") else {
+                return;
+            };
+            ev.prevent_default();
+            let index = button
+                .get_attribute("data-index")
+                .and_then(|v| v.parse::<usize>().ok());
+            let Some(index) = index else {
+                return;
+            };
+            let mut files = collect_files(&input);
+            if index < files.len() {
+                files.remove(index);
+            }
+            let _ = apply_files(&input, &files);
+            paint_attach(&doc, &list, &input, 0);
+        })
+    };
+    list.add_event_listener_with_callback("click", remove.as_ref().unchecked_ref())?;
+    remove.forget();
+
+    let changed = {
+        let doc = doc.clone();
+        let list = list.clone();
+        let input = input.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            paint_attach(&doc, &list, &input, 0);
+        })
+    };
+    input.add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())?;
+    changed.forget();
+
+    // 粘贴截图：文件进待发送列表，文字照旧交给浏览器。
+    if let Some(textarea) = doc.get_element_by_id("input") {
+        let paste = {
+            let doc = doc.clone();
+            let list = list.clone();
+            let input = input.clone();
+            Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(
+                move |ev: web_sys::ClipboardEvent| {
+                    let Some(data) = ev.clipboard_data() else {
+                        return;
+                    };
+                    let Some(files) = data.files() else {
+                        return;
+                    };
+                    if files.length() == 0 {
+                        return;
+                    }
+                    // 不拦默认行为：剪贴板里同时有文字时，文字照旧落进输入框。
+                    append_files(&doc, &list, &input, files_from(&files));
+                },
+            )
+        };
+        textarea.add_event_listener_with_callback(
+            "paste",
+            paste.as_ref().unchecked_ref(),
+        )?;
+        paste.forget();
+    }
+
+    if let Some(comp) = comp {
+        let over = {
+            let comp = comp.clone();
+            Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |ev: web_sys::DragEvent| {
+                let Some(data) = ev.data_transfer() else {
+                    return;
+                };
+                ev.prevent_default();
+                data.set_drop_effect("copy");
+                let _ = comp.class_list().add_1("dragover");
+            })
+        };
+        comp.add_event_listener_with_callback("dragover", over.as_ref().unchecked_ref())?;
+        over.forget();
+
+        let leave = {
+            let comp = comp.clone();
+            Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |_ev: web_sys::DragEvent| {
+                let _ = comp.class_list().remove_1("dragover");
+            })
+        };
+        comp.add_event_listener_with_callback("dragleave", leave.as_ref().unchecked_ref())?;
+        leave.forget();
+
+        let drop = {
+            let win = win.clone();
+            let doc = doc.clone();
+            let list = list.clone();
+            let input = input.clone();
+            let comp = comp.clone();
+            let btn = btn.clone();
+            Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |ev: web_sys::DragEvent| {
+                let Some(data) = ev.data_transfer() else {
+                    return;
+                };
+                let Some(files) = data.files() else {
+                    return;
+                };
+                if files.length() == 0 {
+                    return;
+                }
+                ev.prevent_default();
+                let _ = comp.class_list().remove_1("dragover");
+                // 收起状态拖文件进来时，顺手把输入区拉开。
+                if comp.class_list().contains("collapsed") {
+                    local_set(&win, "ocs.composerHidden", "0");
+                    if let Some(btn) = btn.as_ref() {
+                        paint_composer(&comp, btn, false);
+                    }
+                }
+                append_files(&doc, &list, &input, files_from(&files));
+            })
+        };
+        comp.add_event_listener_with_callback("drop", drop.as_ref().unchecked_ref())?;
+        drop.forget();
+    }
+
+    paint_attach(doc, &list, &input, 0);
+    Ok(())
+}
+
+fn collect_files(input: &HtmlInputElement) -> Vec<web_sys::File> {
+    let mut out = Vec::new();
+    if let Some(files) = input.files() {
+        for i in 0..files.length() {
+            if let Some(file) = files.get(i) {
+                out.push(file);
+            }
+        }
+    }
+    out
+}
+
+fn files_from(list: &web_sys::FileList) -> Vec<web_sys::File> {
+    let mut out = Vec::new();
+    for i in 0..list.length() {
+        if let Some(file) = list.get(i) {
+            out.push(file);
+        }
+    }
+    out
+}
+
+fn file_size(file: &web_sys::File) -> f64 {
+    js_sys::Reflect::get(file.as_ref(), &JsValue::from_str("size"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+}
+
+fn apply_files(
+    input: &HtmlInputElement,
+    files: &[web_sys::File],
+) -> Result<(), JsValue> {
+    let data = web_sys::DataTransfer::new()?;
+    for file in files {
+        let _ = data.items().add_with_file(file)?;
+    }
+    input.set_files(data.files().as_ref());
+    Ok(())
+}
+
+fn append_files(
+    doc: &Document,
+    list: &Element,
+    input: &HtmlInputElement,
+    new_files: Vec<web_sys::File>,
+) {
+    let mut files = collect_files(input);
+    let mut skipped = 0usize;
+    for file in new_files {
+        if files.len() >= MAX_FILES || file_size(&file) > MAX_FILE_BYTES {
+            skipped += 1;
+            continue;
+        }
+        files.push(file);
+    }
+    let _ = apply_files(input, &files);
+    paint_attach(doc, list, input, skipped);
+}
+
+fn paint_attach(
+    _doc: &Document,
+    list: &Element,
+    input: &HtmlInputElement,
+    skipped: usize,
+) {
+    let files = collect_files(input);
+    let mut html = String::new();
+    for (index, file) in files.iter().enumerate() {
+        html.push_str(&format!(
+            "<span class=\"achip\"><span class=\"aname\">{}</span><span class=\"asize\">{}</span><button type=\"button\" data-index=\"{index}\" aria-label=\"移除附件\" title=\"移除\">×</button></span>",
+            escape_html(&file.name()),
+            format_bytes(file_size(file)),
+        ));
+    }
+    if skipped > 0 {
+        html.push_str(&format!(
+            "<span class=\"attach-note\">已忽略 {skipped} 个超出上限的附件（单个不超过 20 MB，最多 10 个）</span>"
+        ));
+    }
+    list.set_inner_html(&html);
+}
+
+fn format_bytes(bytes: f64) -> String {
+    if bytes < 1024.0 {
+        format!("{bytes:.0} B")
+    } else if bytes < 1024.0 * 1024.0 {
+        format!("{:.1} KB", bytes / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes / (1024.0 * 1024.0))
+    }
 }
 
 fn set_side_cookie(doc: &Document, open: bool) {
