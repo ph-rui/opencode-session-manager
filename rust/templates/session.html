@@ -131,70 +131,53 @@
 </div>
 <div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
 <div class="chat-composer" id="composer">
-<div class="composer-tools">
-<form method="post" action="/s/{{ id }}/agent" class="ctl">
+<div class="composer-tools" id="ctoolbar">
+<form method="post" action="/s/{{ id }}/agent" class="ctl agentctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label>智能体
-<select name="agent">
+<label title="当前会话使用的智能体"><span>智能体</span>
+<select name="agent" id="agentSel">
 <option value="">默认</option>
-{% for a in agents %}<option value="{{ a.name }}"{% if a.selected %} selected{% endif %}>{{ a.name }}</option>
-{% endfor %}
+{% for a in agents %}<option value="{{ a.name }}"{% if a.selected %} selected{% endif %}>{{ a.label }}</option>{% endfor %}
 </select>
 </label>
-<button type="submit" class="chip">应用</button>
+<button type="submit" class="chip apply">应用</button>
 </form>
-<form method="post" action="/s/{{ id }}/model" class="ctl">
+<form method="post" action="/s/{{ id }}/model" class="ctl modelctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<label>模型
-<select name="model">
-{% for m in models %}<option value="{{ m.key }}"{% if m.key == model_key %} selected{% endif %}>{{ m.label }}</option>
-{% endfor %}
+<label title="当前会话使用的模型"><span>模型</span>
+<select name="model" id="modelSel">
+<option value="">默认</option>
+{% for g in model_groups %}<optgroup label="{{ g.provider }}">
+{% for m in g.models %}<option value="{{ m.key }}" data-variants="{{ m.variants }}"{% if m.key.as_str() == model_key.as_str() %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
+</optgroup>
+{% endfor %}</select>
+</label>
+<label class="ctl" id="variantWrap"{% if current_variants.is_empty() %} hidden{% endif %} title="模型变体 / 推理档位"><span>变体</span>
+<select name="variant" id="variantSel">
+<option value="">默认</option>
+{% for v in current_variants %}<option value="{{ v }}"{% if v.as_str() == model_variant.as_str() %} selected{% endif %}>{{ v }}</option>{% endfor %}
 </select>
 </label>
-<button type="submit" class="chip">应用</button>
+<button type="submit" class="chip apply">应用</button>
 </form>
+<span class="ctl-spacer"></span>
+<div class="seg" id="delivery"{% if !running %} hidden{% endif %} title="运行中消息的投递方式">
+<label><input type="radio" name="delivery" value="queue" form="sendform">排队</label>
+<label><input type="radio" name="delivery" value="steer" form="sendform" checked>插话</label>
+</div>
 <form method="post" action="/s/{{ id }}/interrupt" class="ctl interrupt" id="interruptForm"{% if !running %} hidden{% endif %}>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit" class="chip danger">■ 中断</button>
 </form>
-<details class="exec">
-<summary class="chip">执行命令</summary>
-<form method="post" action="/s/{{ id }}/command">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
-<label>参数 <input type="text" name="args"></label>
-<button type="submit">执行</button>
-</form>
-</details>
 </div>
 <form method="post" action="/s/{{ id }}/send" class="send" id="sendform" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="next" value="{{ self_href }}">
+<div class="attach-list" id="attachList" aria-live="polite"></div>
 <div class="cinput">
-<label class="attach" title="添加附件">📎<input type="file" name="files" multiple></label>
+<label class="attach" title="添加附件（单个不超过 20 MB，最多 10 个）">📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
 <button type="submit" class="send-btn">发送</button>
-</div>
-<div class="attach-list" id="attachList" aria-live="polite"></div>
-<div class="send-row">
-{% if !skills.is_empty() %}
-<details class="mini">
-<summary>技能</summary>
-<select name="skill" multiple size="3">
-{% for s in skills %}<option value="{{ s.id }}">{{ s.name }}</option>
-{% endfor %}
-</select>
-</details>
-{% endif %}
-{% if running %}
-<label class="muted small">投递方式
-<select name="delivery">
-<option value="steer">插话</option>
-<option value="queue">排队</option>
-</select>
-</label>
-{% endif %}
-<span class="muted small">单个附件不超过 20 MB，最多 10 个。</span>
 </div>
 </form>
 <div class="progress{% if progress_retry %} retry{% endif %}" id="progress" title="正在执行 · 连按两下 Esc 中断"{% if !show_progress %} hidden{% endif %}><span class="pbar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
@@ -203,17 +186,33 @@
 <span class="pfoot-dir" title="{{ footer_dir_title }}">{{ footer_dir }}</span>
 {% if !footer_ctx.is_empty() %}<span class="pfoot-ctx" title="{{ footer_ctx_title }}"><span class="ctx-full">{{ footer_ctx }}</span><span class="ctx-compact">{{ footer_ctx_compact }}</span></span>{% endif %}
 {% if !footer_cost.is_empty() %}<span class="pfoot-cost" title="本会话费用">· {{ footer_cost }}</span>{% endif %}
+<button type="button" id="agentHint" class="hint" title="切换到下一个智能体">tab agents</button>
+<button type="button" id="cmdHint" class="hint" title="打开命令面板"><span class="hFull">ctrl+p commands</span><span class="hNarrow">/ 命令</span></button>
 </div>
 <button type="button" id="btnComposer" class="chip" aria-expanded="true" aria-label="收起输入区" title="收起输入区（只留一条细边）" hidden>▾ 收起</button>
 </div>
-</section>
+<dialog id="dlgCmd" class="dlgcmd" aria-label="命令与技能">
+<form method="post" action="/s/{{ id }}/command" class="cmdform">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
+<label>参数 <input type="text" name="args"></label>
+<div class="cmdactions"><button type="submit" class="chip">执行</button><button type="button" class="chip" id="cmdClose">关闭</button></div>
+</form>
+{% if !skills.is_empty() %}
+<div class="cmdiskills">
+<span class="muted small">技能（随下一条消息发送）</span>
+{% for s in skills %}<label><input type="checkbox" name="skill" value="{{ s.id }}" form="sendform">{{ s.name }}</label>{% endfor %}
+</div>
+{% endif %}
+</dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
 <div class="imgview-bar"><span id="imgViewName" class="imgview-name"></span><button type="button" class="chip" id="imgViewClose">关闭</button></div>
 <img id="imgView" alt="">
 </div>
 </dialog>
-{% if !flash_err.is_empty() %}<div id="toast" class="bad" role="alert">{{ flash_err }}</div>{% else if !flash_ok.is_empty() %}<div id="toast" class="ok" role="status">{{ flash_ok }}</div>{% endif %}
+<div id="toast" class="{% if !flash_err.is_empty() %}bad{% else %}ok{% endif %}" role="{% if !flash_err.is_empty() %}alert{% else %}status{% endif %}"{% if flash_err.is_empty() && flash_ok.is_empty() %} hidden{% endif %}>{% if !flash_err.is_empty() %}{{ flash_err }}{% else if !flash_ok.is_empty() %}{{ flash_ok }}{% endif %}</div>
+</section>
 </div>
 {% endblock %}
 {% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}

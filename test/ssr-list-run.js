@@ -311,7 +311,7 @@ function startUpstream() {
         }
         if (req.method === 'GET' && u.pathname === '/api/model') {
           send(200, { data: [
-            { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', type: 'chat', enabled: true },
+            { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', type: 'chat', enabled: true, variants: [{ id: 'low' }, { id: 'high' }] },
             { providerID: 'openai', modelID: 'gpt-x', name: 'GPT X', type: 'chat', enabled: true },
             { providerID: 'openai', modelID: 'embed', name: 'Embed', type: 'embedding', enabled: true },
           ] });
@@ -972,8 +972,20 @@ async function waitReady(port, proc, timeoutMs) {
 
     ckTrue('模型下拉列出对话模型', convo.raw.includes('value="anthropic/claude-x"') && convo.raw.includes('Claude X'));
     ckTrue('模型下拉排除非对话模型', !convo.raw.includes('value="openai/embed"'));
+    ckTrue('模型下拉按 provider 分组', convo.raw.includes('<optgroup label="anthropic">') && convo.raw.includes('<optgroup label="openai">'));
+    ckTrue('模型下拉只写显示名', convo.raw.includes('>Claude X</option>') && !convo.raw.includes('Claude X · anthropic'));
+    ckTrue('模型项带变体清单', convo.raw.includes('data-variants="low high"'));
     ckTrue('智能体列表排除隐藏与子代理', convo.raw.includes('value="build"') && !convo.raw.includes('value="hidden"') && !convo.raw.includes('value="sub"'));
+    ckTrue('智能体显示名首字母大写', convo.raw.includes('value="build"') && convo.raw.includes('>Build</option>'));
     ckTrue('模型表单指向 model 动作', convo.raw.includes('/s/ses_a1/model') && convo.raw.includes('name="model"'));
+    ckTrue('输入区只有旧版那一条工具栏', convo.raw.includes('id="ctoolbar"') && !convo.raw.includes('class="send-row"'));
+    ckTrue('工具栏顺序为智能体模型变体投递中断', (() => {
+      const order = ['id="agentSel"', 'id="modelSel"', 'id="variantWrap"', 'id="delivery"', 'id="interruptForm"']
+        .map((needle) => convo.raw.indexOf(needle));
+      return order.every((idx, i) => idx >= 0 && (i === 0 || order[i - 1] < idx));
+    })());
+    ckTrue('无脚本时保留应用按钮', convo.raw.includes('class="chip apply"'));
+    ckTrue('页脚有快捷键提示', convo.raw.includes('tab agents') && convo.raw.includes('ctrl+p commands'));
     ckTrue('智能体表单指向 agent 动作', convo.raw.includes('/s/ses_a1/agent') && convo.raw.includes('value="build"'));
 
     const switchModel = await act('/s/ses_a1/model', { model: 'openai/gpt-x' });
@@ -982,6 +994,16 @@ async function waitReady(port, proc, timeoutMs) {
     const modelBody = JSON.parse(upstream.state.lastRequest.body);
     ck('切换模型带 providerID', modelBody.model.providerID, 'openai');
     ck('切换模型带 id', modelBody.model.id, 'gpt-x');
+    ckTrue('默认档位不带 variant', !('variant' in modelBody.model));
+
+    const withVariant = await act('/s/ses_a1/model', { model: 'openai/gpt-x', variant: 'high' });
+    ck('带档位切换模型 303', withVariant.status, 303);
+    ck('切换模型带 variant', JSON.parse(upstream.state.lastRequest.body).model.variant, 'high');
+
+    upstream.state.lastRequest = null;
+    const badVariant = await act('/s/ses_a1/model', { model: 'openai/gpt-x', variant: 'bad variant' });
+    ckTrue('非法档位被拒', badVariant.headers.location.includes('err='));
+    ck('非法档位不打上游', upstream.state.lastRequest, null);
 
     upstream.state.lastRequest = null;
     const badModel = await act('/s/ses_a1/model', { model: 'no-slash' });

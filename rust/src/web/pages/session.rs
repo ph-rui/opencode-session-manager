@@ -52,10 +52,12 @@ pub struct SessionPage {
     pub csrf: String,
     pub flash_ok: String,
     pub flash_err: String,
-    pub models: Vec<ModelOption>,
+    pub model_groups: Vec<ModelGroup>,
     pub agents: Vec<AgentOption>,
     pub skills: Vec<SkillOption>,
     pub model_key: String,
+    pub model_variant: String,
+    pub current_variants: Vec<String>,
     pub short_id: String,
     pub list_rows: Vec<SideRow>,
     pub list_err: String,
@@ -109,10 +111,21 @@ pub struct SideRow {
 pub struct ModelOption {
     pub key: String,
     pub label: String,
+    /// key 里的 provider 段，新建页用它区分同名模型。
+    pub provider: String,
+    /// 该模型支持的推理档位，空格分隔；Select 的 `data-variants` 直接读它。
+    pub variants: String,
+}
+
+/// 会话页的模型下拉按 provider 分组，与旧版 `modelOptionsHtml` 一致。
+pub struct ModelGroup {
+    pub provider: String,
+    pub models: Vec<ModelOption>,
 }
 
 pub struct AgentOption {
     pub name: String,
+    pub label: String,
     pub selected: bool,
 }
 
@@ -296,6 +309,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .map(|name| AgentOption {
             selected: Some(name.as_str())
                 == info.get("agent").and_then(|v| v.as_str()),
+            label: titlecase_word(&name),
             name,
         })
         .collect();
@@ -508,6 +522,18 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let token = csrf_token(headers);
     let at_root = row.archived;
     let model_key = row.model.clone();
+    let model_groups = group_models(&models);
+    let current_variants = models
+        .iter()
+        .find(|m| m.key == model_key)
+        .map(|m| {
+            m.variants
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let model_variant = variant.to_string();
     let short_id = short_session_id(&row.id);
     let all_href = list_href(&list_params, &[]);
     let mut side_pairs: Vec<(&str, &str)> = pairs
@@ -575,10 +601,12 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         csrf: token.value.clone(),
         flash_ok,
         flash_err,
-        models,
+        model_groups,
         agents,
         skills,
         model_key,
+        model_variant,
+        current_variants,
         short_id,
         list_rows,
         list_err,
@@ -685,9 +713,22 @@ pub(crate) fn model_options(value: Option<&Value>) -> Vec<ModelOption> {
             .and_then(|v| v.as_str())
             .filter(|v| !v.is_empty())
             .unwrap_or(id);
+        let variants = item
+            .get("variants")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.get("id").and_then(|id| id.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
         out.push(ModelOption {
             key: format!("{provider}/{id}"),
-            label: format!("{name} · {provider}"),
+            // 与旧版一致：下拉里只写显示名，provider 作为 optgroup 留在 key 里。
+            label: name.to_string(),
+            provider: provider.to_string(),
+            variants,
         });
     }
     out.sort_by(|a, b| a.label.cmp(&b.label));
@@ -713,6 +754,31 @@ pub(crate) fn skill_options(value: Option<&Value>) -> Vec<SkillOption> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn group_models(models: &[ModelOption]) -> Vec<ModelGroup> {
+    let mut groups: Vec<ModelGroup> = Vec::new();
+    for model in models {
+        let provider = model.key.split_once('/').map(|(p, _)| p).unwrap_or("");
+        match groups.iter_mut().find(|g| g.provider == provider) {
+            Some(group) => group.models.push(ModelOption {
+                key: model.key.clone(),
+                label: model.label.clone(),
+                provider: model.provider.clone(),
+                variants: model.variants.clone(),
+            }),
+            None => groups.push(ModelGroup {
+                provider: provider.to_string(),
+                models: vec![ModelOption {
+                    key: model.key.clone(),
+                    label: model.label.clone(),
+                    provider: model.provider.clone(),
+                    variants: model.variants.clone(),
+                }],
+            }),
+        }
+    }
+    groups
 }
 
 pub(crate) fn agent_options(value: Option<&Value>) -> Vec<String> {

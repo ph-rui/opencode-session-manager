@@ -7,6 +7,8 @@ pub const SIDE_GAP: f64 = 22.0;
 pub const MIN_CHAT: f64 = 320.0;
 /// 「贴着底」的判定，与旧版 `BOTTOM_SLACK` 一致。
 pub const BOTTOM_SLACK: f64 = 80.0;
+/// 真正贴底（1px 内）的判定，与旧版 `BOTTOM_EXACT` 一致。
+pub const BOTTOM_EXACT: f64 = 2.0;
 
 /// 把指针位置换算成分栏宽度。主区太窄时退回最小宽度，避免 max < min。
 pub fn clamp_side(client_x: f64, shell_left: f64, shell_width: f64) -> f64 {
@@ -18,44 +20,62 @@ pub fn near_bottom(top: f64, height: f64, client: f64) -> bool {
     height - top - client < BOTTOM_SLACK
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// 真正贴底：用来分清「用户上滑 30px」和「容器变矮后 scrollTop 变小、
+/// 但人已经落到新底部」。
+pub fn at_bottom_exact(top: f64, height: f64, client: f64) -> bool {
+    height - top - client < BOTTOM_EXACT
+}
+
+/// 滚动位置按「顶部可见的那条消息 + 它距容器顶的偏移」保存，不存纯像素：
+/// 加载更早的消息、图片变高或窗口变宽时，绝对像素会错位。
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScrollMemo {
+    pub id: String,
+    pub off: f64,
     pub top: f64,
     pub bottom: bool,
 }
 
-/// 存档格式：`顶部像素|是否贴底`。只存数字，避免在 wasm 里引入 JSON。
+/// 存档格式：`偏移|顶部像素|是否贴底|消息 ID`。ID 放最后，允许自带 `|`。
 pub fn parse_memo(text: &str) -> Option<ScrollMemo> {
-    let (top, bottom) = text.split_once('|')?;
-    Some(ScrollMemo {
-        top: top.trim().parse().ok()?,
-        bottom: bottom.trim() == "1",
-    })
+    let mut parts = text.splitn(4, '|');
+    let first = parts.next()?.trim();
+    let second = parts.next()?.trim();
+    match (parts.next(), parts.next()) {
+        (Some(third), Some(id)) => Some(ScrollMemo {
+            id: id.to_string(),
+            off: first.parse().ok()?,
+            top: second.parse().ok()?,
+            bottom: third.trim() == "1",
+        }),
+        // 旧格式 `顶部像素|是否贴底`：升级前留下的存档也能读。
+        _ => Some(ScrollMemo {
+            id: String::new(),
+            off: 0.0,
+            top: first.parse().ok()?,
+            bottom: second == "1",
+        }),
+    }
 }
 
-pub fn format_memo(memo: ScrollMemo) -> String {
+pub fn format_memo(memo: &ScrollMemo) -> String {
     format!(
-        "{}|{}",
+        "{}|{}|{}|{}",
+        memo.off.round() as i64,
         memo.top.round().max(0.0) as i64,
-        if memo.bottom { 1 } else { 0 }
+        if memo.bottom { 1 } else { 0 },
+        memo.id
     )
 }
 
-/// 进入会话时该滚到哪：`#latest`、没有存档、存档时贴着底，都回到底部；
-/// 其余情况恢复顶部像素，并夹在可滚动范围内。
-pub fn scroll_target(
-    memo: Option<ScrollMemo>,
-    hash_latest: bool,
-    height: f64,
-    client: f64,
-) -> f64 {
-    let max = (height - client).max(0.0);
-    match memo {
-        _ if hash_latest => max,
-        None => max,
-        Some(m) if m.bottom => max,
-        Some(m) => m.top.clamp(0.0, max),
-    }
+/// 进入会话时是否直接回到底部：带 `#latest`、没有存档、存档时贴着底。
+pub fn scroll_to_bottom(memo: Option<&ScrollMemo>, hash_latest: bool) -> bool {
+    hash_latest || memo.map(|m| m.bottom).unwrap_or(true)
+}
+
+/// 锚点还原：把锚消息放回原来的屏幕位置。
+pub fn anchor_scroll_top(current: f64, anchor_delta: f64, anchor_offset: f64) -> f64 {
+    (current + anchor_delta - anchor_offset).max(0.0)
 }
 
 #[cfg(test)]
@@ -77,25 +97,69 @@ mod tests {
     }
 
     #[test]
-    fn memo_round_trips() {
-        let memo = ScrollMemo {
-            top: 123.4,
-            bottom: true,
-        };
-        assert_eq!(parse_memo(&format_memo(memo)), Some(ScrollMemo { top: 123.0, bottom: true }));
-        assert_eq!(parse_memo("bad"), None);
-        assert_eq!(parse_memo("1|0"), Some(ScrollMemo { top: 1.0, bottom: false }));
+    fn exact_bottom_only_counts_last_pixels() {
+        assert!(at_bottom_exact(899.0, 1000.0, 100.0));
+        assert!(!at_bottom_exact(850.0, 1000.0, 100.0));
+        assert!(near_bottom(850.0, 1000.0, 100.0));
     }
 
     #[test]
-    fn scroll_target_prefers_bottom() {
-        let memo = ScrollMemo { top: 100.0, bottom: false };
-        assert_eq!(scroll_target(Some(memo), false, 1000.0, 100.0), 100.0);
-        assert_eq!(scroll_target(Some(memo), true, 1000.0, 100.0), 900.0);
-        assert_eq!(scroll_target(None, false, 1000.0, 100.0), 900.0);
-        let bottom = ScrollMemo { top: 0.0, bottom: true };
-        assert_eq!(scroll_target(Some(bottom), false, 1000.0, 100.0), 900.0);
-        assert_eq!(scroll_target(Some(ScrollMemo { top: 5000.0, bottom: false }), false, 1000.0, 100.0), 900.0);
+    fn memo_round_trips() {
+        let memo = ScrollMemo {
+            id: "msg_abc".to_string(),
+            off: 12.4,
+            top: 123.4,
+            bottom: true,
+        };
+        assert_eq!(
+            parse_memo(&format_memo(&memo)),
+            Some(ScrollMemo {
+                id: "msg_abc".to_string(),
+                off: 12.0,
+                top: 123.0,
+                bottom: true,
+            })
+        );
+        assert_eq!(parse_memo("bad"), None);
+        // 旧存档：只有顶部像素与是否贴底。
+        assert_eq!(
+            parse_memo("1|0"),
+            Some(ScrollMemo {
+                id: String::new(),
+                off: 0.0,
+                top: 1.0,
+                bottom: false,
+            })
+        );
+        // ID 自带 `|` 时仍能完整读回。
+        let odd = ScrollMemo {
+            id: "a|b".to_string(),
+            off: 0.0,
+            top: 1.0,
+            bottom: false,
+        };
+        assert_eq!(parse_memo(&format_memo(&odd)).map(|m| m.id), Some("a|b".to_string()));
+    }
+
+    #[test]
+    fn bottom_restore_follows_saved_state() {
+        let memo = ScrollMemo {
+            id: "m".to_string(),
+            off: 0.0,
+            top: 100.0,
+            bottom: false,
+        };
+        assert!(!scroll_to_bottom(Some(&memo), false));
+        assert!(scroll_to_bottom(Some(&memo), true));
+        assert!(scroll_to_bottom(None, false));
+        let bottom = ScrollMemo { bottom: true, ..memo };
+        assert!(scroll_to_bottom(Some(&bottom), false));
+    }
+
+    #[test]
+    fn anchor_restore_keeps_message_in_place() {
+        assert_eq!(anchor_scroll_top(500.0, 40.0, 12.0), 528.0);
+        assert_eq!(anchor_scroll_top(4.0, 0.0, 12.0), 0.0);
     }
 }
 

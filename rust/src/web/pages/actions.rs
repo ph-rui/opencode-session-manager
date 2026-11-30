@@ -258,14 +258,23 @@ async fn run(
             if provider.is_empty() || model.is_empty() || raw.chars().count() > 300 {
                 return Err("模型标识不合法".to_string());
             }
-            post(
-                state,
-                &format!("/api/session/{id}/model"),
-                Some(json!({ "model": { "providerID": provider, "id": model } })),
-            )
-            .await
-            .map_err(|e| format!("切换模型失败：{e}"))?;
-            Ok(Done::Stay(format!("已切换到 {raw}")))
+            let variant = forms::field(pairs, "variant").unwrap_or("").trim();
+            if !variant.is_empty() && !valid_variant_id(variant) {
+                return Err("推理档位不合法".to_string());
+            }
+            let mut body = json!({ "model": { "providerID": provider, "id": model } });
+            if !variant.is_empty() && variant != "default" {
+                body["model"]["variant"] = json!(variant);
+            }
+            post(state, &format!("/api/session/{id}/model"), Some(body))
+                .await
+                .map_err(|e| format!("切换模型失败：{e}"))?;
+            let tail = if variant.is_empty() || variant == "default" {
+                String::new()
+            } else {
+                format!(" · {variant}")
+            };
+            Ok(Done::Stay(format!("已切换到 {raw}{tail}")))
         }
         "agent" => {
             let agent = forms::field(pairs, "agent").unwrap_or("").trim();
@@ -380,6 +389,14 @@ pub(crate) fn valid_agent_id(value: &str) -> bool {
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn valid_variant_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
 fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {

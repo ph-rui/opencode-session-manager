@@ -11,14 +11,114 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    Document, Element, HtmlElement, HtmlFormElement, HtmlInputElement, HtmlTextAreaElement,
-    KeyboardEvent, MouseEvent, PointerEvent, Window,
+    Document, Element, HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement,
+    HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, PointerEvent, Window,
 };
 
 use logic::{
-    clamp_side, escape_html, format_memo, format_tabs, move_tab, near_bottom, neighbor_after_close,
-    parse_memo, parse_tabs, scroll_target, touch_tab, ScrollMemo,
+    anchor_scroll_top, at_bottom_exact, clamp_side, escape_html, format_memo, format_tabs, move_tab,
+    near_bottom, neighbor_after_close, parse_memo, parse_tabs, scroll_to_bottom, touch_tab,
+    ScrollMemo,
 };
+
+thread_local! {
+    /// 当前是否在跟随最新消息。旧版 `store.nearBottom` 的同一口径：
+    /// 只有用户自己上滑才关掉，内容变长 / 容器变矮不会。
+    static FOLLOWING: Cell<bool> = Cell::new(true);
+    /// 上一次看到的 scrollTop，用来分辨用户上滑和布局变化。
+    static LAST_TOP: Cell<f64> = Cell::new(0.0);
+}
+
+fn following() -> bool {
+    FOLLOWING.with(|v| v.get())
+}
+
+fn set_following(on: bool) {
+    FOLLOWING.with(|v| v.set(on));
+}
+
+fn last_top() -> f64 {
+    LAST_TOP.with(|v| v.get())
+}
+
+fn set_last_top(top: f64) {
+    LAST_TOP.with(|v| v.set(top));
+}
+
+/// 回到最新并继续跟随。
+fn pin_bottom(box_el: &Element) {
+    box_el.set_scroll_top(box_el.scroll_height());
+    set_last_top(box_el.scroll_top() as f64);
+    set_following(true);
+}
+
+/// 滚动事件里更新「是否跟随」：上滑先判，小幅上滑不能被 80px 的贴底余量吃掉。
+fn track_scroll(box_el: &Element) {
+    let top = box_el.scroll_top() as f64;
+    let last = last_top();
+    if top < last - 1.0 {
+        set_following(at_bottom_exact(
+            top,
+            box_el.scroll_height() as f64,
+            box_el.client_height() as f64,
+        ));
+    } else if top > last + 1.0 && is_near_bottom(box_el) {
+        set_following(true);
+    }
+    set_last_top(top);
+}
+
+/// 当前屏上第一条可见消息 + 它距滚动口上沿的偏移。
+fn scroll_anchor(box_el: &Element) -> ScrollMemo {
+    let box_top = box_el.get_bounding_client_rect().top();
+    let mut id = String::new();
+    let mut off = 0.0;
+    if let Ok(nodes) = box_el.query_selector_all("article.msg") {
+        for i in 0..nodes.length() {
+            let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                continue;
+            };
+            let rect = el.get_bounding_client_rect();
+            if rect.top() - box_top + rect.height() > 0.0 {
+                let current = el.id();
+                if !current.is_empty() {
+                    id = current;
+                    off = (rect.top() - box_top).round();
+                }
+                break;
+            }
+        }
+    }
+    ScrollMemo {
+        id,
+        off,
+        top: box_el.scroll_top() as f64,
+        bottom: is_near_bottom(box_el),
+    }
+}
+
+/// 把锚消息放回原来的屏幕位置；消息已经不在（被删或掉出这一页）时退回像素值。
+fn apply_scroll_anchor(doc: &Document, box_el: &Element, memo: &ScrollMemo) {
+    if !memo.id.is_empty() {
+        if let Some(el) = doc.get_element_by_id(&memo.id) {
+            let node: &web_sys::Node = el.unchecked_ref();
+            if box_el.contains(Some(node)) {
+                let delta =
+                    el.get_bounding_client_rect().top() - box_el.get_bounding_client_rect().top();
+                let target = anchor_scroll_top(
+                    box_el.scroll_top() as f64,
+                    delta,
+                    memo.off,
+                );
+                box_el.set_scroll_top(target.round() as i32);
+                set_last_top(box_el.scroll_top() as f64);
+                return;
+            }
+        }
+    }
+    box_el.set_scroll_top(memo.top.round().max(0.0) as i32);
+    set_last_top(box_el.scroll_top() as f64);
+}
 
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
@@ -38,7 +138,12 @@ pub fn start() -> Result<(), JsValue> {
     setup_scroll(&win, &doc, &session)?;
     setup_toast(&win, &doc)?;
     setup_tabs(&win, &doc, &session)?;
+    // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
+    if let Some(root) = doc.document_element() {
+        let _ = root.class_list().add_1("js-ready");
+    }
     setup_composer_toggle(&win, &doc)?;
+    setup_controls(&win, &doc)?;
     setup_images(&win, &doc)?;
     setup_attach(&win, &doc)?;
     let live = setup_live(&win, &doc, &session)?;
@@ -143,16 +248,21 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         touch_tab(&mut list, &active, &title);
         local_set(win, "ocs.tabs", &format_tabs(&list));
     }
-    // 标签栏从隐藏变为可见会占掉 36px，消息区随之变矮。首次进入本来
-    // 贴底，这里补一次，避免露出半截最后一条消息。
-    let was_bottom = doc
-        .get_element_by_id("messages")
-        .map(|el| is_near_bottom(&el))
-        .unwrap_or(false);
+    // 标签栏从隐藏变为可见会占掉 36px，消息区随之变矮。跟随中补一次贴底；
+    // 用户正在看旧消息时按锚点还原，不能让这一下把画面顶走。
+    let messages_box = doc.get_element_by_id("messages");
+    let was_following = following();
+    let anchor = messages_box
+        .as_ref()
+        .filter(|_| !was_following)
+        .map(scroll_anchor);
     render_tabs(&nav, &strip, &tabs.borrow(), &active);
-    if was_bottom {
-        if let Some(el) = doc.get_element_by_id("messages") {
-            el.set_scroll_top(el.scroll_height());
+    if let Some(el) = messages_box {
+        if was_following {
+            pin_bottom(&el);
+        } else if let Some(anchor) = anchor {
+            apply_scroll_anchor(doc, &el, &anchor);
+            update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
         }
     }
 
@@ -764,6 +874,293 @@ fn paint_handle(handle: Option<&Element>, open: bool) {
     let _ = handle.set_attribute("href", if open { "?side=0" } else { "?side=1" });
 }
 
+/// 顶栏的智能体 / 模型 / 变体：无脚本时靠「应用」提交，有脚本时改完即提交，
+/// 页脚与提示条同步更新，不整页刷新。
+fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let agent_form = doc
+        .query_selector("form.agentctl")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok());
+    let agent_sel = doc
+        .get_element_by_id("agentSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok());
+    let agent_previous = Rc::new(RefCell::new(
+        agent_sel.as_ref().map(|s| s.value()).unwrap_or_default(),
+    ));
+    if let (Some(form), Some(select)) = (agent_form.clone(), agent_sel.clone()) {
+        let win = win.clone();
+        let doc = doc.clone();
+        let target = select.clone();
+        let prev = agent_previous.clone();
+        let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            if target.value().is_empty() {
+                // 服务端不允许把智能体置空，和旧版一样回填并提示。
+                target.set_value(&prev.borrow());
+                show_toast(&win, &doc, "智能体不能置空，已保留当前设置", "warn");
+                return;
+            }
+            let label = selected_text(&target);
+            *prev.borrow_mut() = target.value();
+            apply_control(
+                &win,
+                &doc,
+                &form,
+                format!("已切换到智能体 {label}"),
+            );
+        });
+        select.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
+        change.forget();
+    }
+
+    let model_form = doc
+        .query_selector("form.modelctl")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok());
+    let model_sel = doc
+        .get_element_by_id("modelSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok());
+    if let (Some(form), Some(select)) = (model_form.clone(), model_sel.clone()) {
+        let win = win.clone();
+        let doc = doc.clone();
+        let target = select.clone();
+        let previous = Rc::new(RefCell::new(select.value()));
+        let prev = previous.clone();
+        let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            if target.value().is_empty() {
+                target.set_value(&prev.borrow());
+                show_toast(&win, &doc, "模型不能置空，已保留当前设置", "warn");
+                return;
+            }
+            *prev.borrow_mut() = target.value();
+            rebuild_variants(&doc, &target);
+            apply_control(&win, &doc, &form, model_message(&doc));
+        });
+        select.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
+        change.forget();
+    }
+    let variant_sel = doc
+        .get_element_by_id("variantSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok());
+    if let (Some(form), Some(_)) = (model_form, variant_sel.as_ref()) {
+        let win = win.clone();
+        let doc = doc.clone();
+        let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            apply_control(&win, &doc, &form, model_message(&doc));
+        });
+        variant_sel
+            .unwrap()
+            .add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
+        change.forget();
+    }
+
+    // 「tab agents」：按旧版 tab 键的语义切到下一个智能体。
+    if let (Some(hint), Some(select), Some(form)) =
+        (doc.get_element_by_id("agentHint"), agent_sel, agent_form)
+    {
+        let win = win.clone();
+        let doc = doc.clone();
+        let prev = agent_previous.clone();
+        let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            let len = select.length();
+            if len == 0 {
+                return;
+            }
+            // 「默认」是空值，服务端不接受；和旧版 cycleAgent 一样跳过它。
+            let cur = select.selected_index();
+            let mut picked = None;
+            for step in 1..=len as i32 {
+                let idx = (cur + step).rem_euclid(len as i32);
+                if let Some(option) = select.item(idx as u32) {
+                    if !option.get_attribute("value").unwrap_or_default().is_empty() {
+                        picked = Some(idx);
+                        break;
+                    }
+                }
+            }
+            let Some(next) = picked else {
+                return;
+            };
+            select.set_selected_index(next);
+            *prev.borrow_mut() = select.value();
+            let label = selected_text(&select);
+            apply_control(&win, &doc, &form, format!("已切换到智能体 {label}"));
+        });
+        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+
+    // 页脚的「ctrl+p commands」对应旧版的命令面板，把原先工具栏里的命令表单收进对话框。
+    let dialog = doc
+        .get_element_by_id("dlgCmd")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok());
+    if let (Some(hint), Some(dialog)) = (doc.get_element_by_id("cmdHint"), dialog.clone()) {
+        let dialog = dialog.clone();
+        let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            if !dialog.open() {
+                let _ = dialog.show_modal();
+            }
+        });
+        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+    if let Some(dialog) = dialog.clone() {
+        if let Some(close) = doc.get_element_by_id("cmdClose") {
+            let dialog = dialog.clone();
+            let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+                ev.prevent_default();
+                dialog.close();
+            });
+            close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+            click.forget();
+        }
+        let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            if ev.ctrl_key() && ev.key().eq_ignore_ascii_case("p") {
+                ev.prevent_default();
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+            }
+        });
+        win.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+        key.forget();
+    }
+    Ok(())
+}
+
+fn selected_text(select: &HtmlSelectElement) -> String {
+    select
+        .query_selector("option:checked")
+        .ok()
+        .flatten()
+        .and_then(|el| el.text_content())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// 模型下拉换了以后，变体下拉跟着换成这个模型的档位；旧值不再适用，清空。
+fn rebuild_variants(doc: &Document, model: &HtmlSelectElement) {
+    let Some(wrap) = doc.get_element_by_id("variantWrap") else {
+        return;
+    };
+    let Some(select) = doc
+        .get_element_by_id("variantSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    else {
+        return;
+    };
+    let raw = model
+        .query_selector("option:checked")
+        .ok()
+        .flatten()
+        .and_then(|el| el.get_attribute("data-variants"))
+        .unwrap_or_default();
+    select.set_inner_html("<option value=\"\">默认</option>");
+    if raw.trim().is_empty() {
+        let _ = wrap.set_attribute("hidden", "");
+        return;
+    }
+    for variant in raw.split_whitespace() {
+        if let Ok(option) = doc.create_element("option") {
+            let _ = option.set_attribute("value", variant);
+            option.set_text_content(Some(variant));
+            let node: &web_sys::Node = option.unchecked_ref();
+            let _ = select.append_child(node);
+        }
+    }
+    let _ = wrap.remove_attribute("hidden");
+}
+
+fn model_message(doc: &Document) -> String {
+    let model = doc
+        .get_element_by_id("modelSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+        .map(|sel| selected_text(&sel))
+        .unwrap_or_default();
+    let variant = doc
+        .get_element_by_id("variantSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+        .map(|sel| sel.value())
+        .unwrap_or_default();
+    if variant.is_empty() || variant == "default" {
+        format!("已切换到 {model}")
+    } else {
+        format!("已切换到 {model} · {variant}")
+    }
+}
+
+/// 提交智能体 / 模型表单，不等整页导航。
+fn apply_control(win: &Window, doc: &Document, form: &HtmlFormElement, message: String) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let form = form.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let action = form.get_attribute("action").unwrap_or_default();
+        let Some(resp) = fetch_post_form(&form, &action).await else {
+            let _ = win.location().reload();
+            return;
+        };
+        if !resp.ok() || resp.url().contains("err=") {
+            // 失败提示由服务端渲染在会话页上，重新载入让用户看到原因。
+            let _ = win.location().reload();
+            return;
+        }
+        paint_controls_footer(&doc);
+        show_toast(&win, &doc, &message, "ok");
+    });
+}
+
+fn paint_controls_footer(doc: &Document) {
+    let agent = doc
+        .get_element_by_id("agentSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+        .map(|sel| selected_text(&sel))
+        .unwrap_or_default();
+    let model = doc
+        .get_element_by_id("modelSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+        .map(|sel| selected_text(&sel))
+        .unwrap_or_default();
+    let variant = doc
+        .get_element_by_id("variantSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+        .map(|sel| sel.value())
+        .unwrap_or_default();
+    let tail = if variant.is_empty() || variant == "default" {
+        model
+    } else {
+        format!("{model} · {variant}")
+    };
+    let text = [agent, tail]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if let Ok(Some(el)) = doc.query_selector(".pfoot-agent") {
+        let node: &web_sys::Node = el.unchecked_ref();
+        node.set_text_content(Some(&text));
+        let _ = el.set_attribute("title", &text);
+    }
+}
+
+async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys::Response> {
+    let data = web_sys::FormData::new_with_form(form).ok()?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&JsValue::from(data));
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    let req = web_sys::Request::new_with_str_and_init(action, &init).ok()?;
+    let win = web_sys::window()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    value.dyn_into::<web_sys::Response>().ok()
+}
+
 fn setup_composer(doc: &Document) -> Result<(), JsValue> {
     let Some(input) = doc.get_element_by_id("input") else {
         return Ok(());
@@ -772,7 +1169,7 @@ fn setup_composer(doc: &Document) -> Result<(), JsValue> {
     // 无脚本时提示「点发送」；脚本就位后才承诺 Enter 行为。
     let _ = input.set_attribute(
         "placeholder",
-        "输入消息，Enter 发送（Shift+Enter 换行）；/ 命令，@ 可补全工程内的文件",
+        "输入消息,Enter 发送(Shift+Enter 换行);/ 命令,@ 可补全工程内的文件",
     );
 
     let grow = {
@@ -818,14 +1215,17 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
         .hash()
         .map(|h| h == "#latest")
         .unwrap_or(false);
-    let target = scroll_target(
-        memo,
-        hash_latest,
-        box_el.scroll_height() as f64,
-        box_el.client_height() as f64,
-    );
-    box_el.set_scroll_top(target.round() as i32);
-    update_jump(&box_el, jump.as_ref());
+    if scroll_to_bottom(memo.as_ref(), hash_latest) {
+        pin_bottom(&box_el);
+    } else {
+        let memo = memo.expect("scroll_to_bottom 只在有锚点时为 false");
+        set_following(false);
+        apply_scroll_anchor(doc, &box_el, &memo);
+        // 锚点落在最底部时仍算跟随，后续新消息继续贴底。
+        set_following(is_near_bottom(&box_el));
+        set_last_top(box_el.scroll_top() as f64);
+    }
+    update_jump(jump.as_ref());
 
     let last = Rc::new(Cell::new(0.0));
     let on_scroll = {
@@ -835,7 +1235,8 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
         let key = key.clone();
         let last = last.clone();
         Closure::<dyn FnMut()>::new(move || {
-            update_jump(&box_el, jump.as_ref());
+            track_scroll(&box_el);
+            update_jump(jump.as_ref());
             let now = js_sys::Date::now();
             if now - last.get() < 200.0 {
                 return;
@@ -857,15 +1258,20 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
     win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref())?;
     on_hide.forget();
 
-    // 图片/字体加载完高度会变：原先贴着底就重新贴底，否则保持原位置。
+    // 图片/字体加载完高度会变：跟随中就重新贴底，否则把锚消息放回原处。
     let on_load = {
         let box_el = box_el.clone();
         let jump = jump.clone();
+        let win = win.clone();
+        let doc = doc.clone();
+        let key = key.clone();
         Closure::<dyn FnMut()>::new(move || {
-            if is_near_bottom(&box_el) {
-                box_el.set_scroll_top(box_el.scroll_height());
+            if following() {
+                pin_bottom(&box_el);
+            } else if let Some(memo) = session_get(&win, &key).and_then(|s| parse_memo(&s)) {
+                apply_scroll_anchor(&doc, &box_el, &memo);
             }
-            update_jump(&box_el, jump.as_ref());
+            update_jump(jump.as_ref());
         })
     };
     win.add_event_listener_with_callback("load", on_load.as_ref().unchecked_ref())?;
@@ -881,11 +1287,11 @@ fn is_near_bottom(box_el: &Element) -> bool {
     )
 }
 
-fn update_jump(box_el: &Element, jump: Option<&Element>) {
+fn update_jump(jump: Option<&Element>) {
     let Some(jump) = jump else {
         return;
     };
-    if is_near_bottom(box_el) {
+    if following() {
         let _ = jump.set_attribute("hidden", "");
     } else {
         let _ = jump.remove_attribute("hidden");
@@ -893,11 +1299,8 @@ fn update_jump(box_el: &Element, jump: Option<&Element>) {
 }
 
 fn save_scroll(win: &Window, key: &str, box_el: &Element) {
-    let memo = ScrollMemo {
-        top: box_el.scroll_top() as f64,
-        bottom: is_near_bottom(box_el),
-    };
-    session_set(win, key, &format_memo(memo));
+    let memo = scroll_anchor(box_el);
+    session_set(win, key, &format_memo(&memo));
 }
 
 fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
@@ -915,15 +1318,33 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         }
     }
-    let hide = {
-        let toast = toast.clone();
-        Closure::<dyn FnMut()>::new(move || {
-            let _ = toast.set_attribute("hidden", "");
-        })
-    };
+    if toast.has_attribute("hidden") {
+        return Ok(());
+    }
+    hide_toast_later(win, toast)?;
+    Ok(())
+}
+
+fn hide_toast_later(win: &Window, toast: Element) -> Result<(), JsValue> {
+    let hide = Closure::<dyn FnMut()>::new(move || {
+        let _ = toast.set_attribute("hidden", "");
+    });
     win.set_timeout_with_callback_and_timeout_and_arguments_0(hide.as_ref().unchecked_ref(), 2600)?;
     hide.forget();
     Ok(())
+}
+
+/// 就地弹一次提示（切换智能体 / 模型成功时用），与页面加载时的服务端提示同一套样式。
+fn show_toast(win: &Window, doc: &Document, text: &str, kind: &str) {
+    let Some(toast) = doc.get_element_by_id("toast") else {
+        return;
+    };
+    let _ = toast.set_class_name(kind);
+    let _ = toast.set_attribute("role", if kind == "ok" { "status" } else { "alert" });
+    let node: &web_sys::Node = toast.unchecked_ref();
+    node.set_text_content(Some(text));
+    let _ = toast.remove_attribute("hidden");
+    let _ = hide_toast_later(win, toast);
 }
 
 /* ---------------- 会话页轮询：状态、进度条与消息重绘 ---------------- */
@@ -1184,9 +1605,10 @@ fn apply_stream(doc: &Document, kind: &str, payload: Option<&serde_json::Value>)
         }
     }
     if let Some(box_el) = doc.get_element_by_id("messages") {
-        if is_near_bottom(&box_el) {
-            box_el.set_scroll_top(box_el.scroll_height());
+        if following() {
+            pin_bottom(&box_el);
         }
+        update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
     }
     true
 }
@@ -1442,6 +1864,14 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
             let _ = form.set_attribute("hidden", "");
         }
     }
+    // 投递方式只在运行中可选，和旧版 updateComposerControls 一致。
+    if let Some(delivery) = doc.get_element_by_id("delivery") {
+        if running {
+            let _ = delivery.remove_attribute("hidden");
+        } else {
+            let _ = delivery.set_attribute("hidden", "");
+        }
+    }
     if let Some(updated) = doc.get_element_by_id("updatedText") {
         if let Some(text) = value.get("updated").and_then(|v| v.as_str()) {
             let node: &web_sys::Node = updated.unchecked_ref();
@@ -1465,8 +1895,12 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
         }
     }
 
-    let at_bottom = is_near_bottom(&box_el);
-    let top = box_el.scroll_top();
+    let was_following = following();
+    let anchor = if was_following {
+        None
+    } else {
+        Some(scroll_anchor(&box_el))
+    };
 
     // 只移除服务端明确并进探索组的消息，窗口外的旧消息保持不动。
     if let Some(drop) = value.get("drop").and_then(|v| v.as_array()) {
@@ -1525,13 +1959,13 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
         }
     }
 
-    if at_bottom {
-        box_el.set_scroll_top(box_el.scroll_height());
-    } else {
-        box_el.set_scroll_top(top);
+    if was_following {
+        pin_bottom(&box_el);
+    } else if let Some(anchor) = anchor {
+        apply_scroll_anchor(doc, &box_el, &anchor);
     }
     let jump = doc.query_selector(".jump").ok().flatten();
-    update_jump(&box_el, jump.as_ref());
+    update_jump(jump.as_ref());
     save_scroll(win, &format!("ocs.scroll.{session}"), &box_el);
     true
 }
@@ -1603,16 +2037,24 @@ fn restore_details(list: &Element, open: &[u32]) {
 
 /* ---------------- 附件：粘贴截图、拖放文件、待发送列表 ---------------- */
 
-/// 切换标签时先把消息区清空：导航完成前浏览器还画着旧会话。
+/// 切换标签时先盖住旧会话：导航完成前不能还显示上一个标签的内容。
+/// 旧消息保留在 DOM 里（只隐藏），这样高度和滚动条位置都不动；
+/// 若先把列表清空，滚动条会瞬间弹回顶部，正是要避免的「乱跳」。
 fn show_tab_loading(doc: &Document) {
     if let Some(list) = doc.get_element_by_id("msgList") {
-        list.set_inner_html("<div class=\"msg-loading\" role=\"status\">正在打开会话…</div>");
+        if let Ok(loading) = doc.create_element("div") {
+            loading.set_class_name("msg-loading");
+            let _ = loading.set_attribute("role", "status");
+            loading.set_text_content(Some("正在打开会话…"));
+            let node: &web_sys::Node = loading.unchecked_ref();
+            let _ = list.append_child(node);
+        }
+    }
+    if let Some(box_el) = doc.get_element_by_id("messages") {
+        let _ = box_el.class_list().add_1("tab-loading");
     }
     if let Some(jump) = doc.query_selector(".jump").ok().flatten() {
         let _ = jump.set_attribute("hidden", "");
-    }
-    if let Some(box_el) = doc.get_element_by_id("messages") {
-        box_el.set_scroll_top(0);
     }
 }
 
@@ -1863,10 +2305,12 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                             let html = value.get("html").and_then(|v| v.as_str()).unwrap_or("");
                             if let Some(el) = doc.get_element_by_id("asks") {
-                                let at_bottom = doc
-                                    .get_element_by_id("messages")
-                                    .map(|m| is_near_bottom(&m))
-                                    .unwrap_or(false);
+                                let messages = doc.get_element_by_id("messages");
+                                let was_following = following();
+                                let anchor = messages
+                                    .as_ref()
+                                    .filter(|_| !was_following)
+                                    .map(scroll_anchor);
                                 el.set_inner_html(html);
                                 if let Some(hash) = value.get("h").and_then(|v| v.as_str()) {
                                     let _ = el.set_attribute("data-h", hash);
@@ -1880,10 +2324,15 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                                 } else {
                                     let _ = el.remove_attribute("hidden");
                                 }
-                                if at_bottom {
-                                    if let Some(m) = doc.get_element_by_id("messages") {
-                                        m.set_scroll_top(m.scroll_height());
+                                if let Some(m) = messages {
+                                    if was_following {
+                                        pin_bottom(&m);
+                                    } else if let Some(anchor) = anchor {
+                                        apply_scroll_anchor(&doc, &m, &anchor);
                                     }
+                                    update_jump(
+                                        doc.query_selector(".jump").ok().flatten().as_ref(),
+                                    );
                                 }
                             }
                         }

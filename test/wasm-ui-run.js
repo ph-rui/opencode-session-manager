@@ -58,6 +58,10 @@ body { margin: 0; font: 14px/1.5 sans-serif; }
 #toast { position: fixed; top: 52px; right: 16px; padding: 6px 12px; background: #2e6b31; color: #fff; }
 #toast[hidden] { display: none; }
 html.js .topbar .apply { display: none; }
+html.js .apply { display: none; }
+#messages { position: relative; }
+#messages.tab-loading #msgList > *:not(.msg-loading) { visibility: hidden; }
+.msg-loading { position: absolute; top: 12px; left: 18px; right: 18px; display: flex; justify-content: center; padding-top: 48px; color: #666; }
 #btnComposer[hidden] { display: none; }
 .chat-composer { position: relative; }
 #btnComposer { position: absolute; top: 3px; right: 10px; }
@@ -101,25 +105,43 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="composer" class="chat-composer">
-<div class="composer-tools"><span class="state running" id="stateBadge">● 运行中</span><form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form><div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div></div>
-<p class="chat-meta">更新 <span id="updatedText">刚刚</span> · 夹具</p>
+<div class="composer-tools" id="ctoolbar">
+<form method="post" action="/agent" class="ctl agentctl">
+<select name="agent" id="agentSel"><option value="">默认</option><option value="build" selected>Build</option><option value="plan">Plan</option></select>
+<button type="submit" class="chip apply">应用</button>
+</form>
+<form method="post" action="/model" class="ctl modelctl">
+<select name="model" id="modelSel"><option value="a/m1" data-variants="low high" selected>M1</option><option value="a/m2" data-variants="">M2</option></select>
+<label class="ctl" id="variantWrap"><select name="variant" id="variantSel"><option value="">默认</option><option value="low">low</option><option value="high" selected>high</option></select></label>
+<button type="submit" class="chip apply">应用</button>
+</form>
+<span class="ctl-spacer"></span>
+<div class="seg" id="delivery"><label><input type="radio" name="delivery" value="queue" form="sendform">排队</label><label><input type="radio" name="delivery" value="steer" form="sendform" checked>插话</label></div>
+<form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form>
+</div>
+<p class="chat-meta"><span class="state" id="stateBadge">● 运行中</span> · 更新 <span id="updatedText">刚刚</span> · 夹具</p>
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
-<label class="attach">📎<input type="file" name="files" multiple></label>
+<label class="attach" hidden>📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
 <button type="submit">发送</button>
 <div class="attach-list" id="attachList" aria-live="polite"></div>
 </form>
+<div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
+<div class="prompt-footer"><span class="pfoot-agent">Build · M1 · high</span><span class="pfoot-dir">/tmp</span><button type="button" id="agentHint">tab agents</button><button type="button" id="cmdHint">ctrl+p commands</button></div>
 <button type="button" id="btnComposer" class="chip" hidden>▾ 收起</button>
 </div>
 </section>
 </div>
+<dialog id="dlgCmd" class="dlgcmd" aria-label="命令与技能">
+<form method="post" action="/command" class="cmdform"><label>命令 <input type="text" name="name" value=""></label><label>参数 <input type="text" name="args"></label><div class="cmdactions"><button type="submit" class="chip">执行</button><button type="button" class="chip" id="cmdClose">关闭</button></div></form>
+</dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
 <div class="imgview-bar"><span id="imgViewName" class="imgview-name"></span><button type="button" class="chip" id="imgViewClose">关闭</button></div>
 <img id="imgView" alt="">
 </div>
 </dialog>
-${withToast ? '<div id="toast" class="ok" role="status">已发送</div>' : ''}
+<div id="toast" class="ok" role="status"${withToast ? '' : ' hidden'}>${withToast ? '已发送' : ''}</div>
 <script src="/ocs_wasm.js"></script>
 </body>
 </html>
@@ -165,6 +187,11 @@ function serveFixture() {
           res.write('data: ' + JSON.stringify(ev) + '\n\n');
         }, at));
         res.on('close', () => timers.forEach(clearTimeout));
+        return;
+      }
+      if (req.method === 'POST' && (url.pathname === '/model' || url.pathname === '/agent' || url.pathname === '/command')) {
+        req.resume();
+        req.on('end', () => ok('text/html; charset=utf-8', '<p>ok</p>'));
         return;
       }
       if (url.pathname === '/s/ses_1') {
@@ -294,6 +321,55 @@ async function startChrome() {
     await open(base + '/');
     ckTrue('滚到底部后刷新仍在底部', await atBottom());
 
+    /* 2b. 刷新后锚消息还在原来的屏幕位置（不靠纯像素） */
+    await evalv(`(() => {
+      const b = document.querySelector('#messages');
+      const k = document.querySelector('#msg_keep');
+      b.scrollTop += k.getBoundingClientRect().top - b.getBoundingClientRect().top - 37;
+    })()`);
+    await sleep(300);
+    const anchorBefore = await evalv(`Math.round(document.querySelector('#msg_keep').getBoundingClientRect().top - document.querySelector('#messages').getBoundingClientRect().top)`);
+    await open(base + '/');
+    const anchorAfter = await evalv(`Math.round(document.querySelector('#msg_keep').getBoundingClientRect().top - document.querySelector('#messages').getBoundingClientRect().top)`);
+    ckTrue('刷新后锚消息仍在原位置', Math.abs(anchorAfter - anchorBefore) <= 2, { anchorBefore, anchorAfter });
+
+    /* 2c. 底部栏对齐旧版：无「应用」、有变体与投递方式、页脚有快捷键提示 */
+    ck('有脚本时隐藏应用按钮', await evalv(`getComputedStyle(document.querySelector('.agentctl .apply')).display`), 'none');
+    ckTrue('工具栏顺序为智能体模型变体投递中断', await evalv(`(() => {
+      const ids = ['agentSel', 'modelSel', 'variantWrap', 'delivery', 'interruptForm'];
+      const nodes = ids.map((id) => document.getElementById(id));
+      return nodes.every((n, i) => i === 0 || !!(nodes[i - 1].compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })()`));
+    ckTrue('页脚有 tab agents 与 ctrl+p commands', await evalv(`!!document.querySelector('#agentHint') && document.querySelector('#cmdHint').textContent.includes('ctrl+p commands')`));
+    ckTrue('投递方式是分段按钮', await evalv(`document.querySelector('#delivery input[name="delivery"]').getAttribute('form') === 'sendform'`));
+
+    /* 2d. 模型切换时变体跟着换，切到无变体模型时收起 */
+    await evalv(`(() => { const m = document.querySelector('#modelSel'); m.value = 'a/m2'; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(350);
+    ckTrue('切到无变体模型后隐藏变体下拉', await evalv(`document.querySelector('#variantWrap').hasAttribute('hidden')`));
+    ckTrue('页脚模型名同步', await evalv(`document.querySelector('.pfoot-agent').textContent.includes('M2')`));
+    await evalv(`(() => { const m = document.querySelector('#modelSel'); m.value = 'a/m1'; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(350);
+    ckTrue('切回有变体模型后显示变体下拉', !(await evalv(`document.querySelector('#variantWrap').hasAttribute('hidden')`)));
+
+    await evalv(`(() => { const m = document.querySelector('#modelSel'); m.value = ''; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(120);
+    ck('模型置空回填原值', await evalv(`document.querySelector('#modelSel').value`), 'a/m1');
+    ck('置空提示为 warn', await evalv(`document.querySelector('#toast').className`), 'warn');
+
+    /* 2e. tab agents 按下一个智能体 */
+    await evalv(`document.querySelector('#agentHint').click()`);
+    await sleep(350);
+    ck('tab agents 切换到下一个', await evalv(`document.querySelector('#agentSel').value`), 'plan');
+
+    /* 2f. ctrl+p commands 打开命令对话框 */
+    await evalv(`document.querySelector('#cmdHint').click()`);
+    await sleep(100);
+    ck('命令面板打开', await evalv(`document.querySelector('#dlgCmd').open`), true);
+    await evalv(`document.querySelector('#cmdClose').click()`);
+    await sleep(100);
+    ck('命令面板关闭', await evalv(`document.querySelector('#dlgCmd').open`), false);
+
     /* 3. 拖拽分栏 */
     const before = await evalv(`Math.round(document.querySelector('#listpane').getBoundingClientRect().width)`);
     await evalv(`(() => {
@@ -379,6 +455,10 @@ async function startChrome() {
     /* 7. 顶栏即时筛选 */
     await open(base + '/');
     ck('脚本标记 html.js', await evalv(`document.documentElement.classList.contains('js')`), true);
+    ck('滚动还原后才揭晓首屏', await evalv(`document.documentElement.classList.contains('js-ready')`), true);
+    await evalv(`document.documentElement.classList.remove('js')`);
+    ck('无脚本时保留应用按钮', await evalv(`getComputedStyle(document.querySelector('.agentctl .apply')).display !== 'none'`), true);
+    await evalv(`document.documentElement.classList.add('js')`);
     ck('有脚本时隐藏筛选按钮', await evalv(`getComputedStyle(document.querySelector('.topbar .apply')).display`), 'none');
     await evalv(`(() => {
       window.__submits = 0;
@@ -529,6 +609,7 @@ async function startChrome() {
     await open(base + '/');
     ck('标签夹具已就绪', await evalv(`!!document.querySelector('.tab[data-id="ses_1"]')`), true);
     // 目标页延迟 700ms 返回；点完 30ms 后停掉导航，检查导航前画出的反馈。
+    const tabTopBefore = await evalv(`Math.round(document.querySelector('#messages').scrollTop)`);
     await evalv(`(() => {
       setTimeout(() => {
         document.querySelector('.tab[data-id="ses_1"] .tabmain').click();
@@ -536,6 +617,7 @@ async function startChrome() {
           window.__tabSnap = {
             active: document.querySelector('.tab.active') && document.querySelector('.tab.active').dataset.id,
             text: document.querySelector('#msgList').textContent,
+            top: Math.round(document.querySelector('#messages').scrollTop),
           };
           window.stop();
         }, 30);
@@ -544,6 +626,7 @@ async function startChrome() {
     await sleep(300);
     ck('切换标签先高亮目标', await evalv(`window.__tabSnap && window.__tabSnap.active`), 'ses_1');
     ck('切换标签先清空旧会话', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('正在打开会话'))`), true);
+    ck('切换标签不改变滚动位置', await evalv(`window.__tabSnap && window.__tabSnap.top`), tabTopBefore);
     await open(base + '/');
 
     /* 11. 轮询刷新状态与消息 */
@@ -572,6 +655,7 @@ async function startChrome() {
     })()`));
     ckTrue('轮询后进度条可见', !(await evalv(`document.querySelector('#progress').hasAttribute('hidden')`)));
     ckTrue('运行中显示中断按钮', !(await evalv(`document.querySelector('#interruptForm').hasAttribute('hidden')`)));
+    ckTrue('运行中显示投递方式', !(await evalv(`document.querySelector('#delivery').hasAttribute('hidden')`)));
     ckTrue('轮询响应不回退滚动', await atBottom());
 
     /* 12. 页面无异常 */

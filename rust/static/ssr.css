@@ -420,7 +420,13 @@ body.resizing * {
 }
 
 .chip.danger {
+  color: var(--fg);
+}
+
+.chip.danger:hover {
+  border-color: var(--bad);
   color: var(--bad);
+  background: #fff5f5;
 }
 
 .chat-head .info {
@@ -494,6 +500,7 @@ body.resizing * {
 }
 
 .chat-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -501,6 +508,25 @@ body.resizing * {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: 13px;
   line-height: 1.65;
+}
+
+/* 切标签的等待态：旧会话只藏不删，高度和滚动位置保持不动。 */
+.chat-body.tab-loading #msgList > *:not(.msg-loading) {
+  visibility: hidden;
+}
+
+/* 先藏住消息区，等 WASM 把滚动位置还原后再显示。SSR 首帧永远在顶部，
+   直接画出来再被脚本拉到底/锚点位置，看起来就是刷新和切标签时滚动条乱跳。
+   没有脚本时不能让页面一直空着：1 秒后自动显示。 */
+@keyframes ocs-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
+html:not(.js-ready) .chat-body {
+  visibility: hidden;
+  animation: ocs-reveal 0s 1s forwards;
 }
 
 .jump-mobile {
@@ -529,7 +555,9 @@ body.resizing * {
 }
 
 .chat-composer {
-  padding: 6px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
   border-top: 1px solid var(--line);
   background: var(--card);
 }
@@ -537,40 +565,107 @@ body.resizing * {
 .composer-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
   align-items: center;
-  margin-bottom: 6px;
-}
-
-.composer-tools .ctl {
-  display: flex;
-  gap: 6px;
-  align-items: center;
+  padding: 7px 80px 0 14px;
   margin: 0;
 }
 
+.composer-tools .ctl {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .composer-tools label {
-  display: flex;
+  display: inline-flex;
   gap: 5px;
   align-items: center;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+/* [hidden] 要压得住 author 的 display:inline-flex，否则「变体」「中断」藏不住。 */
+.composer-tools [hidden] {
+  display: none !important;
 }
 
 .composer-tools select {
-  max-width: 190px;
+  max-width: 240px;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 12px;
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
 }
 
-.exec > summary {
-  list-style: none;
+.composer-tools select:hover {
+  border-color: var(--accent);
 }
 
-.exec form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-top: 6px;
+.ctl-spacer {
+  flex: 1;
+}
+
+/* 有脚本时选择器即改即生效，保留了无脚本提交用的「应用」按钮但不再显示。 */
+html.js .apply {
+  display: none;
+}
+
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.seg[hidden] {
+  display: none;
+}
+
+.seg label {
+  position: relative;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.seg label + label {
+  border-left: 1px solid var(--line);
+}
+
+.seg input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.seg label:has(input:checked) {
+  background: #fff;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.seg label:has(input[value="steer"]:checked) {
+  background: #fff8e6;
+  color: #8a6a00;
+}
+
+.seg label:has(input[value="queue"]:checked) {
+  background: #eef6ff;
+  color: #0a5c9c;
 }
 
 .cinput {
@@ -604,7 +699,7 @@ body.resizing * {
   min-width: 0;
   width: 100%;
   min-height: 40px;
-  max-height: 200px;
+  max-height: 45vh;
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -612,7 +707,7 @@ body.resizing * {
   color: var(--fg);
   font: inherit;
   font-family: var(--mono, ui-monospace, monospace);
-  resize: none;
+  resize: vertical;
   overflow-y: auto;
 }
 
@@ -635,7 +730,7 @@ body.resizing * {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 0 14px 6px;
+  padding: 8px 14px 0;
   font-size: 12px;
 }
 
@@ -1668,10 +1763,10 @@ pre.error {
 /* ---------- 进度条（零 JS：8 格按 progressCells 的 54 帧时序走） ---------- */
 
 .progress {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 14px 6px;
+  gap: 6px;
+  padding: 0 14px 8px;
   font-size: 12px;
   color: var(--muted);
 }
@@ -1712,7 +1807,7 @@ pre.error {
 /* 提示栏：智能体 · 模型 | 目录:分支 | 用量 · 费用 */
 .prompt-footer {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
   padding: 4px 14px 7px;
   border-top: 1px solid var(--line);
@@ -1748,6 +1843,25 @@ pre.error {
   flex: none;
 }
 
+.hint {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  cursor: pointer;
+}
+
+.hint:hover {
+  color: var(--fg);
+}
+
+.hint .hNarrow {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .pfoot-ctx .ctx-full {
     display: none;
@@ -1764,6 +1878,72 @@ pre.error {
   .phint {
     display: none;
   }
+
+  #agentHint {
+    display: none;
+  }
+
+  .hint .hFull {
+    display: none;
+  }
+
+  .hint .hNarrow {
+    display: inline;
+  }
+}
+
+/* ---------- 命令与技能 ---------- */
+
+.dlgcmd {
+  width: min(560px, 92vw);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.dlgcmd::backdrop {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.cmdform {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cmdform label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.cmdform input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.cmdactions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.cmdiskills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.cmdiskills label {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 12px;
 }
 
 /* 8 格跑马灯：54 帧 × 40ms = 2.16s，帧与帧之间直接跳变，和旧版 TUI 一致。 */
@@ -2197,10 +2377,13 @@ form.stack textarea {
 }
 
 .msg-loading {
+  position: absolute;
+  top: 12px;
+  left: 18px;
+  right: 18px;
   display: flex;
-  align-items: center;
   justify-content: center;
-  min-height: 120px;
+  padding-top: 48px;
   color: var(--muted);
 }
 
@@ -2859,31 +3042,40 @@ body.chat-page .chat-shell {
 }
 
 .chat-composer.collapsed {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
   min-height: 32px;
   padding: 0;
 }
 
 .chat-composer.collapsed .composer-tools {
   margin: 0;
-  padding: 2px 92px 2px 14px;
+  padding: 0 80px 0 14px;
   flex-wrap: nowrap;
   overflow: hidden;
 }
 
-.chat-composer.collapsed .composer-tools > form {
-  display: none;
-}
-
-.chat-composer.collapsed .composer-tools > form.interrupt {
-  display: inline-flex;
-}
-
+/* 收起时只留运行中的进度条和「■ 中断」；选择器、投递方式、输入区、提示栏全部让位。 */
+.chat-composer.collapsed .composer-tools .ctl,
+.chat-composer.collapsed .composer-tools .ctl-spacer,
+.chat-composer.collapsed .seg,
 .chat-composer.collapsed .cinput,
-.chat-composer.collapsed .send-row,
+.chat-composer.collapsed .attach-list,
 .chat-composer.collapsed .prompt-footer {
   display: none;
 }
 
+.chat-composer.collapsed .composer-tools .interrupt {
+  display: inline-flex;
+}
+
 .chat-composer.collapsed .progress {
-  padding: 0 0 0 4px;
+  order: -1;
+  margin-left: 14px;
+  padding: 0;
+}
+
+.chat-composer.collapsed .phint {
+  display: none;
 }
