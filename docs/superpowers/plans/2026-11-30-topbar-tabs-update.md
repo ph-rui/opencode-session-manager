@@ -172,3 +172,17 @@
 - [x] `/tmp/opencode/regress.sh` 26 套件全部通过。
 - [x] `cargo build --release`，安装到 `~/.local/bin/ocs` 并重启用户单元。
 - [x] 从另一台内网机器实测 49450：点击发送、粘贴、拖放、进度动画与轮询 204；1440/390 截图核对。
+
+### Task 10: 修复进度条与消息刷新的卡顿
+
+用户实测进度条像 PPT、消息区刷新也卡。定位到两处实现问题。
+
+**Files:**
+- Modify: `rust/static/ssr.css`、`rust/wasm/src/lib.rs`、`rust/src/web/pages/live.rs`、`rust/src/web/messages.rs`、`rust/templates/session.html`
+- Modify: `test/wasm-ui-run.js`
+
+- [x] 进度条：`@keyframes pbar*` 的帧之间用了分号，浏览器只保留第一帧，导致 7 格常暗、第 1 格缓慢淡出。改为按 54 帧 × 40ms 的 TUI 形状生成合法关键帧，并用 `step-end` 逐帧跳变。
+- [x] 消息刷新：原来每 2.5 秒把最新 100 条（约 370 KB）整段 `innerHTML` 重建。改为页面带上现有消息的 `id.hash`，服务端只回传有变化的条目；客户端按 id 替换单条、只移除被并进探索组的消息，未变节点保持不动。
+- [x] 首屏与轮询用同一个消息窗口（`n`，默认 50），否则 legacy 判断与回合信息不同，整页 hash 对不上。
+- [x] 测试：夹具断言未变节点不重建、消失消息被移除、关键帧完整（从真实 `ssr.css` 抽取）；Rust 单测覆盖 `drop` 与 hash 稳定性。
+- [x] 实测：轮询响应由约 350 KB 降到约 2.4 KB；12 秒内无 long task，帧间隔稳定 17 ms；进度条 8 格按 TUI 形状逐帧点亮。

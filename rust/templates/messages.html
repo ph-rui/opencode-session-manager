@@ -1,5 +1,5 @@
 {% for m in messages %}
-<article class="msg {{ m.kind }}" id="{{ m.id }}">
+<article class="msg {{ m.kind }}" id="{{ m.id }}" data-h="{{ m.hash }}">
 {{ m.body|safe }}
 </article>
 {% endfor %}

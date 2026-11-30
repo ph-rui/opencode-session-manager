@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::config;
 use crate::web::client;
 use crate::web::messages::{
-    last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
+    last_is_retry, messages_with_hidden, MessageView, ModelInfo, RenderCtx,
 };
 use crate::web::pages::session::model_infos;
 use crate::web::render;
@@ -25,7 +25,8 @@ use crate::web::sessions::{rel_time, valid_session_id};
 use crate::web::forms;
 use crate::AppState;
 
-const LIVE_MESSAGES: usize = 100;
+const DEFAULT_MESSAGES: usize = 50;
+const MAX_MESSAGES: usize = 100;
 
 #[derive(Template)]
 #[template(path = "messages.html")]
@@ -91,8 +92,21 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
     }
     let pairs = forms::parse_urlencoded(query.as_bytes());
     let since = forms::field(&pairs, "since").unwrap_or("");
+    // 必须与首屏用同一个窗口：窗口不同会改变 legacy 判断与回合信息，整页 hashes 都对不上。
+    let limit = forms::field(&pairs, "n")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.clamp(10, MAX_MESSAGES))
+        .unwrap_or(DEFAULT_MESSAGES);
     let thinking_open = forms::field(&pairs, "thinking") == Some("show");
     let split = forms::field(&pairs, "diff") == Some("split");
+    // 页面把现有消息的 id.hash 一起带上来，只回传变了的条目；
+    // 整段 HTML 每 2.5 秒解析一次会让运行中的页面掉帧。
+    let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for pair in forms::field(&pairs, "hashes").unwrap_or("").split(',') {
+        if let Some((id, hash)) = pair.split_once('.') {
+            seen.insert(id, hash);
+        }
+    }
 
     let info = match client::get_json(state, &format!("/api/session/{id}"), &[]).await {
         Ok(value) => value,
@@ -140,7 +154,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         return no_content();
     }
 
-    let limit_text = LIVE_MESSAGES.to_string();
+    let limit_text = limit.to_string();
     let hundred: [(&str, &str); 1] = [("limit", limit_text.as_str())];
     let (messages_value, models_value) = tokio::join!(
         client::get_json(state, &messages_path, &hundred),
@@ -162,9 +176,18 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         split,
         thinking_open,
     };
-    let views = messages_from(&messages, &ctx);
-    let Ok(html) = (MessagesFrag { messages: views }).render() else {
-        return no_content();
+    let (views, dropped) = messages_with_hidden(&messages, &ctx);
+    let changed: Vec<MessageView> = views
+        .into_iter()
+        .filter(|view| seen.get(view.id.as_str()) != Some(&view.hash.as_str()))
+        .collect();
+    let html = if changed.is_empty() {
+        String::new()
+    } else {
+        match (MessagesFrag { messages: changed }).render() {
+            Ok(html) => html,
+            Err(_) => return no_content(),
+        }
     };
 
     let body = json!({
@@ -174,6 +197,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         "running": current.running,
         "retrying": current.retrying,
         "updated": rel_time(now, updated.unwrap_or(0)),
+        "drop": dropped,
         "html": html,
     })
     .to_string();

@@ -39,7 +39,8 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 - 列表:`GET /`(共享顶栏的搜索、目录/归档筛选、排序、cursor 翻页、行内置顶/归档/删除)
 - 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文)
-- 轮询:`GET /s/{id}/live?since=<指纹>`(指纹未变返回 204,变了返回状态、进度与最新 100 条消息片段)
+- 轮询:`GET /s/{id}/live?since=<指纹>&hashes=<id.hash>&n=<窗口>`(指纹未变返回 204;
+  变了只回传内容有变化的条目,`drop` 列出被并进探索组的消息 id)
 - 输入:`POST /s/{id}/send`(正文、附件、技能、投递方式)、`POST /s/{id}/command`
 - 动作:中断、压缩、撤销/重做、改名、移动、归档、分叉、切换模型/智能体、删除确认
 - 只读:`/s/{id}/diff`、`/changes`、`/transcript`、`/timeline`、`/family`
@@ -109,7 +110,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/page.rs` | 分页参数与查询串 |
 | `src/web/client.rs` | 服务端调用上游 JSON API |
 | `src/web/render.rs` | 页面安全头、错误页、样式表、WASM 资源 |
-| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽、Enter 发送、附件粘贴拖放、滚动记忆、标签栏、输入区收起、轮询、提示条 |
+| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽、Enter 发送、附件粘贴拖放、滚动记忆、标签栏、输入区收起、轮询增量替换、提示条 |
 | `wasm/src/logic.rs` | 上述交互的纯计算与宿主单测(含标签栏存取与移动) |
 | `src/web/list_query.rs` | 列表页参数与上游查询 |
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
@@ -118,7 +119,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/diff.rs` | unified patch 解析、行号、并排行配对 |
 | `src/web/pages/list.rs` | 列表页(阶段 2) |
 | `src/web/pages/session.rs` | 会话页与消息分页(阶段 3) |
-| `src/web/pages/live.rs` | 会话页轮询(指纹、状态、消息片段) |
+| `src/web/pages/live.rs` | 会话页轮询(指纹、状态、按 hash 增量回传) |
 | `src/web/pages/part.rs` | 单条工具/文本全文页(阶段 3) |
 | `src/web/pages/actions.rs` | 会话动作与删除确认页(阶段 4) |
 | `src/web/pages/composer.rs` | 发送消息、附件与执行命令(阶段 4b) |

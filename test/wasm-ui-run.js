@@ -35,6 +35,12 @@ function ckTrue(label, v) { ck(label, !!v, true); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'";
+const SSR_CSS = fs.readFileSync(path.join(STATIC, 'ssr.css'), 'utf8');
+const PBAR_CSS = (() => {
+  const from = SSR_CSS.indexOf('/* 8 格跑马灯');
+  const to = SSR_CSS.indexOf('/* ---------- 提示', from);
+  return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
+})();
 const FIXTURE_CSS = `
 body { margin: 0; font: 14px/1.5 sans-serif; }
 .chat-shell { display: grid; grid-template-columns: 560px 16px minmax(0, 1fr); height: 600px; }
@@ -65,6 +71,7 @@ html.js .topbar .apply { display: none; }
 .ctl.interrupt[hidden] { display: none; }
 .attach-list { display: flex; gap: 4px; }
 #attachList:empty { display: none; }
+${PBAR_CSS}
 `;
 
 const FIXTURE_HTML = (withToast, live) => `<!doctype html>
@@ -91,7 +98,7 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变</article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="composer" class="chat-composer">
 <div class="composer-tools"><span class="state running" id="stateBadge">● 运行中</span><form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form><div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div></div>
@@ -143,7 +150,8 @@ function serveFixture() {
           running: true,
           retrying: false,
           updated: '刚刚',
-          html: '<article class="msg assistant" id="msg_live">实时更新</article>',
+          drop: ['msg_old'],
+          html: '<article class="msg assistant" id="msg_live" data-h="live">实时更新</article>',
         }));
       }
       if (url.pathname === '/') {
@@ -459,10 +467,16 @@ async function startChrome() {
 
     /* 11. 轮询刷新状态与消息 */
     await open(base + '/?live=1');
+    await evalv(`document.querySelector('#msg_keep').__ocs_keep = 1`);
     await sleep(3200);
     ck('轮询后状态文字更新', await evalv(`document.querySelector('#stateBadge').textContent`), '● 运行中');
     ckTrue('轮询后消息替换为最新内容', await evalv(`!!document.querySelector('#msgList #msg_live')`));
-    ck('轮询后隐藏旧消息', await evalv(`document.querySelectorAll('#msgList .filler').length`), 0);
+    ck('轮询后移除已消失的消息', await evalv(`!!document.querySelector('#msg_old')`), false);
+    ckTrue('未变消息不重建节点', await evalv(`document.querySelector('#msg_keep').__ocs_keep === 1`));
+    ckTrue('进度条关键帧完整', await evalv(`(() => {
+      const a = document.querySelector('.pbar i').getAnimations()[0];
+      return a.animationName === 'pbar0' && a.effect.getKeyframes().length >= 4;
+    })()`));
     ckTrue('轮询后进度条可见', !(await evalv(`document.querySelector('#progress').hasAttribute('hidden')`)));
     ckTrue('运行中显示中断按钮', !(await evalv(`document.querySelector('#interruptForm').hasAttribute('hidden')`)));
     ckTrue('轮询响应不回退滚动', await atBottom());

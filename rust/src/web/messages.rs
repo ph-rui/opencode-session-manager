@@ -4,7 +4,9 @@
 //! 结构生成 DOM 的，这里逐项对上，才能共用同一份样式与断言。
 //! 单条 part 页仍走下面的 `Block` / `part_from`。
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use serde_json::Value;
 
@@ -39,6 +41,8 @@ pub struct MessageView {
     pub kind: String,
     /// 段落内部 HTML（已转义，模板按 safe 输出）。
     pub body: String,
+    /// 类名与正文的摘要；轮询时据此判断这条消息是否要重绘。
+    pub hash: String,
 }
 
 pub struct Block {
@@ -1936,17 +1940,30 @@ fn render_message(
         ),
         _ => return None,
     };
+    // 只用来比对轮询前后是否变化；同一进程内稳定即可。
+    let hash = {
+        let mut hasher = DefaultHasher::new();
+        class.hash(&mut hasher);
+        body.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    };
     Some(MessageView {
         id,
         kind: class.to_string(),
         body,
+        hash,
     })
 }
 
 /// 上游按「最新在前」返回；这里翻成时间顺序后渲染。
 pub fn messages_from(value: &Value, ctx: &RenderCtx<'_>) -> Vec<MessageView> {
+    messages_with_hidden(value, ctx).0
+}
+
+/// 同时返回「被并进探索组、不再单独显示」的消息 id，轮询时据此移除旧节点。
+pub fn messages_with_hidden(value: &Value, ctx: &RenderCtx<'_>) -> (Vec<MessageView>, Vec<String>) {
     let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let raw: Vec<&Value> = list.iter().rev().collect();
     let legacy = !raw.iter().any(|m| message_type(m) == "idle");
@@ -1989,8 +2006,16 @@ pub fn messages_from(value: &Value, ctx: &RenderCtx<'_>) -> Vec<MessageView> {
     }
 
     let mut out = Vec::new();
+    let mut dropped = Vec::new();
     for (i, message) in raw.iter().enumerate() {
-        if hidden.contains(&i) || msg_hidden(message) {
+        if hidden.contains(&i) {
+            let id = field(message, "id").to_string();
+            if !id.is_empty() {
+                dropped.push(id);
+            }
+            continue;
+        }
+        if msg_hidden(message) {
             continue;
         }
         let absorbed = absorbed_by_owner.get(&i).cloned().unwrap_or_default();
@@ -1998,7 +2023,7 @@ pub fn messages_from(value: &Value, ctx: &RenderCtx<'_>) -> Vec<MessageView> {
             out.push(view);
         }
     }
-    out
+    (out, dropped)
 }
 
 /// 会话页页脚与上下文用量用：只算最后一次**已完成**压缩之后、最后一条带 tokens 的助手消息。
@@ -2379,6 +2404,35 @@ mod tests {
         assert!(bodies.iter().any(|b| b.contains("Switched variant to high")));
         assert!(bodies.iter().any(|b| b.contains("Moved to") && b.contains("/proj/b")));
         assert!(bodies.iter().any(|b| b.contains("Skill")));
+    }
+
+    #[test]
+    fn absorbed_explore_steps_report_dropped_ids() {
+        let value = json!({
+            "data": [
+                {"id": "m3", "type": "assistant", "finish": "stop",
+                 "time": {"created": 3, "completed": 4},
+                 "content": [{"type": "text", "text": "完成"}]},
+                {"id": "m2", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 2, "completed": 3},
+                 "content": [{"type": "tool", "name": "read",
+                              "state": {"status": "completed", "input": {"filePath": "/p/x"}, "content": []}}]},
+                {"id": "m1", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 1, "completed": 2},
+                 "content": [{"type": "tool", "name": "read",
+                              "state": {"status": "completed", "input": {"filePath": "/p/a"}, "content": []}}]},
+            ]
+        });
+        let (views, dropped) = messages_with_hidden(&value, &ctx());
+        assert_eq!(dropped, vec!["m2".to_string()]);
+        assert!(!views.iter().any(|v| v.id == "m2"));
+        assert!(views.iter().any(|v| v.id == "m1"));
+
+        // 同一份输入连续渲染，hash 必须一致；轮询靠它判断要不要重绘。
+        let (again, _) = messages_with_hidden(&value, &ctx());
+        let hashes: Vec<&str> = views.iter().map(|v| v.hash.as_str()).collect();
+        let twice: Vec<&str> = again.iter().map(|v| v.hash.as_str()).collect();
+        assert_eq!(hashes, twice);
     }
 
     #[test]

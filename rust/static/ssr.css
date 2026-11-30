@@ -1721,23 +1721,72 @@ pre.error {
   }
 }
 
-.progress .pbar i:nth-child(1){animation:pbar0 2.16s linear infinite}
-.progress .pbar i:nth-child(2){animation:pbar1 2.16s linear infinite}
-.progress .pbar i:nth-child(3){animation:pbar2 2.16s linear infinite}
-.progress .pbar i:nth-child(4){animation:pbar3 2.16s linear infinite}
-.progress .pbar i:nth-child(5){animation:pbar4 2.16s linear infinite}
-.progress .pbar i:nth-child(6){animation:pbar5 2.16s linear infinite}
-.progress .pbar i:nth-child(7){animation:pbar6 2.16s linear infinite}
-.progress .pbar i:nth-child(8){animation:pbar7 2.16s linear infinite}
+/* 8 格跑马灯：54 帧 × 40ms = 2.16s，帧与帧之间直接跳变，和旧版 TUI 一致。 */
+.progress .pbar i { animation-duration: 2.16s; animation-timing-function: step-end; animation-iteration-count: infinite; }
+.progress .pbar i:nth-child(1) { animation-name: pbar0; }
+.progress .pbar i:nth-child(2) { animation-name: pbar1; }
+.progress .pbar i:nth-child(3) { animation-name: pbar2; }
+.progress .pbar i:nth-child(4) { animation-name: pbar3; }
+.progress .pbar i:nth-child(5) { animation-name: pbar4; }
+.progress .pbar i:nth-child(6) { animation-name: pbar5; }
+.progress .pbar i:nth-child(7) { animation-name: pbar6; }
+.progress .pbar i:nth-child(8) { animation-name: pbar7; }
 
-@keyframes pbar0{ 0%{opacity:1};11.1111%{opacity:1};11.1121%{opacity:.22};44.4444%{opacity:.22};44.4454%{opacity:1};55.5556%{opacity:1};55.5566%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar1{ 0%{opacity:.22};1.8519%{opacity:.22};1.8529%{opacity:1};12.963%{opacity:1};12.964%{opacity:.22};42.5926%{opacity:.22};42.5936%{opacity:1};53.7037%{opacity:1};53.7047%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar2{ 0%{opacity:.22};3.7037%{opacity:.22};3.7047%{opacity:1};14.8148%{opacity:1};14.8158%{opacity:.22};40.7407%{opacity:.22};40.7417%{opacity:1};51.8519%{opacity:1};51.8529%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar3{ 0%{opacity:.22};5.5556%{opacity:.22};5.5566%{opacity:1};16.6667%{opacity:1};16.6677%{opacity:.22};38.8889%{opacity:.22};38.8899%{opacity:1};50.0%{opacity:1};50.001%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar4{ 0%{opacity:.22};7.4074%{opacity:.22};7.4084%{opacity:1};18.5185%{opacity:1};18.5195%{opacity:.22};37.037%{opacity:.22};37.038%{opacity:1};48.1481%{opacity:1};48.1491%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar5{ 0%{opacity:.22};9.2593%{opacity:.22};9.2603%{opacity:1};20.3704%{opacity:1};20.3714%{opacity:.22};35.1852%{opacity:.22};35.1862%{opacity:1};46.2963%{opacity:1};46.2973%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar6{ 0%{opacity:.22};11.1111%{opacity:.22};11.1121%{opacity:1};22.2222%{opacity:1};22.2232%{opacity:.22};33.3333%{opacity:.22};33.3343%{opacity:1};44.4444%{opacity:1};44.4454%{opacity:.22};100%{opacity:.22} }
-@keyframes pbar7{ 0%{opacity:.22};12.963%{opacity:.22};12.964%{opacity:1};24.0741%{opacity:1};24.0751%{opacity:.22};31.4815%{opacity:.22};31.4825%{opacity:1};42.5926%{opacity:1};42.5936%{opacity:.22};100%{opacity:.22} }
+@keyframes pbar0 {
+  0.0000% { opacity: 1; }
+  11.1111% { opacity: 0.22; }
+  44.4444% { opacity: 1; }
+  55.5556% { opacity: 0.22; }
+}
+@keyframes pbar1 {
+  0.0000% { opacity: 0.22; }
+  1.8519% { opacity: 1; }
+  12.9630% { opacity: 0.22; }
+  42.5926% { opacity: 1; }
+  53.7037% { opacity: 0.22; }
+}
+@keyframes pbar2 {
+  0.0000% { opacity: 0.22; }
+  3.7037% { opacity: 1; }
+  14.8148% { opacity: 0.22; }
+  40.7407% { opacity: 1; }
+  51.8519% { opacity: 0.22; }
+}
+@keyframes pbar3 {
+  0.0000% { opacity: 0.22; }
+  5.5556% { opacity: 1; }
+  16.6667% { opacity: 0.22; }
+  38.8889% { opacity: 1; }
+  50.0000% { opacity: 0.22; }
+}
+@keyframes pbar4 {
+  0.0000% { opacity: 0.22; }
+  7.4074% { opacity: 1; }
+  18.5185% { opacity: 0.22; }
+  37.0370% { opacity: 1; }
+  48.1481% { opacity: 0.22; }
+}
+@keyframes pbar5 {
+  0.0000% { opacity: 0.22; }
+  9.2593% { opacity: 1; }
+  20.3704% { opacity: 0.22; }
+  35.1852% { opacity: 1; }
+  46.2963% { opacity: 0.22; }
+}
+@keyframes pbar6 {
+  0.0000% { opacity: 0.22; }
+  11.1111% { opacity: 1; }
+  22.2222% { opacity: 0.22; }
+  33.3333% { opacity: 1; }
+  44.4444% { opacity: 0.22; }
+}
+@keyframes pbar7 {
+  0.0000% { opacity: 0.22; }
+  12.9630% { opacity: 1; }
+  24.0741% { opacity: 0.22; }
+  31.4815% { opacity: 1; }
+  42.5926% { opacity: 0.22; }
+}
 
 /* ---------- 提示 ---------- */
 

@@ -6,7 +6,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
+<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">

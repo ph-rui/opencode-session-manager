@@ -922,6 +922,9 @@ fn setup_live(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     let fp = Rc::new(RefCell::new(
         meta.get_attribute("data-fp").unwrap_or_default(),
     ));
+    let n = meta
+        .get_attribute("data-n")
+        .unwrap_or_else(|| "50".to_string());
     let thinking = meta
         .get_attribute("data-thinking")
         .unwrap_or_else(|| "hide".to_string());
@@ -948,12 +951,16 @@ fn setup_live(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             let session = session.clone();
             let thinking = thinking.clone();
             let diff = diff.clone();
+            let n = n.clone();
             let since = js_sys::encode_uri_component(&fp.borrow())
+                .as_string()
+                .unwrap_or_default();
+            let hashes = js_sys::encode_uri_component(&hashes_param(&doc))
                 .as_string()
                 .unwrap_or_default();
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!(
-                    "/s/{session}/live?since={since}&thinking={thinking}&diff={diff}"
+                    "/s/{session}/live?since={since}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}"
                 );
                 if let Some((status, body)) = fetch_get(&win, &url).await {
                     if status == 200 {
@@ -1052,9 +1059,6 @@ fn apply_live(
     let Some(html) = value.get("html").and_then(|v| v.as_str()) else {
         return true;
     };
-    if html.is_empty() {
-        return true;
-    }
     let Some(list) = doc.get_element_by_id("msgList") else {
         return true;
     };
@@ -1067,11 +1071,65 @@ fn apply_live(
             return false;
         }
     }
-    let open = open_details(&list);
+
     let at_bottom = is_near_bottom(&box_el);
     let top = box_el.scroll_top();
-    list.set_inner_html(html);
-    restore_details(&list, &open);
+
+    // 只移除服务端明确并进探索组的消息，窗口外的旧消息保持不动。
+    if let Some(drop) = value.get("drop").and_then(|v| v.as_array()) {
+        let drop: Vec<&str> = drop.iter().filter_map(|v| v.as_str()).collect();
+        if !drop.is_empty() {
+            if let Ok(existing) = list.query_selector_all("article.msg") {
+                let mut stale: Vec<Element> = Vec::new();
+                for i in 0..existing.length() {
+                    if let Some(el) = existing.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                        if drop.iter().any(|id| el.id().as_str() == *id) {
+                            stale.push(el);
+                        }
+                    }
+                }
+                for el in stale {
+                    el.remove();
+                }
+            }
+        }
+    }
+
+    // html 只含变化的条目。解析后逐条替换；整段重设 innerHTML 会把上百条消息
+    // 全部重新布局，运行中每 2.5 秒来一次，动画和滚动都会卡。
+    if !html.is_empty() {
+        let Ok(holder) = doc.create_element("div") else {
+            return false;
+        };
+        holder.set_inner_html(html);
+        let nodes = holder.children();
+        let mut fresh: Vec<Element> = Vec::with_capacity(nodes.length() as usize);
+        for i in 0..nodes.length() {
+            if let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                fresh.push(el);
+            }
+        }
+        for el in fresh {
+            let id = el.id();
+            if id.is_empty() {
+                continue;
+            }
+            match doc.get_element_by_id(&id) {
+                Some(old) => {
+                    // 替换单条时保留其中已展开的 details。
+                    let open = open_details(&old);
+                    let node: &web_sys::Node = el.unchecked_ref();
+                    let _ = old.replace_with_with_node_1(node);
+                    restore_details(&el, &open);
+                }
+                None => {
+                    let node: &web_sys::Node = el.unchecked_ref();
+                    let _ = list.append_child(node);
+                }
+            }
+        }
+    }
+
     if at_bottom {
         box_el.set_scroll_top(box_el.scroll_height());
     } else {
@@ -1081,6 +1139,38 @@ fn apply_live(
     update_jump(&box_el, jump.as_ref());
     save_scroll(win, &format!("ocs.scroll.{session}"), &box_el);
     true
+}
+
+/// 现有消息的 id.hash，逗号分隔；服务端据此只回传有变化的条目。
+/// 只带最新的 100 条，长时间开着的标签页不会把 URL 越拉越长。
+fn hashes_param(doc: &Document) -> String {
+    let Some(list) = doc.get_element_by_id("msgList") else {
+        return String::new();
+    };
+    let Ok(nodes) = list.query_selector_all("article.msg") else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let start = nodes.length().saturating_sub(100);
+    for i in start..nodes.length() {
+        let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        let id = el.id();
+        let Some(hash) = el.get_attribute("data-h") else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&id);
+        out.push('.');
+        out.push_str(&hash);
+    }
+    out
 }
 
 fn open_details(list: &Element) -> Vec<u32> {
