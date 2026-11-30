@@ -190,6 +190,23 @@
 <button type="button" id="cmdHint" class="hint" title="打开命令面板"><span class="hFull">ctrl+p commands</span><span class="hNarrow">/ 命令</span></button>
 </div>
 <button type="button" id="btnComposer" class="chip" aria-expanded="true" aria-label="收起输入区" title="收起输入区（只留一条细边）" hidden>▾ 收起</button>
+<noscript>
+<details class="cmdbox">
+<summary class="chip">命令与技能</summary>
+<form method="post" action="/s/{{ id }}/command" class="cmdform">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>命令 <input type="text" name="name" maxlength="64" placeholder="compact" required></label>
+<label>参数 <input type="text" name="args"></label>
+<div class="cmdactions"><button type="submit" class="chip">执行</button></div>
+</form>
+{% if !skills.is_empty() %}
+<div class="cmdiskills">
+<span class="muted small">技能（随下一条消息发送）</span>
+{% for s in skills %}<label><input type="checkbox" name="skill" value="{{ s.id }}" form="sendform">{{ s.name }}</label>{% endfor %}
+</div>
+{% endif %}
+</details>
+</noscript>
 </div>
 <dialog id="dlgCmd" class="dlgcmd" aria-label="命令与技能">
 <form method="post" action="/s/{{ id }}/command" class="cmdform">

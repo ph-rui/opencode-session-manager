@@ -985,6 +985,7 @@ async function waitReady(port, proc, timeoutMs) {
       return order.every((idx, i) => idx >= 0 && (i === 0 || order[i - 1] < idx));
     })());
     ckTrue('无脚本时保留应用按钮', convo.raw.includes('class="chip apply"'));
+    ckTrue('无脚本时保留命令入口', convo.raw.includes('<noscript>') && convo.raw.includes('class="cmdbox"'));
     ckTrue('页脚有快捷键提示', convo.raw.includes('tab agents') && convo.raw.includes('ctrl+p commands'));
     ckTrue('智能体表单指向 agent 动作', convo.raw.includes('/s/ses_a1/agent') && convo.raw.includes('value="build"'));
 

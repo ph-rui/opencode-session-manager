@@ -1946,6 +1946,22 @@ pre.error {
   font-size: 12px;
 }
 
+/* 无脚本时命令与技能留在页内，<noscript> 之外那份对话框只给脚本用。 */
+.cmdbox {
+  padding: 0 14px 8px;
+  font-size: 12px;
+}
+
+.cmdbox > summary {
+  display: inline-flex;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.cmdbox .cmdform {
+  margin-top: 6px;
+}
+
 /* 8 格跑马灯：54 帧 × 40ms = 2.16s，帧与帧之间直接跳变，和旧版 TUI 一致。 */
 .progress .pbar i { animation-duration: 2.16s; animation-timing-function: step-end; animation-iteration-count: infinite; }
 .progress .pbar i:nth-child(1) { animation-name: pbar0; }
