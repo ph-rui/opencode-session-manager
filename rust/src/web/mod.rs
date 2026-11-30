@@ -108,6 +108,7 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
             pages::settings::handle(state, &query, req.headers()).await
         }
         ("GET", "/new") | ("POST", "/new") => pages::new::handle(state, req).await,
+        ("POST", "/new/import") => pages::new::import(state, req).await,
         ("GET", "/mcps") | ("POST", "/mcps") => pages::mcps::handle(state, req).await,
         ("POST", p) if p.starts_with("/s/") => {
             let segments: Vec<&str> = p["/s/".len()..].split('/').collect();

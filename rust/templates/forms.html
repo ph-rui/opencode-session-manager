@@ -11,11 +11,12 @@
 <p class="muted">当前没有等待回答的表单。</p>
 {% else %}
 {% for f in forms %}
-<div class="diff-file">
-<div class="diff-head"><span class="tname">{{ f.title }}</span> <span class="muted small">{{ f.id }}</span></div>
-<form method="post" action="/s/{{ session_id }}/form" class="stack">
+<div class="ask ask-form">
+<div class="ask-head"><span class="ask-icon">❓</span>{{ f.title }}</div>
+<form method="post" action="/s/{{ session_id }}/form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="formID" value="{{ f.id }}">
+<div class="ask-body">
 {% for field in f.fields %}
 {% if field.hidden %}
 {% if field.kind == "boolean" %}
@@ -27,37 +28,52 @@
 <input type="hidden" name="{{ field.name }}" value="{{ field.default_value }}">
 {% endif %}
 {% else %}
-<div class="field">
-<label>{{ field.title }}{% if field.required %} <span class="req">*</span>{% endif %}</label>
-{% if !field.description.is_empty() %}<p class="muted small">{{ field.description }}</p>{% endif %}
+<div class="ask-field">
 {% if field.kind == "boolean" %}
-<label class="check"><input type="checkbox" name="{{ field.name }}" value="1"{% if field.default_bool %} checked{% endif %}> 是</label>
+<label class="opt"><input type="checkbox" name="{{ field.name }}" value="1"{% if field.default_bool %} checked{% endif %}><span class="opt-body"><span class="opt-label">{{ field.title }}</span></span></label>
+{% if !field.description.is_empty() %}<div class="fld-desc">{{ field.description }}</div>{% endif %}
+{% else %}
+<div class="fld-title">{{ field.title }}{% if field.required %} <span class="req">*</span>{% endif %}</div>
+{% if !field.description.is_empty() %}<div class="fld-desc">{{ field.description }}</div>{% endif %}
+{% if field.kind == "external" %}
+{% if field.url_ok %}<a class="ext" href="{{ field.url }}" target="_blank" rel="noopener">打开授权页面 ↗</a>{% else %}<span class="ext">{{ field.url }}</span>{% endif %}
+<label class="opt"><input type="checkbox" name="{{ field.name }}" value="1"><span class="opt-body"><span class="opt-label">我已完成授权</span></span></label>
 {% else if field.kind == "multiselect" %}
-<div class="choices">
+<div class="opts">
 {% for o in field.options %}
-<label class="check"><input type="checkbox" name="{{ field.name }}" value="{{ o.value }}"{% if field.default_values.contains(o.value) %} checked{% endif %}> {{ o.label }}</label>
+<label class="opt"><input type="{% if field.single %}radio{% else %}checkbox{% endif %}" name="{{ field.name }}" value="{{ o.value }}"{% if field.default_values.contains(o.value) %} checked{% endif %}><span class="opt-body"><span class="opt-label">{{ o.label }}</span>{% if !o.description.is_empty() %}<span class="opt-desc">{{ o.description }}</span>{% endif %}</span></label>
 {% endfor %}
 </div>
-{% else if field.kind == "external" %}
-<p class="muted">此字段需要在上游完成：{{ field.title }}</p>
+{% if field.custom %}<input class="custom" type="text" name="{{ field.name }}" placeholder="其它(自填)…"{% if !field.default_value.is_empty() %} value="{{ field.default_value }}"{% endif %}>{% endif %}
 {% else if !field.options.is_empty() %}
+{% if field.custom %}
+<div class="opts">
+{% for o in field.options %}
+<label class="opt"><input type="radio" name="{{ field.name }}" value="{{ o.value }}"{% if o.value == field.default_value %} checked{% endif %}><span class="opt-body"><span class="opt-label">{{ o.label }}</span>{% if !o.description.is_empty() %}<span class="opt-desc">{{ o.description }}</span>{% endif %}</span></label>
+{% endfor %}
+</div>
+<input class="custom" type="text" name="{{ field.name }}" placeholder="{% if field.placeholder.is_empty() %}其它(自填)…{% else %}{{ field.placeholder }}{% endif %}"{% if !field.default_value.is_empty() %} value="{{ field.default_value }}"{% endif %}>
+{% else %}
 <select name="{{ field.name }}"{% if field.required %} required{% endif %}>
-<option value="">请选择</option>
+<option value="">— 请选择 —</option>
 {% for o in field.options %}
 <option value="{{ o.value }}"{% if o.value == field.default_value %} selected{% endif %}>{{ o.label }}</option>
 {% endfor %}
 </select>
+{% endif %}
 {% else if field.kind == "number" || field.kind == "integer" %}
-<input type="number" name="{{ field.name }}" value="{{ field.default_value }}"{% if field.kind == "integer" %} step="1"{% endif %}{% if !field.min.is_empty() %} min="{{ field.min }}"{% endif %}{% if !field.max.is_empty() %} max="{{ field.max }}"{% endif %}{% if field.required %} required{% endif %}>
+<input type="number" name="{{ field.name }}"{% if !field.default_value.is_empty() %} value="{{ field.default_value }}"{% endif %}{% if field.kind == "integer" %} step="1"{% else %} step="any"{% endif %}{% if !field.min.is_empty() %} min="{{ field.min }}"{% endif %}{% if !field.max.is_empty() %} max="{{ field.max }}"{% endif %}{% if !field.placeholder.is_empty() %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}>
 {% else %}
-<input type="text" name="{{ field.name }}" value="{{ field.default_value }}" placeholder="{{ field.placeholder }}"{% if field.required %} required{% endif %}>
+<input type="{{ field.input_type }}" name="{{ field.name }}"{% if !field.default_value.is_empty() %} value="{{ field.default_value }}"{% endif %}{% if !field.placeholder.is_empty() %} placeholder="{{ field.placeholder }}"{% endif %}{% if !field.min_len.is_empty() %} minlength="{{ field.min_len }}"{% endif %}{% if !field.max_len.is_empty() %} maxlength="{{ field.max_len }}"{% endif %}{% if !field.pattern.is_empty() %} pattern="{{ field.pattern }}"{% endif %}{% if field.required %} required{% endif %}>
+{% endif %}
 {% endif %}
 </div>
 {% endif %}
 {% endfor %}
-<div class="row-actions">
-<button type="submit" name="action" value="reply">提交</button>
-<button type="submit" name="action" value="cancel" class="small danger">取消表单</button>
+</div>
+<div class="ask-foot">
+<button type="submit" name="action" value="reply" class="ask-submit">提交</button>
+<button type="submit" name="action" value="cancel" class="ask-cancel danger">取消</button>
 </div>
 </form>
 </div>

@@ -123,7 +123,7 @@ async fn handle(State(state): State<AppState>, req: Request<Body>) -> Response<B
         "/__fs/mkdir" => fs_mkdir::handle(req).await,
         "/__release-notes" => release_notes::handle(&state, req).await,
         "/" | "/ssr.css" | "/prefs/thinking" | "/worktrees" | "/status" | "/skills" | "/commands"
-            | "/settings" | "/settings/diff" | "/new" | "/mcps" => web::serve(&state, req).await,
+            | "/settings" | "/settings/diff" | "/new" | "/new/import" | "/mcps" => web::serve(&state, req).await,
         _ if path.starts_with("/s/") => web::serve(&state, req).await,
         _ if path.starts_with("/api/") => proxy::handle(state.clone(), req).await,
         _ => {

@@ -110,7 +110,7 @@ fn thousands(n: u64) -> String {
     out
 }
 
-/// 相对时间：一分钟内「刚刚」，之后按分钟 / 小时 / 天，30 天以上给 UTC 日期。
+/// 相对时间：一分钟内按秒，之后按分钟 / 小时 / 天，30 天以上给日期（UTC）。
 pub fn rel_time(now_ms: u64, ts_ms: u64) -> String {
     if ts_ms == 0 {
         return "—".to_string();
@@ -120,7 +120,7 @@ pub fn rel_time(now_ms: u64, ts_ms: u64) -> String {
     }
     let secs = (now_ms - ts_ms) / 1000;
     if secs < 60 {
-        "刚刚".to_string()
+        format!("{secs} 秒前")
     } else if secs < 3600 {
         format!("{} 分钟前", secs / 60)
     } else if secs < 86_400 {
@@ -134,7 +134,7 @@ pub fn rel_time(now_ms: u64, ts_ms: u64) -> String {
 
 fn utc_date(ms: u64) -> String {
     let (year, month, day) = civil_from_days((ms / 86_400_000) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
+    format!("{year:04}/{month:02}/{day:02}")
 }
 
 /// Howard Hinnant 的 civil_from_days：把 1970-01-01 起的天数换成公历日期。
@@ -216,12 +216,12 @@ mod tests {
     #[test]
     fn rel_time_buckets() {
         let ts = 1_700_000_000_000u64;
-        assert_eq!(rel_time(ts + 30_000, ts), "刚刚");
-        assert_eq!(rel_time(ts - 30_000, ts), "刚刚");
+        assert_eq!(rel_time(ts + 30_000, ts), "30 秒前");
+        assert_eq!(rel_time(ts, ts + 30_000), "刚刚");
         assert_eq!(rel_time(ts + 120_000, ts), "2 分钟前");
         assert_eq!(rel_time(ts + 2 * 3_600_000, ts), "2 小时前");
         assert_eq!(rel_time(ts + 3 * 86_400_000, ts), "3 天前");
-        assert_eq!(rel_time(ts + 40 * 86_400_000, ts), "2023-11-14");
+        assert_eq!(rel_time(ts + 40 * 86_400_000, ts), "2023/11/14");
         assert_eq!(rel_time(ts, 0), "—");
     }
 

@@ -27,7 +27,7 @@
 <tbody>
 {% for r in list_rows %}
 <tr{% if r.current %} class="current"{% endif %}>
-<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.running %}<span class="runmark">●</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
+<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark" title="重试中">◌</span>{% else if r.running %}<span class="runmark" title="运行中">●</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
 <td class="upd">{{ r.updated }}</td>
 <td class="tok">{{ r.tokens }}</td>
 </tr>
@@ -47,7 +47,7 @@
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>
 <h1>{{ title }}</h1>
-<span class="state{% if running %} ok{% endif %}">{% if running %}● 运行中{% else %}{{ status }}{% endif %}</span>
+<span class="state {{ state_class }}">{{ state_text }}</span>
 <details class="info">
 <summary>会话信息</summary>
 <dl class="meta">
@@ -130,82 +130,8 @@
 </header>
 <div class="chat-body">
 {% for m in messages %}
-<article class="msg {{ m.role_class }}" id="{{ m.id }}">
-<div class="msg-head">
-<span class="marker">{% if m.role_class == "user" %}❯{% else %}⏺{% endif %}</span>
-<span class="who">{% if m.role_class == "user" %}你{% else %}{{ m.role }}{% endif %}</span>
-<span class="muted time">{{ m.time }}</span>
-</div>
-{% for b in m.blocks %}
-{% if b.kind == "explore" %}
-<details class="explore">
-<summary><span class="tname">探索</span> <span class="tin">{{ b.summary }}</span></summary>
-{% for c in b.children %}
-<div class="explore-item"><span class="tname">{{ c.name }}</span> <span class="tin">{{ c.summary }}</span>{% if c.truncated %} <a href="{{ c.href }}">全文</a>{% endif %}</div>
-{% endfor %}
-</details>
-{% else %}
-{% if b.kind == "tool" %}
-<details class="tool">
-<summary><span class="tname">{{ b.name }}</span> <span class="tin">{{ b.summary }}</span> <span class="badge">{{ b.status }}</span></summary>
-{% if !b.code.is_empty() %}
-<div class="diff-head"><span class="tname">{{ b.code_path }}</span> <span class="badge">写入</span></div>
-<pre class="code">{{ b.code }}</pre>
-{% endif %}
-{% match b.diff %}
-{% when Some with (d) %}
-{% for f in d.files %}
-<div class="diff-file">
-<div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
-{% if diff_split %}
-<table class="diff split">
-<tbody>
-{% for r in f.split %}
-{% if r.kind == "hunk" || r.kind == "meta" %}
-<tr class="dhunk"><td colspan="4">{{ r.old_text }}</td></tr>
-{% else %}
-<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_html|safe }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_html|safe }}</td></tr>
-{% endif %}
-{% endfor %}
-</tbody>
-</table>
-{% else %}
-<table class="diff">
-<tbody>
-{% for l in f.unified %}
-{% if l.kind == "hunk" || l.kind == "meta" %}
-<tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
-{% else %}
-<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.html|safe }}</td></tr>
-{% endif %}
-{% endfor %}
-</tbody>
-</table>
-{% endif %}
-{% if f.omitted %}<p class="muted small">补丁过长，本节只显示部分行。<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
-</div>
-{% endfor %}
-{% when None %}
-{% endmatch %}
-{% if !b.input.is_empty() && b.diff.is_none() && b.code.is_empty() %}<pre class="input">{{ b.input }}</pre>{% endif %}
-{% if !b.error.is_empty() %}<pre class="error">{{ b.error }}</pre>{% endif %}
-{% if !b.output.is_empty() %}<pre class="output">{{ b.output }}</pre>{% endif %}
-{% if b.truncated && b.code.is_empty() %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
-</details>
-{% else %}
-{% if b.kind == "reasoning" %}
-<details class="thinking"{% if !thinking_hide %} open{% endif %}>
-<summary>思考</summary>
-<div class="md">{{ b.html|safe }}</div>
-{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
-</details>
-{% else %}
-<div class="md">{{ b.html|safe }}</div>
-{% if b.truncated %}<p class="muted small">内容已截断，<a href="{{ b.href }}">查看完整内容</a></p>{% endif %}
-{% endif %}
-{% endif %}
-{% endif %}
-{% endfor %}
+<article class="msg {{ m.kind }}" id="{{ m.id }}">
+{{ m.body|safe }}
 </article>
 {% endfor %}
 {% if messages.is_empty() %}
@@ -257,7 +183,7 @@
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="cinput">
 <label class="attach" title="添加附件">📎<input type="file" name="files" multiple></label>
-<textarea name="text" rows="2" maxlength="100000" placeholder="输入消息，Enter 发送（Shift+Enter 换行）；/ 命令，@ 可补全工程内的文件"></textarea>
+<textarea name="text" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
 <button type="submit" class="send-btn">发送</button>
 </div>
 <div class="send-row">
@@ -281,6 +207,15 @@
 <span class="muted small">单个附件不超过 20 MB，最多 10 个。</span>
 </div>
 </form>
+{% if show_progress %}
+<div class="progress{% if progress_retry %} retry{% endif %}" title="正在执行 · 连按两下 Esc 中断"><span class="pbar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
+{% endif %}
+<div class="prompt-footer">
+<span class="pfoot-agent" title="{{ footer_agent }}">{{ footer_agent }}</span>
+<span class="pfoot-dir" title="{{ footer_dir_title }}">{{ footer_dir }}</span>
+{% if !footer_ctx.is_empty() %}<span class="pfoot-ctx" title="{{ footer_ctx_title }}"><span class="ctx-full">{{ footer_ctx }}</span><span class="ctx-compact">{{ footer_ctx_compact }}</span></span>{% endif %}
+{% if !footer_cost.is_empty() %}<span class="pfoot-cost" title="本会话费用">· {{ footer_cost }}</span>{% endif %}
+</div>
 </div>
 </section>
 </div>

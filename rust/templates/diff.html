@@ -8,15 +8,21 @@
 {% if split %}<a href="{{ unified_href }}">统一</a> · 并排{% else %}并排 · <a href="{{ split_href }}">统一</a>{% endif %}
 · 共 {{ files.len() }} 个文件 <span class="dadd">+{{ additions }}</span> <span class="ddel">-{{ deletions }}</span>
 </p>
+{% if !modes.is_empty() %}
+<p class="muted small">来源：{% for m in modes %}{% if m.active %}<b>{{ m.label }}</b>{% else %}<a href="{{ m.href }}">{{ m.label }}</a>{% endif %}{% if !loop.last %} · {% endif %}{% endfor %}{% if !base_label.is_empty() %}　对比 {{ base_label }}{% endif %}</p>
+{% endif %}
 {% if !from.is_empty() || !to.is_empty() %}<p class="muted small">区间：{{ from }}{% if !from.is_empty() && !to.is_empty() %} → {% endif %}{{ to }}</p>{% endif %}
-<p class="muted small">默认是最近一轮。可用 <code>from</code>、<code>to</code> 查询参数指定消息区间；跨度涉及目录变更时上游会拒绝。</p>
-{% if files.is_empty() %}
-<p class="muted">这一轮没有文件变更。</p>
+{% if !is_changes %}<p class="muted small">默认是最近一轮。可用 <code>from</code>、<code>to</code> 查询参数指定消息区间；跨度涉及目录变更时上游会拒绝。</p>{% endif %}
+{% if need_base %}
+<p class="muted">{{ empty_hint }}</p>
+{% if !base_links.is_empty() %}<p class="muted small">选择对比分支：{% for b in base_links %}<a href="{{ b.href }}">{{ b.label }}</a>{% if !loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+{% else if files.is_empty() %}
+<p class="muted">{{ empty_hint }}</p>
 {% else %}
 {% for f in files %}
 <div class="diff-file">
 <div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
-{% if split %}
+{% if split && f.status == "修改" %}
 <table class="diff split">
 <tbody>
 {% for r in f.split %}

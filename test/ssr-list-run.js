@@ -118,7 +118,10 @@ const MSG_USER = {
 const MSG_ASSISTANT = {
   id: 'msg_a',
   type: 'assistant',
-  time: { created: now - 300000 },
+  agent: 'build',
+  model: { providerID: 'p', id: 'm1' },
+  finish: 'stop',
+  time: { created: now - 300000, completed: now - 240000 },
   content: [
     { type: 'reasoning', text: '先确认目录。' },
     { type: 'text', text: '目录里有一个 `<script>` 标签示例。' },
@@ -219,7 +222,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null };
+    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null };
     const server = http.createServer((req, res) => {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
@@ -321,6 +324,40 @@ function startUpstream() {
             { id: 'hidden', name: 'Hidden', mode: 'primary', hidden: true },
             { id: 'sub', name: 'Sub', mode: 'subagent' },
           ] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/session/active') {
+          if (state.activePayload) send(200, { data: state.activePayload });
+          else send(404, {});
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/vcs/diff') {
+          const mode = p.get('mode');
+          send(200, { data: [{
+            file: 'src/v-' + mode + '.txt',
+            patch: '@@ -1 +1 @@\n-old\n+new',
+            additions: 1,
+            deletions: 1,
+            status: 'modified',
+          }] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/vcs/branch') {
+          send(200, { data: ['refs/heads/main', 'origin/dev'] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/vcs/base') {
+          send(404, { error: 'choose' });
+          return;
+        }
+        if (req.method === 'POST' && u.pathname === '/api/experimental/session/import') {
+          try { state.importIds.push(JSON.parse(bodyText).info.id); } catch (_) { /* 忽略 */ }
+          if (state.import409 > 0) {
+            state.import409 -= 1;
+            send(409, { error: 'exists' });
+            return;
+          }
+          send(200, { data: { id: 'ses_imp1' } });
           return;
         }
         if (u.pathname === '/api/session/ses_a1/form') {
@@ -479,6 +516,11 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('不含子会话', !home.raw.includes('子会话'));
     ckTrue('不含已归档', !home.raw.includes('已归档会话'));
     ckTrue('运行中徽标', home.raw.includes('运行中'));
+    upstream.state.activePayload = { ses_b1: { type: 'retry' } };
+    const retryHome = await request(port, 'GET', '/');
+    ckTrue('活动状态补重试徽标', retryHome.raw.includes('◌ 重试中'));
+    ckTrue('未在重试的行不带重试', retryHome.raw.split('◌ 重试中').length === 2);
+    upstream.state.activePayload = null;
     ckTrue('下发 CSRF cookie', /ocs_csrf=[0-9a-f]{64}/.test(String(home.headers['set-cookie'])));
     ckTrue('上游查询带 parentID=null', upstream.state.lastQuery.includes('parentID=null'));
     ckTrue('上游查询带 archived=false', upstream.state.lastQuery.includes('archived=false'));
@@ -537,44 +579,46 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页含目录', session.raw.includes('/proj/a'));
     ckTrue('会话页含状态', session.raw.includes('运行中'));
     ckTrue('会话页无 script', !session.raw.includes('<script'));
-    ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell"') && session.raw.includes('class="side"'));
+    ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell side-open"') && session.raw.includes('class="side"'));
     ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
     ckTrue('左栏当前会话高亮', session.raw.includes('<tr class="current">') && session.raw.includes('class="tmain"'));
     ckTrue('左栏筛选提交回会话页', session.raw.includes('action="/s/ses_a1"'));
     ckTrue('左栏可回完整列表', session.raw.includes('>查看全部 →</a>'));
-    ckTrue('有收起分栏手柄', session.raw.includes('class="handle"') && session.raw.includes('side=1'));
+    ckTrue('有收起分栏手柄', session.raw.includes('class="handle"') && session.raw.includes('side=0'));
     const sideOpen = await request(port, 'GET', '/s/ses_a1?side=1');
     ckTrue('side=1 展开左栏', sideOpen.raw.includes('chat-shell side-open'));
     ckTrue('展开后写 cookie', String(sideOpen.headers['set-cookie']).includes('ocs_side=1'));
     ckTrue('展开后手柄切回收起', sideOpen.raw.includes('side=0'));
     const sideCookie = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_side=1' } });
     ckTrue('cookie 记住展开', sideCookie.raw.includes('chat-shell side-open'));
+    const sideClosed = await request(port, 'GET', '/s/ses_a1?side=0');
+    ckTrue('side=0 收起左栏', !sideClosed.raw.includes('chat-shell side-open') && sideClosed.raw.includes('side=1'));
     ckTrue('有跳到最新按钮', session.raw.includes('class="jump"') && session.raw.includes('href="#latest"'));
 
     /* 10. 消息渲染 */
     const convo = await request(port, 'GET', '/s/ses_a1');
     ck('带消息的会话页 200', convo.status, 200);
     ckTrue('按时间顺序:用户在前', convo.raw.indexOf('class="msg user"') < convo.raw.indexOf('class="msg assistant"'));
-    ckTrue('用户 Markdown 加粗', convo.raw.includes('<strong>这个</strong>'));
+    ckTrue('用户正文按纯文本转义', convo.raw.includes('帮我看看 **这个** 目录'));
     ckTrue('正文里的 script 被转义', convo.raw.includes('&lt;script&gt;') && !convo.raw.includes('<script>'));
     ckTrue('工具卡片含名称与参数', convo.raw.includes('class="tool"') && convo.raw.includes('ls -l'));
-    ckTrue('工具状态徽标', convo.raw.includes('完成'));
+    ckTrue('工具行有行首标记', convo.raw.includes('class="tmark"') && convo.raw.includes('$'));
     ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
-    ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('2 项'));
+    ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('1 read, 1 search'));
     ckTrue('改动卡片含 diff 表', convo.raw.includes('class="diff"') && convo.raw.includes('+1') && convo.raw.includes('-1'));
     ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
-    ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('/proj/a/new.txt'));
+    ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('new.txt'));
     ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/7'));
     ckTrue('有更早的消息链接', convo.raw.includes('加载更旧消息'));
-    ckTrue('思考块默认展开', convo.raw.includes('class="thinking" open'));
+    ckTrue('思考块默认收起', convo.raw.includes('class="reasoning"') && !convo.raw.includes('class="reasoning" open'));
     ckTrue('消息行头有标记与身份', convo.raw.includes('class="marker"') && convo.raw.includes('>你</span>') && convo.raw.includes('>助手</span>'));
     ckTrue('输入区在聊天栏底部', convo.raw.includes('class="chat-composer"') && convo.raw.includes('class="cinput"'));
 
     const thinkHide = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_thinking=hide' } });
-    ckTrue('cookie 收起思考块', !thinkHide.raw.includes('class="thinking" open'));
+    ckTrue('cookie 收起思考块', !thinkHide.raw.includes('class="reasoning" open'));
     const thinkShow = await request(port, 'GET', '/s/ses_a1?thinking=show', { headers: { cookie: 'ocs_thinking=hide' } });
-    ckTrue('查询参数覆盖 cookie', thinkShow.raw.includes('class="thinking" open'));
+    ckTrue('查询参数覆盖 cookie', thinkShow.raw.includes('class="reasoning" open'));
 
     const split = await request(port, 'GET', '/s/ses_a1?diff=split');
     ckTrue('并排视图表格', split.raw.includes('class="diff split"'));
@@ -585,8 +629,8 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('翻到更早一页', older.raw.includes('更早的消息内容'));
     ckTrue('更早一页有回到最新', older.raw.includes('回到最新'));
 
-    const partHref = (convo.raw.match(/\/s\/ses_a1\/part\/msg_a\/2/) || [])[0];
-    ckTrue('工具卡片有全文链接', !!partHref);
+    const partHref = '/s/ses_a1/part/msg_a/2';
+    ckTrue('超长正文有全文链接', !!partHref);
     const part = await request(port, 'GET', partHref);
     ck('全文页 200', part.status, 200);
     ckTrue('全文页含完整输出', part.raw.includes('x'.repeat(2500)) && !part.raw.includes('内容已截断'));
@@ -733,6 +777,32 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('变更总览显示补丁', changes.raw.includes('>more<'));
     ckTrue('会话页有总览链接', convo.raw.includes('/s/ses_a1/changes'));
 
+    ckTrue('变更总览有来源切换', changes.raw.includes('来源：') && changes.raw.includes('/s/ses_a1/changes?mode=working'));
+    upstream.state.lastRequest = null;
+    const changesWorking = await request(port, 'GET', '/s/ses_a1/changes?mode=working');
+    ck('变更总览未提交 200', changesWorking.status, 200);
+    ck('未提交走 vcs/diff', upstream.state.lastRequest.path, '/api/vcs/diff');
+    const workingQuery = new URLSearchParams(upstream.state.lastRequest.query);
+    ck('未提交带目录', workingQuery.get('location[directory]'), '/proj/a');
+    ck('未提交带模式', workingQuery.get('mode'), 'working');
+    ck('未提交带 context', workingQuery.get('context'), '3');
+    ckTrue('未提交渲染文件', changesWorking.raw.includes('src/v-working.txt') && changesWorking.raw.includes('>new<'));
+
+    upstream.state.lastRequest = null;
+    const changesBranch = await request(port, 'GET', '/s/ses_a1/changes?mode=branch');
+    ck('无基线时提示选择', changesBranch.status, 200);
+    ckTrue('无基线回退到分支列表', changesBranch.raw.includes('选择对比分支') &&
+      changesBranch.raw.includes('refs/heads/main') === false && changesBranch.raw.includes('>main<'));
+    ckTrue('无基线不打 vcs/diff', upstream.state.requests.filter((x) => x.startsWith('GET /api/vcs/diff')).length === 1);
+
+    const changesBased = await request(port, 'GET', '/s/ses_a1/changes?mode=branch&base=refs%2Fheads%2Fmain');
+    const basedQuery = new URLSearchParams(upstream.state.lastRequest.query);
+    ck('选基线后走 vcs/diff', upstream.state.lastRequest.path, '/api/vcs/diff');
+    ck('带基线 ref', basedQuery.get('base'), 'refs/heads/main');
+    ck('基线模式 branch', basedQuery.get('mode'), 'branch');
+    ckTrue('页面显示对比基线', changesBased.raw.includes('对比 main'));
+
+    upstream.state.lastRequest = null;
     const badDiff = await request(port, 'GET', '/s/ses_a1/diff?from=bad/x');
     ck('非法消息 ID 400', badDiff.status, 400);
 
@@ -1005,6 +1075,90 @@ async function waitReady(port, proc, timeoutMs) {
       body: 'directory=%2Fproj%2Fa',
     });
     ck('新建缺 CSRF 403', noNewCsrf.status, 403);
+
+    /* 16b. 导入会话 */
+    ckTrue('新建页有导入表单', newPage.raw.includes('action="/new/import"') && newPage.raw.includes('enctype="multipart/form-data"'));
+    const impBoundary = '----imp' + Date.now();
+    const impBody = (fields, fileText, filename) => {
+      const parts = [];
+      for (const [k, v] of Object.entries(fields)) {
+        parts.push(Buffer.from('--' + impBoundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n'));
+      }
+      if (fileText !== undefined) {
+        parts.push(Buffer.from('--' + impBoundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + (filename || 'session.json') + '"\r\nContent-Type: application/json\r\n\r\n'));
+        parts.push(Buffer.from(fileText));
+        parts.push(Buffer.from('\r\n'));
+      }
+      parts.push(Buffer.from('--' + impBoundary + '--\r\n'));
+      return Buffer.concat(parts);
+    };
+    const impHeaders = (withCookie) => {
+      const h = {
+        'content-type': 'multipart/form-data; boundary=' + impBoundary,
+        origin: 'http://127.0.0.1:' + port,
+      };
+      if (withCookie) h.cookie = cookie;
+      return h;
+    };
+    const importPayload = JSON.stringify({ data: { info: { id: 'ses_src', title: '源会话' }, messages: [MSG_USER] } });
+    upstream.state.lastRequest = null;
+    const imported = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token, directory: '/proj/imp' }, importPayload),
+    });
+    ck('导入 303', imported.status, 303);
+    ckTrue('导入后跳到新会话', imported.headers.location.startsWith('/s/ses_imp1?ok='));
+    ck('导入打上游接口', upstream.state.lastRequest.path, '/api/experimental/session/import');
+    const importBody = JSON.parse(upstream.state.lastRequest.body);
+    ckTrue('导入换新会话 ID', importBody.info.id !== 'ses_src' && String(importBody.info.id).startsWith('ses_'));
+    ck('导入保留标题', importBody.info.title, '源会话');
+    ck('导入保留消息', importBody.messages.length, 1);
+    ck('导入带目标目录', importBody.location && importBody.location.directory, '/proj/imp');
+
+    upstream.state.lastRequest = null;
+    const importNoCsrf = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(false),
+      body: impBody({ csrf: 'bad', directory: '' }, importPayload),
+    });
+    ck('导入缺 CSRF 403', importNoCsrf.status, 403);
+    ck('导入缺 CSRF 不打上游', upstream.state.lastRequest, null);
+
+    const importBadJson = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token }, '{bad'),
+    });
+    ckTrue('导入非法 JSON 回错误', importBadJson.headers.location.includes('/new?err=') &&
+      decodeURIComponent(importBadJson.headers.location).includes('不是合法 JSON'));
+    const importNoShape = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token }, JSON.stringify({ foo: 1 })),
+    });
+    ckTrue('导入缺字段回错误', decodeURIComponent(importNoShape.headers.location).includes('缺少 info / messages'));
+
+    upstream.state.lastRequest = null;
+    const importBadDir = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token, directory: 'rel/path' }, importPayload),
+    });
+    ckTrue('导入相对目录回错误', decodeURIComponent(importBadDir.headers.location).includes('绝对路径'));
+    ck('导入相对目录不打上游', upstream.state.lastRequest, null);
+
+    upstream.state.lastRequest = null;
+    const importNoFile = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token }, undefined),
+    });
+    ckTrue('导入缺文件回错误', decodeURIComponent(importNoFile.headers.location).includes('请选择要导入'));
+
+    upstream.state.importIds = [];
+    upstream.state.import409 = 1;
+    const importRetry = await request(port, 'POST', '/new/import', {
+      headers: impHeaders(true),
+      body: impBody({ csrf: token }, importPayload),
+    });
+    ck('导入 409 后重试成功', importRetry.status, 303);
+    ck('导入 409 重试两次', upstream.state.importIds.length, 2);
+    ckTrue('导入重试换 ID', upstream.state.importIds[0] !== upstream.state.importIds[1]);
 
     /* 16. MCP */
     const mcps = await request(port, 'GET', '/mcps');

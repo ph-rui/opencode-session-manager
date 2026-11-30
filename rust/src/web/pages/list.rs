@@ -37,6 +37,7 @@ pub struct RowView {
     pub tokens: String,
     pub updated: String,
     pub running: bool,
+    pub retry: bool,
     pub archived: bool,
     pub pinned: bool,
 }
@@ -53,7 +54,11 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let value = match client::get_json(state, "/api/session", &refs).await {
+    let (value, active) = tokio::join!(
+        client::get_json(state, "/api/session", &refs),
+        client::get_json(state, "/api/session/active", &[]),
+    );
+    let value = match value {
         Ok(value) => value,
         Err(e) => {
             return render::error(
@@ -64,20 +69,30 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             )
         }
     };
+    let active = active.ok();
 
     let now = crate::now_ms();
     let mut rows: Vec<RowView> = rows_from(&value)
         .into_iter()
-        .map(|row| RowView {
-            id: row.id,
-            title: row.title,
-            directory: row.directory,
-            model: row.model,
-            tokens: row.tokens,
-            updated: rel_time(now, row.updated_ms),
-            running: row.running,
-            archived: row.archived,
-            pinned: row.pinned,
+        .map(|row| {
+            let state = active
+                .as_ref()
+                .and_then(|v| v.get("data"))
+                .and_then(|d| d.get(&row.id))
+                .and_then(|e| e.get("type"))
+                .and_then(|v| v.as_str());
+            RowView {
+                id: row.id,
+                title: row.title,
+                directory: row.directory,
+                model: row.model,
+                tokens: row.tokens,
+                updated: rel_time(now, row.updated_ms),
+                running: row.running || state == Some("busy") || state == Some("retry"),
+                retry: state == Some("retry"),
+                archived: row.archived,
+                pinned: row.pinned,
+            }
         })
         .collect();
     rows.sort_by_key(|row| !row.pinned);

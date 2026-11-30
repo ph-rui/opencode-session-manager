@@ -9,7 +9,7 @@
 ### 1. 只读页面
 
 1. `/s/{id}/diff`：调用 `/api/session/{id}/diff`，支持 `from`、`to` 与 `view=split|unified`。`from`/`to` 只接受 `msg_` 前缀的上游消息 ID，存在性交给上游；上游 400 时显示原因。
-2. `/s/{id}/changes`：读取完整导出，把各轮工具 `state.metadata.files` 按路径合并，保留最后一次改动，渲染变更总览。
+2. `/s/{id}/changes`：默认「整个会话」，读取完整导出把各轮工具 `state.metadata.files` 按路径合并；`mode=working|branch|committed` 改走 `/api/vcs/diff`，`branch`/`committed` 需要对比基线：先读 `/api/vcs/base`，503 时列出 `/api/vcs/branch` 供选择，基线放在 `base` 查询参数里。
 3. `/s/{id}/transcript`：复用 `export.md` 的转录生成逻辑，输出等宽文本页；`thinking=show` 与 `tools=hide` 控制思考块和工具行。
 4. `/s/{id}/family`、`/s/{id}/timeline`：阶段 5 前段已完成，分别展示父链与子会话树、按时间排列的用户消息。
 5. `/s/{id}/export.md`、`.json`：调用上游完整导出，`thinking`、`tools` 控制 Markdown 内容。
@@ -29,7 +29,8 @@
 4. `/skills`、`/commands`：只读列表，分别来自 `/api/skill` 与 `/api/command`。
 5. `/settings`：面板版本、鉴权、目录与思考块默认状态；偏好写 cookie，`next=/settings` 时回设置页。`POST /settings/diff` 只写 `cli.json` 的 `diffs.view`，与 TUI 共用，其它键保留。
 6. `/new`：标题、目录、模型、智能体；目录必须绝对路径，成功后跳到新会话页。
-7. 会话页发送表单增加技能多选，技能 ID 随 `skills[]` 提交给 `/prompt`。
+7. `POST /new/import`：multipart 上传本面板导出的 JSON，兼容 `{data:{info,messages}}` 与 `{info,messages}`；换新会话 ID 后调 `/api/experimental/session/import`，409 时重试，最多 3 次；目录可留空沿用文件位置。
+8. 会话页发送表单增加技能多选，技能 ID 随 `skills[]` 提交给 `/prompt`。
 
 ### 4. diff 着色
 
@@ -75,9 +76,9 @@
 
 ## 测试
 
-- `cargo test`：104 项，覆盖 diff 解析与行内高亮、转录、状态数字/费用、MCP 名称、表单字段、ID 校验等。
+- `cargo test`：106 项，覆盖 diff 解析与行内高亮、转录、状态数字/费用、MCP 名称、表单字段、ID 校验、会话 ID 生成等。
 - `test/ssr-page-run.js`：24 项。
-- `test/ssr-list-run.js`：305 项，新增变更页、变更总览、转录、表单、权限、worktree、状态、MCP、技能、命令、设置、新建与技能发送断言，以及 Tokens 列、顶栏、会话页两栏、分栏收起/展开与跳到最新断言。
+- `test/ssr-list-run.js`：340 项，新增变更页、变更总览（含 VCS 三种来源与基线回退）、转录、表单、权限、worktree、状态、MCP、技能、命令、设置、新建、导入（含 409 重试）与技能发送断言，以及 Tokens 列、顶栏、会话页两栏、活动状态重试徽标、分栏收起/展开与跳到最新断言。
 
 ## 未做与已知取舍
 
@@ -86,3 +87,4 @@
 - 状态页自动刷新依赖浏览器 meta refresh，不能局部更新。
 - worktree 页面不直接提供「把会话移入」的输入框：会话 ID 在 URL 里，零 JS 下只能从会话页发起移动。
 - 旧 SPA 的快捷键、命令面板、补全、输入历史、拖放/粘贴附件、标签栏、SSE 流式渲染均按设计删除。
+- 目录选择器、更新提示条需要前端脚本轮询或弹窗，零 JS 形态下保留为手工输入路径与 `/__update-check` 接口，不在页面上显示提示条。

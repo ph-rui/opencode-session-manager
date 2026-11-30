@@ -9,7 +9,9 @@ use crate::config;
 use crate::health;
 use crate::web::client::{self, UpstreamError};
 use crate::web::list_query::{list_href, ListParams};
-use crate::web::messages::{messages_from, MessageView};
+use crate::web::messages::{
+    context_usage, last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
+};
 use crate::web::page::query_url;
 use crate::web::render;
 use crate::web::sessions::{rel_time, rows_from, valid_session_id};
@@ -27,11 +29,9 @@ pub struct SessionPage {
     pub directory: String,
     pub model: String,
     pub agent: String,
-    pub status: &'static str,
     pub created: String,
     pub updated: String,
     pub messages: Vec<MessageView>,
-    pub thinking_hide: bool,
     pub older_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
@@ -59,6 +59,17 @@ pub struct SessionPage {
     pub all_href: String,
     pub side_open: bool,
     pub side_href: String,
+    pub state_text: String,
+    pub state_class: &'static str,
+    pub show_progress: bool,
+    pub progress_retry: bool,
+    pub footer_agent: String,
+    pub footer_dir: String,
+    pub footer_dir_title: String,
+    pub footer_ctx: String,
+    pub footer_ctx_compact: String,
+    pub footer_ctx_title: String,
+    pub footer_cost: String,
 }
 
 pub struct SideRow {
@@ -68,6 +79,7 @@ pub struct SideRow {
     pub updated: String,
     pub tokens: String,
     pub running: bool,
+    pub retry: bool,
     pub current: bool,
 }
 
@@ -104,10 +116,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .map(str::trim)
         .filter(|v| !v.is_empty());
     let thinking_param = forms::field(&pairs, "thinking").filter(|v| *v == "hide" || *v == "show");
+    // 与旧版一致：思考块默认收起，点摘要才展开。
     let thinking_hide = match thinking_param {
         Some("hide") => true,
         Some("show") => false,
-        _ => forms::cookie(headers, "ocs_thinking").as_deref() == Some("hide"),
+        _ => forms::cookie(headers, "ocs_thinking").as_deref() != Some("show"),
     };
     let diff_split = match forms::field(&pairs, "diff") {
         Some("split") => true,
@@ -120,9 +133,10 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         }
     };
     let side_param = forms::field(&pairs, "side").map(|v| v == "1" || v == "true");
+    // 桌面默认展开左栏；只有显式收起（cookie=0）才折叠。
     let side_open = match side_param {
         Some(open) => open,
-        None => forms::cookie(headers, "ocs_side").as_deref() == Some("1"),
+        None => forms::cookie(headers, "ocs_side").as_deref() != Some("0"),
     };
     let side_cookie = side_param.map(|open| {
         format!(
@@ -185,24 +199,40 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let now = crate::now_ms();
-    let (models_value, agents_value, skills_value, list_value) = tokio::join!(
-        client::get_json(state, "/api/model", &[]),
-        client::get_json(state, "/api/agent", &[]),
-        client::get_json(state, "/api/skill", &[]),
-        client::get_json(state, "/api/session", &list_refs),
-    );
+    let dir = row.directory.clone();
+    let loc_query: [(&str, &str); 1] = [("location[directory]", dir.as_str())];
+    let (models_value, agents_value, skills_value, list_value, vcs_value, active_value) =
+        tokio::join!(
+            client::get_json(state, "/api/model", &loc_query),
+            client::get_json(state, "/api/agent", &loc_query),
+            client::get_json(state, "/api/skill", &[]),
+            client::get_json(state, "/api/session", &list_refs),
+            client::get_json(state, "/api/vcs", &loc_query),
+            client::get_json(state, "/api/session/active", &[]),
+        );
+    let active_data = active_value.as_ref().ok().and_then(|v| v.get("data"));
+    let active_state = |sid: &str| {
+        active_data
+            .and_then(|d| d.get(sid))
+            .and_then(|e| e.get("type"))
+            .and_then(|v| v.as_str())
+    };
     let mut list_err = String::new();
     let mut list_rows: Vec<SideRow> = match &list_value {
         Ok(value) => rows_from(value)
             .into_iter()
-            .map(|row| SideRow {
-                current: row.id == id,
-                id: row.id,
-                title: row.title,
-                directory: row.directory,
-                updated: rel_time(now, row.updated_ms),
-                tokens: row.tokens,
-                running: row.running,
+            .map(|row| {
+                let state = active_state(&row.id);
+                SideRow {
+                    current: row.id == id,
+                    id: row.id,
+                    title: row.title,
+                    directory: row.directory,
+                    updated: rel_time(now, row.updated_ms),
+                    tokens: row.tokens,
+                    running: row.running || state == Some("busy") || state == Some("retry"),
+                    retry: state == Some("retry"),
+                }
             })
             .collect(),
         Err(e) => {
@@ -222,6 +252,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                 updated: rel_time(now, row.updated_ms),
                 tokens: row.tokens.clone(),
                 running: row.running,
+                retry: false,
             },
         );
     }
@@ -248,8 +279,18 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         }
     };
 
-    let mut views = messages_from(&messages, id, now);
-    views.reverse();
+    let model_infos = model_infos(models_value.as_ref().ok());
+    let home = config::home_dir().display().to_string();
+    let render_ctx = RenderCtx {
+        session_id: id,
+        directory: &dir,
+        home: &home,
+        models: &model_infos,
+        now_ms: now,
+        split: diff_split,
+        thinking_open: !thinking_hide,
+    };
+    let views = messages_from(&messages, &render_ctx);
     let older = messages
         .get("cursor")
         .and_then(|c| c.get("next"))
@@ -317,16 +358,121 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let status = if row.archived {
-        "已归档"
-    } else if row.running {
-        "运行中"
+    // 运行状态以 /api/session/active 为准（与旧版 runStatus 同源）；拿不到时退回会话行的 busy/idle。
+    let active_type = active_value
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("data"))
+        .and_then(|d| d.get(id))
+        .and_then(|e| e.get("type"))
+        .and_then(|v| v.as_str());
+    let compaction_running = messages
+        .get("data")
+        .and_then(|v| v.as_array())
+        .and_then(|list| {
+            list.iter()
+                .find(|m| m.get("type").and_then(|v| v.as_str()) == Some("compaction"))
+                .map(|m| m.get("status").and_then(|v| v.as_str()) == Some("running"))
+        })
+        .unwrap_or(false);
+    let running = match &active_value {
+        Ok(_) => active_type.is_some(),
+        Err(_) => row.running,
+    } || compaction_running;
+    let retrying = active_type == Some("retry")
+        || (active_type.is_none() && last_is_retry(&messages));
+    let (state_text, state_class) = if retrying {
+        ("◌ 重试中".to_string(), "retry")
+    } else if running {
+        ("● 运行中".to_string(), "running")
+    } else if row.archived {
+        ("已归档".to_string(), "")
     } else {
-        "空闲"
+        ("空闲".to_string(), "")
+    };
+    let show_progress = retrying || running;
+
+    let usage = context_usage(&messages, &model_infos);
+    let ctx_full = usage
+        .as_ref()
+        .map(|u| match u.percent {
+            Some(pct) => format!("{} ({}%)", crate::web::messages::fmt_size_public(u.tokens), pct),
+            None => crate::web::messages::fmt_size_public(u.tokens),
+        })
+        .unwrap_or_default();
+    let ctx_compact = usage
+        .as_ref()
+        .map(|u| match u.percent {
+            Some(pct) => format!("{pct}% ctx"),
+            None => crate::web::messages::fmt_size_public(u.tokens),
+        })
+        .unwrap_or_default();
+    let ctx_title = usage
+        .as_ref()
+        .map(|u| match u.percent {
+            Some(pct) => format!(
+                "上下文用量 {} tokens（{pct}%）",
+                crate::web::messages::thousands_public(u.tokens)
+            ),
+            None => format!(
+                "上下文用量 {} tokens",
+                crate::web::messages::thousands_public(u.tokens)
+            ),
+        })
+        .unwrap_or_default();
+    let cost = info.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let footer_cost = if cost > 0.0 {
+        format!("${cost:.2}")
+    } else {
+        String::new()
+    };
+    let agent_name = agent_options(agents_value.as_ref().ok())
+        .into_iter()
+        .find(|name| name == &agent)
+        .map(|name| titlecase_word(&name))
+        .unwrap_or_else(|| titlecase_word(&agent));
+    let model_display = model_infos
+        .iter()
+        .find(|m| format!("{}/{}", m.provider, m.id) == row.model)
+        .map(|m| {
+            if m.name.is_empty() {
+                m.id.clone()
+            } else {
+                m.name.clone()
+            }
+        })
+        .unwrap_or_else(|| row.model.clone());
+    let variant = info
+        .get("model")
+        .and_then(|m| m.get("variant"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let model_tail = if variant.is_empty() || variant == "default" {
+        model_display
+    } else {
+        format!("{model_display} · {variant}")
+    };
+    let footer_agent = [agent_name, model_tail]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let branch = vcs_value
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("data"))
+        .and_then(|d| d.get("branch"))
+        .and_then(|b| b.get("current"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let short_dir = abbreviate_home(&dir, &home);
+    let footer_dir = if branch.is_empty() {
+        short_dir
+    } else {
+        format!("{short_dir}:{branch}")
     };
     let token = csrf_token(headers);
     let at_root = row.archived;
-    let running = row.running;
     let model_key = row.model.clone();
     let short_id = short_session_id(&row.id);
     let all_href = list_href(&list_params, &[]);
@@ -344,11 +490,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         directory: row.directory,
         model: row.model,
         agent,
-        status,
         created: rel_time(now, created_ms),
         updated: rel_time(now, row.updated_ms),
         messages: views,
-        thinking_hide,
         older_href,
         latest_href,
         has_cursor: cursor.is_some(),
@@ -376,6 +520,17 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         all_href,
         side_open,
         side_href,
+        state_text,
+        state_class,
+        show_progress,
+        progress_retry: retrying,
+        footer_agent,
+        footer_dir,
+        footer_dir_title: dir.clone(),
+        footer_ctx: ctx_full,
+        footer_ctx_compact: ctx_compact,
+        footer_ctx_title: ctx_title,
+        footer_cost,
     };
     match page.render() {
         Ok(html) => {
@@ -488,6 +643,64 @@ pub(crate) fn agent_options(value: Option<&Value>) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// 模型表：会话页的脚注、上下文用量都要拿它换显示名与 `limit.context`。
+pub(crate) fn model_infos(value: Option<&Value>) -> Vec<ModelInfo> {
+    let Some(list) = value.and_then(|v| v.get("data")).and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|item| {
+            let provider = item.get("providerID").and_then(|v| v.as_str())?.to_string();
+            let id = item.get("modelID").and_then(|v| v.as_str())?.to_string();
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let context = item
+                .get("limit")
+                .and_then(|v| v.get("context"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Some(ModelInfo {
+                provider,
+                id,
+                name,
+                context,
+            })
+        })
+        .collect()
+}
+
+fn titlecase_word(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = true;
+    for ch in text.chars() {
+        if start && ch.is_alphabetic() {
+            out.extend(ch.to_uppercase());
+        } else {
+            out.push(ch);
+        }
+        start = !ch.is_alphanumeric() && ch != '_';
+    }
+    out
+}
+
+/// home 下的路径缩成 `~/…`，正好是 home 就是 `~`；其余原样。
+fn abbreviate_home(dir: &str, home: &str) -> String {
+    if dir.is_empty() || home.is_empty() {
+        return dir.to_string();
+    }
+    if dir == home {
+        return "~".to_string();
+    }
+    match dir.strip_prefix(&format!("{home}/")) {
+        Some(rest) => format!("~/{rest}"),
+        None => dir.to_string(),
+    }
 }
 
 #[cfg(test)]

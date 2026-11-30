@@ -69,6 +69,7 @@ fn allowed_url(url: &str) -> bool {
 }
 
 /// 纯文本摘录：跳过 HTML，供 tool 摘要等使用。
+#[allow(dead_code)]
 pub fn plain_excerpt(text: &str, max_chars: usize) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = line.replace('\n', " ");

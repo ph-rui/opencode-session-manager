@@ -3,6 +3,7 @@
 {% block content %}
 <section class="card">
 <p class="muted"><a href="/">返回会话列表</a></p>
+{% if !error.is_empty() %}<p class="flash bad">{{ error }}</p>{% endif %}
 <h1>新建会话</h1>
 <form method="post" action="/new" class="filters">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -21,6 +22,16 @@
 {% endfor %}
 </datalist>
 <button type="submit">创建</button>
+</form>
+</section>
+<section class="card">
+<h2 id="import">导入会话</h2>
+<p class="muted small">上传本面板「导出 JSON」得到的文件；目录留空则沿用文件里的位置。</p>
+<form method="post" action="/new/import" enctype="multipart/form-data" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>JSON 文件 <input type="file" name="file" accept="application/json,.json" required></label>
+<label>目标目录 <input type="text" name="directory" placeholder="留空则用文件里的目录" maxlength="4096"></label>
+<button type="submit">导入</button>
 </form>
 </section>
 {% endblock %}

@@ -4,6 +4,8 @@ use askama::Template;
 use axum::body::{to_bytes, Body};
 use axum::http::header::LOCATION;
 use axum::http::{HeaderMap, Request, Response, StatusCode};
+use std::collections::HashMap;
+
 use serde_json::{json, Map, Value};
 
 use crate::web::client::{self, UpstreamError};
@@ -47,11 +49,20 @@ pub struct FieldView {
     pub options: Vec<OptionView>,
     pub min: String,
     pub max: String,
+    pub custom: bool,
+    pub single: bool,
+    pub url: String,
+    pub url_ok: bool,
+    pub input_type: String,
+    pub min_len: String,
+    pub max_len: String,
+    pub pattern: String,
 }
 
 pub struct OptionView {
     pub value: String,
     pub label: String,
+    pub description: String,
 }
 
 #[derive(Template)]
@@ -68,7 +79,8 @@ pub struct PermissionsPage {
 pub struct PermissionView {
     pub id: String,
     pub action: String,
-    pub resources: String,
+    pub tool: String,
+    pub resources: Vec<String>,
     pub message: String,
 }
 
@@ -204,63 +216,136 @@ async fn reply_form(
         .get("fields")
         .and_then(|v| v.as_array())
         .ok_or_else(|| "表单没有字段".to_string())?;
+
+    // 先按字段把原始值读出来（含 inactive 字段），用于 when 条件求值。
+    let raws: Vec<Option<Value>> = fields.iter().map(|f| raw_value(f, pairs)).collect();
+    let mut raw_map: HashMap<&str, &Value> = HashMap::new();
+    for (field, raw) in fields.iter().zip(raws.iter()) {
+        if let (Some(key), Some(value)) = (field.get("key").and_then(|v| v.as_str()), raw) {
+            raw_map.insert(key, value);
+        }
+    }
+
     let mut answer = Map::new();
-    for field in fields {
+    for (field, raw) in fields.iter().zip(raws.iter()) {
         let Some(key) = field.get("key").and_then(|v| v.as_str()) else {
             continue;
         };
+        // when 不满足的字段与旧版一致：不提交、也不校验。
+        if !field_active(field, &raw_map) {
+            continue;
+        }
         let kind = field.get("type").and_then(|v| v.as_str()).unwrap_or("string");
         let required = field
             .get("required")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let name = format!("f_{key}");
-        let raw = forms::field(pairs, &name).unwrap_or("").trim();
+        let title = field_title(field, key);
         match kind {
             "boolean" => {
-                let value = forms::field(pairs, &name).is_some();
+                let value = raw.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
                 answer.insert(key.to_string(), json!(value));
             }
-            "multiselect" => {
-                let values: Vec<Value> = pairs
-                    .iter()
-                    .filter(|(k, _)| k == &name)
-                    .map(|(_, v)| json!(v))
-                    .collect();
-                if required && values.is_empty() {
-                    return Err(format!("请填写 {}", field_title(field, key)));
+            "external" => {
+                if raw.as_ref().and_then(|v| v.as_bool()) != Some(true) {
+                    return Err("请先打开授权页面并勾选「我已完成授权」".to_string());
                 }
-                if !values.is_empty() {
-                    answer.insert(key.to_string(), Value::Array(values));
-                }
+                answer.insert(key.to_string(), json!(true));
             }
-            "external" => continue,
-            "number" | "integer" => {
-                if raw.is_empty() {
+            "multiselect" => {
+                let mut values: Vec<Value> = raw
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut seen = std::collections::HashSet::new();
+                values.retain(|v| seen.insert(v.to_string()));
+                if values.is_empty() {
                     if required {
-                        return Err(format!("请填写 {}", field_title(field, key)));
+                        return Err(format!("{title}：请至少选择一项"));
                     }
                     continue;
                 }
-                let number: f64 = raw
-                    .parse()
-                    .map_err(|_| format!("{} 必须是数字", field_title(field, key)))?;
+                if let Some(min) = field.get("minItems").and_then(|v| v.as_u64()) {
+                    if (values.len() as u64) < min {
+                        return Err(format!("{title}：至少选 {min} 项"));
+                    }
+                }
+                if let Some(max) = field.get("maxItems").and_then(|v| v.as_u64()) {
+                    if (values.len() as u64) > max {
+                        return Err(format!("{title}：最多选 {max} 项"));
+                    }
+                }
+                if field.get("custom").and_then(|v| v.as_bool()) != Some(true) {
+                    if let Some(options) = field.get("options").and_then(|v| v.as_array()) {
+                        for value in &values {
+                            if !options.iter().any(|o| o.get("value") == Some(value)) {
+                                return Err(format!("{title}：不可选项 {}", text_of(value)));
+                            }
+                        }
+                    }
+                }
+                answer.insert(key.to_string(), Value::Array(values));
+            }
+            "number" | "integer" => {
+                let Some(raw) = raw else {
+                    if required {
+                        return Err(format!("{title}：此项必填"));
+                    }
+                    continue;
+                };
+                let Some(number) = raw.as_f64() else {
+                    return Err(format!("{title}：应为数字"));
+                };
                 if kind == "integer" && number.fract() != 0.0 {
-                    return Err(format!("{} 必须是整数", field_title(field, key)));
+                    return Err(format!("{title}：应为整数"));
+                }
+                if let Some(min) = field.get("minimum").and_then(|v| v.as_f64()) {
+                    if number < min {
+                        return Err(format!("{title}：不得小于 {}", default_text(&json!(min))));
+                    }
+                }
+                if let Some(max) = field.get("maximum").and_then(|v| v.as_f64()) {
+                    if number > max {
+                        return Err(format!("{title}：不得大于 {}", default_text(&json!(max))));
+                    }
                 }
                 answer.insert(key.to_string(), json!(number));
             }
             _ => {
-                if raw.is_empty() {
+                let Some(raw) = raw else {
                     if required {
-                        return Err(format!("请填写 {}", field_title(field, key)));
+                        return Err(format!("{title}：此项必填"));
                     }
                     continue;
-                }
-                if raw.chars().count() > ANSWER_MAX {
+                };
+                let text = raw.as_str().unwrap_or("").to_string();
+                if text.chars().count() > ANSWER_MAX {
                     return Err("回答过长".to_string());
                 }
-                answer.insert(key.to_string(), json!(raw));
+                if let Some(min) = field.get("minLength").and_then(|v| v.as_u64()) {
+                    if (text.chars().count() as u64) < min {
+                        return Err(format!("{title}：至少 {min} 个字符"));
+                    }
+                }
+                if let Some(max) = field.get("maxLength").and_then(|v| v.as_u64()) {
+                    if (text.chars().count() as u64) > max {
+                        return Err(format!("{title}：最多 {max} 个字符"));
+                    }
+                }
+                let custom = field.get("custom").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !custom {
+                    if let Some(options) = field.get("options").and_then(|v| v.as_array()) {
+                        if !options.is_empty()
+                            && !options
+                                .iter()
+                                .any(|o| o.get("value").and_then(|v| v.as_str()) == Some(text.as_str()))
+                        {
+                            return Err(format!("{title}：请选择可选值"));
+                        }
+                    }
+                }
+                answer.insert(key.to_string(), json!(text));
             }
         }
     }
@@ -380,13 +465,26 @@ fn field_view(field: &Value) -> FieldView {
         .unwrap_or("string")
         .to_string();
     let default = field.get("default");
+    let url = field
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // 标题兜底与旧版 fldLabel 一致：external 没有标题时显示授权地址。
+    let title = field
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if kind == "external" && !url.is_empty() {
+                url.clone()
+            } else {
+                key.clone()
+            }
+        });
     FieldView {
         name: format!("f_{key}"),
-        title: field
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&key)
-            .to_string(),
+        title,
         description: field
             .get("description")
             .and_then(|v| v.as_str())
@@ -405,10 +503,14 @@ fn field_view(field: &Value) -> FieldView {
             .map(default_text)
             .unwrap_or_default(),
         default_bool: default.and_then(|v| v.as_bool()).unwrap_or(false),
-        default_values: default
-            .and_then(|v| v.as_array())
-            .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_default(),
+        default_values: match default {
+            Some(Value::Array(list)) => list
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            Some(Value::String(text)) if !text.is_empty() => vec![text.clone()],
+            _ => Vec::new(),
+        },
         hidden: field.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false),
         options: field
             .get("options")
@@ -423,6 +525,11 @@ fn field_view(field: &Value) -> FieldView {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or(&value)
                                 .to_string(),
+                            description: option
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                             value,
                         })
                     })
@@ -431,6 +538,28 @@ fn field_view(field: &Value) -> FieldView {
             .unwrap_or_default(),
         min: field.get("minimum").map(default_text).unwrap_or_default(),
         max: field.get("maximum").map(default_text).unwrap_or_default(),
+        custom: field.get("custom").and_then(|v| v.as_bool()).unwrap_or(false),
+        single: field.get("maxItems").and_then(|v| v.as_u64()) == Some(1),
+        url: url.clone(),
+        url_ok: {
+            let lower = url.trim().to_ascii_lowercase();
+            lower.starts_with("http://") || lower.starts_with("https://")
+        },
+        input_type: match field.get("format").and_then(|v| v.as_str()) {
+            Some("email") => "email",
+            Some("uri") => "url",
+            Some("date") => "date",
+            Some("date-time") => "datetime-local",
+            _ => "text",
+        }
+        .to_string(),
+        min_len: field.get("minLength").map(default_text).unwrap_or_default(),
+        max_len: field.get("maxLength").map(default_text).unwrap_or_default(),
+        pattern: field
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         kind,
     }
 }
@@ -447,11 +576,17 @@ fn permissions_from(value: &Value) -> Vec<PermissionView> {
                 .and_then(|v| v.as_array())
                 .map(|list| {
                     list.iter()
-                        .filter_map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
                 })
                 .unwrap_or_default();
+            let tool = item
+                .get("source")
+                .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("tool"))
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             Some(PermissionView {
                 action: item
                     .get("action")
@@ -464,6 +599,7 @@ fn permissions_from(value: &Value) -> Vec<PermissionView> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                tool,
                 id,
             })
         })
@@ -478,6 +614,97 @@ fn default_text(value: &Value) -> String {
         }
         Value::Number(number) => number.to_string(),
         _ => String::new(),
+    }
+}
+
+/// 读取字段的原始值（不校验）：布尔与 external 一律给出布尔，数字尝试转成数值，
+/// 多选给出数组，其余给出字符串；空值给 None。
+fn raw_value(field: &Value, pairs: &[(String, String)]) -> Option<Value> {
+    let key = field.get("key")?.as_str()?;
+    let kind = field.get("type").and_then(|v| v.as_str()).unwrap_or("string");
+    let name = format!("f_{key}");
+    match kind {
+        "boolean" => Some(json!(forms::field(pairs, &name).is_some())),
+        "external" => {
+            let checked = forms::field(pairs, &name).is_some();
+            if checked {
+                Some(json!(true))
+            } else {
+                None
+            }
+        }
+        "multiselect" => {
+            let values: Vec<Value> = pairs
+                .iter()
+                .filter(|(k, _)| k == &name)
+                .map(|(_, v)| json!(v))
+                .collect();
+            if values.is_empty() {
+                None
+            } else {
+                Some(Value::Array(values))
+            }
+        }
+        "number" | "integer" => {
+            let text = forms::field(pairs, &name).unwrap_or("").trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(
+                    text.parse::<f64>()
+                        .map(|n| json!(n))
+                        .unwrap_or_else(|_| json!(text)),
+                )
+            }
+        }
+        _ => {
+            let text = forms::field(pairs, &name).unwrap_or("").trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(json!(text))
+            }
+        }
+    }
+}
+
+/// 与旧版 fldActive 等价的条件求值：when 全部满足才算激活。
+fn field_active(field: &Value, values: &HashMap<&str, &Value>) -> bool {
+    let Some(list) = field.get("when").and_then(|v| v.as_array()) else {
+        return true;
+    };
+    list.iter().all(|cond| {
+        let Some(key) = cond.get("key").and_then(|v| v.as_str()) else {
+            return true;
+        };
+        let Some(value) = values.get(key) else {
+            return false;
+        };
+        let value = *value;
+        let expected = cond.get("value");
+        let eq = match value {
+            Value::Array(list) => expected
+                .map(|e| list.iter().any(|item| item == e || text_of(item) == text_of(e)))
+                .unwrap_or(false),
+            other => expected
+                .map(|e| other == e || text_of(other) == text_of(e))
+                .unwrap_or(false),
+        };
+        if cond.get("op").and_then(|v| v.as_str()) == Some("ne") {
+            !eq
+        } else {
+            eq
+        }
+    })
+}
+
+/// 条件里的值可能是 true / 1 / "1"，比较前统一成文本。
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -620,12 +847,67 @@ mod tests {
     }
 
     #[test]
+    fn reads_conditional_and_option_fields() {
+        let value = json!({ "data": [{
+            "id": "frm_3",
+            "title": "条件",
+            "fields": [
+                { "key": "t", "type": "string", "title": "类型", "default": "x",
+                  "options": [{ "value": "x", "label": "X", "description": "说明" }], "custom": true },
+                { "key": "y", "type": "string", "when": [{ "key": "t", "op": "eq", "value": "x" }] }
+            ]
+        }] });
+        let forms = forms_from(&value);
+        let field = &forms[0].fields[0];
+        assert_eq!(field.options[0].description, "说明");
+        assert!(field.custom);
+        assert!(field.single == false);
+    }
+
+    #[test]
+    fn evaluates_when_conditions() {
+        let field = json!({ "key": "b", "when": [{ "key": "a", "op": "eq", "value": "x" }] });
+        let hit = json!("x");
+        let miss = json!("y");
+        let mut map = HashMap::new();
+        assert!(!field_active(&field, &map));
+        map.insert("a", &hit);
+        assert!(field_active(&field, &map));
+        map.insert("a", &miss);
+        assert!(!field_active(&field, &map));
+
+        let multi = json!({ "key": "b", "when": [{ "key": "a", "op": "eq", "value": "x" }] });
+        let list = json!(["y", "x"]);
+        let mut map = HashMap::new();
+        map.insert("a", &list);
+        assert!(field_active(&multi, &map));
+    }
+
+    #[test]
+    fn reads_raw_field_values() {
+        let pairs = vec![
+            ("f_tags".to_string(), "x".to_string()),
+            ("f_tags".to_string(), "y".to_string()),
+            ("f_n".to_string(), "2.5".to_string()),
+            ("f_ok".to_string(), "1".to_string()),
+        ];
+        let tags = json!({ "key": "tags", "type": "multiselect" });
+        assert_eq!(raw_value(&tags, &pairs), Some(json!(["x", "y"])));
+        let n = json!({ "key": "n", "type": "number" });
+        assert_eq!(raw_value(&n, &pairs), Some(json!(2.5)));
+        let ok = json!({ "key": "ok", "type": "boolean" });
+        assert_eq!(raw_value(&ok, &pairs), Some(json!(true)));
+        let miss = json!({ "key": "none", "type": "string" });
+        assert_eq!(raw_value(&miss, &pairs), None);
+    }
+
+    #[test]
     fn reads_permissions() {
         let rows = permissions_from(&json!({ "data": [{
             "id": "per_1", "action": "bash", "resources": ["/tmp/a", "/tmp/b"], "message": "确认"
         }] }));
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].resources.contains("/tmp/a"));
+        assert!(rows[0].resources.iter().any(|r| r == "/tmp/a"));
         assert_eq!(rows[0].message, "确认");
     }
 }
