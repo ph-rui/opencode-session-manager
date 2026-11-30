@@ -8,7 +8,7 @@ use axum::http::header::{
 };
 use axum::http::{Response, StatusCode};
 
-const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self' data: blob:; form-action 'self'";
 
 #[derive(Template)]
 #[template(path = "error.html")]

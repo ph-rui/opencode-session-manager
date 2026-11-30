@@ -13,6 +13,7 @@ use crate::web::messages::{
     context_usage, last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
 };
 use crate::web::page::query_url;
+use crate::web::pages::interactions::{asks_hash, forms_from, permissions_from, FormView, PermissionView};
 use crate::web::render;
 use crate::web::sessions::{dir_options, rel_time, rows_from, valid_session_id, DirOption};
 use crate::web::status;
@@ -33,6 +34,12 @@ pub struct SessionPage {
     pub created: String,
     pub updated: String,
     pub messages: Vec<MessageView>,
+    pub session_id: String,
+    pub next: String,
+    pub forms: Vec<FormView>,
+    pub perms: Vec<PermissionView>,
+    pub asks_hash: String,
+    pub asks_hidden: bool,
     pub older_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
@@ -217,7 +224,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let now = crate::now_ms();
     let dir = row.directory.clone();
     let loc_query: [(&str, &str); 1] = [("location[directory]", dir.as_str())];
-    let (models_value, agents_value, skills_value, list_value, vcs_value, active_value) =
+    let forms_path = format!("/api/session/{id}/form");
+    let perms_path = format!("/api/session/{id}/permission");
+    let (models_value, agents_value, skills_value, list_value, vcs_value, active_value, forms_value, perms_value) =
         tokio::join!(
             client::get_json(state, "/api/model", &loc_query),
             client::get_json(state, "/api/agent", &loc_query),
@@ -225,7 +234,16 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             client::get_json(state, "/api/session", &list_refs),
             client::get_json(state, "/api/vcs", &loc_query),
             client::get_json(state, "/api/session/active", &[]),
+            client::get_json(state, &forms_path, &[]),
+            client::get_json(state, &perms_path, &[]),
         );
+    let empty_asks = json!({ "data": [] });
+    let forms_raw = forms_value.as_ref().unwrap_or(&empty_asks);
+    let perms_raw = perms_value.as_ref().unwrap_or(&empty_asks);
+    let forms = forms_from(forms_raw);
+    let perms = permissions_from(perms_raw);
+    let asks_hash = asks_hash(forms_raw, perms_raw);
+    let asks_hidden = forms.is_empty() && perms.is_empty();
     let active_data = active_value.as_ref().ok().and_then(|v| v.get("data"));
     let active_state = |sid: &str| {
         active_data
@@ -539,6 +557,12 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         created: rel_time(now, created_ms),
         updated: rel_time(now, row.updated_ms),
         messages: views,
+        session_id: id.to_string(),
+        next: self_href.clone(),
+        forms,
+        perms,
+        asks_hash,
+        asks_hidden,
         older_href,
         latest_href,
         has_cursor: cursor.is_some(),

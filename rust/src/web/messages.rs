@@ -1467,7 +1467,8 @@ fn render_user(message: &Value) -> String {
             html.push_str("</div>");
             if mime.starts_with("image/") && !data.is_empty() {
                 html.push_str(&format!(
-                    "<img class=\"att-img\" alt=\"{}\" title=\"点击放大\" src=\"data:{};base64,{}\">",
+                    "<img class=\"att-img\" alt=\"{}\" title=\"点击放大\" role=\"button\" tabindex=\"0\" aria-label=\"放大图片：{}\" src=\"data:{};base64,{}\">",
+                    esc(&name),
                     esc(&name),
                     esc(&mime),
                     data

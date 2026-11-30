@@ -34,7 +34,7 @@ function ck(label, got, want) {
 function ckTrue(label, v) { ck(label, !!v, true); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'";
+const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self' data: blob:";
 const SSR_CSS = fs.readFileSync(path.join(STATIC, 'ssr.css'), 'utf8');
 const PBAR_CSS = (() => {
   const from = SSR_CSS.indexOf('/* 8 格跑马灯');
@@ -98,7 +98,7 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变</article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="composer" class="chat-composer">
 <div class="composer-tools"><span class="state running" id="stateBadge">● 运行中</span><form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form><div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div></div>
@@ -113,6 +113,12 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 </div>
 </section>
 </div>
+<dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
+<div class="imgview">
+<div class="imgview-bar"><span id="imgViewName" class="imgview-name"></span><button type="button" class="chip" id="imgViewClose">关闭</button></div>
+<img id="imgView" alt="">
+</div>
+</dialog>
 ${withToast ? '<div id="toast" class="ok" role="status">已发送</div>' : ''}
 <script src="/ocs_wasm.js"></script>
 </body>
@@ -135,7 +141,35 @@ function serveFixture() {
       };
       if (url.pathname === '/ocs_wasm.js') return ok('text/javascript; charset=utf-8', wasmJs);
       if (url.pathname === '/ocs_wasm_bg.wasm') return ok('application/wasm', wasmBin);
+      if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (url.pathname === '/fixture.css') return ok('text/css; charset=utf-8', FIXTURE_CSS);
+      if (url.pathname === '/api/event') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          'connection': 'keep-alive',
+        });
+        res.write(': connected\n\n');
+        // 依次推 started / delta / ended，再推 step.ended 让客户端拉一次增量对账：
+        // 用来验证「文本逐字追加」和「替换整条时不丢已流出的正文」。
+        const timers = [
+          [300, { type: 'session.reasoning.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0 } }],
+          [330, { type: 'session.reasoning.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, delta: '思考' } }],
+          [360, { type: 'session.reasoning.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, text: '思考全文' } }],
+          [420, { type: 'session.text.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0 } }],
+          [450, { type: 'session.text.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, delta: '流式' } }],
+          [500, { type: 'session.text.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, delta: '文本' } }],
+          [540, { type: 'session.text.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, text: '流式文本' } }],
+          [650, { type: 'session.step.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live' } }],
+        ].map(([at, ev]) => setTimeout(() => {
+          res.write('data: ' + JSON.stringify(ev) + '\n\n');
+        }, at));
+        res.on('close', () => timers.forEach(clearTimeout));
+        return;
+      }
+      if (url.pathname === '/s/ses_1') {
+        return setTimeout(() => ok('text/html; charset=utf-8', FIXTURE_HTML(false, false)), 700);
+      }
       if (url.pathname === '/s/ses_test/live') {
         const since = url.searchParams.get('since') || '';
         if (since !== 'stale') {
@@ -465,7 +499,66 @@ async function startChrome() {
       return !document.querySelector('#composer').classList.contains('collapsed');
     })()`));
 
+    /* 10b. 图片预览 */
+    await open(base + '/');
+    await evalv(`document.querySelector('#att_img').click()`);
+    await sleep(120);
+    ck('点消息图片打开预览', await evalv(`document.querySelector('#dlgImage').open`), true);
+    ck('预览使用原图地址', await evalv(`document.querySelector('#imgView').getAttribute('src').startsWith('data:image/png')`), true);
+    ck('预览显示文件名', await evalv(`document.querySelector('#imgViewName').textContent`), '截图.png');
+    await evalv(`document.querySelector('#imgViewClose').click()`);
+    await sleep(80);
+    ck('关闭按钮收起预览', await evalv(`document.querySelector('#dlgImage').open`), false);
+    await evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([1,2,3])], 'shot.png', { type: 'image/png' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    })()`);
+    await sleep(120);
+    ck('图片附件带缩略图', await evalv(`!!document.querySelector('#attachList .achip.img .achip-img')`), true);
+    await evalv(`document.querySelector('#attachList .achip.img').click()`);
+    await sleep(120);
+    ck('点附件缩略图打开预览', await evalv(`document.querySelector('#dlgImage').open`), true);
+    ck('附件预览显示文件名', await evalv(`document.querySelector('#imgViewName').textContent`), 'shot.png');
+    await evalv(`document.querySelector('#imgViewClose').click()`);
+    await sleep(80);
+
+    /* 10c. 切换标签的加载反馈 */
+    const manyTabs2 = Array.from({ length: 4 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs2)})`);
+    await open(base + '/');
+    ck('标签夹具已就绪', await evalv(`!!document.querySelector('.tab[data-id="ses_1"]')`), true);
+    // 目标页延迟 700ms 返回；点完 30ms 后停掉导航，检查导航前画出的反馈。
+    await evalv(`(() => {
+      setTimeout(() => {
+        document.querySelector('.tab[data-id="ses_1"] .tabmain').click();
+        setTimeout(() => {
+          window.__tabSnap = {
+            active: document.querySelector('.tab.active') && document.querySelector('.tab.active').dataset.id,
+            text: document.querySelector('#msgList').textContent,
+          };
+          window.stop();
+        }, 30);
+      }, 0);
+    })()`);
+    await sleep(300);
+    ck('切换标签先高亮目标', await evalv(`window.__tabSnap && window.__tabSnap.active`), 'ses_1');
+    ck('切换标签先清空旧会话', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('正在打开会话'))`), true);
+    await open(base + '/');
+
     /* 11. 轮询刷新状态与消息 */
+    await open(base + '/?live=1');
+    ckTrue('SSE 正文增量直接写进消息区', await evalv(`!!document.querySelector('#msgList #msg_live .content[data-stream=\"text\"]')`));
+    ck('SSE 正文按增量拼出全文', await evalv(`(document.querySelector('#msg_live .content[data-stream=\"text\"]') || {}).textContent`), '流式文本');
+    ck('SSE 思考增量写进思考块', await evalv(`(document.querySelector('#msg_live details.reasoning .content[data-stream=\"reasoning\"]') || {}).textContent`), '思考全文');
+    ck('对账替换后仍保留已流出的正文', await evalv(`(() => {
+      const el = document.querySelector('#msg_live');
+      return el && el.dataset.h === 'live' && el.textContent.includes('流式文本');
+    })()`), true);
+    ck('对账替换后思考块仍可展开', await evalv(`(() => {
+      const d = document.querySelector('#msg_live details.reasoning');
+      return !!d && !d.hasAttribute('open') && d.textContent.includes('思考全文');
+    })()`), true);
     await open(base + '/?live=1');
     await evalv(`document.querySelector('#msg_keep').__ocs_keep = 1`);
     await sleep(3200);

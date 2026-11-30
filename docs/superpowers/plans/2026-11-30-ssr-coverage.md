@@ -29,11 +29,15 @@
 | 设置、思考块偏好、Diff 视图 | `pages/settings.rs`、`pages/home.rs` | 设置保存与 cli.json 断言 |
 | CSRF、同源校验、错误页、安全头 | `web/mod.rs`、`web/render.rs`、`web/csrf.rs` | 缺 CSRF 403、跨站拒绝、错误页断言 |
 | 静态 SPA 资源 | 保留给 Node 版；Rust 页面不再引用 `app.js` | 页面测试断言无 `<script>` |
-| SSE 流式、增量/离屏/懒渲染 | 删除，改整页刷新 | 设计 3.2 |
-| 快捷键、命令面板、`@` 补全、输入历史、草稿、标签栏 | 删除 | 设计 3.2 |
-| 拖放/粘贴附件、无刷新切换、自定义对话框 | 删除，保留文件选择器与整页表单 | 设计 3.2 |
-| 滚动位置、贴底、锚点联动 | 删除，依赖浏览器默认行为 | 设计 3.2 |
-| 手机端细边收起、进度动画 | 删除，改静态状态文案 | 设计 3.2 |
+| SSE 文本/推理流式 | `wasm/src/lib.rs` 按增量直接写 DOM；结构变化拉 `/live` 对账，2.5 秒轮询兜底 | `wasm-ui-run.js` 流式与替换断言 |
+| 快捷键、命令面板、`@` 补全、输入历史、草稿 | 未做 | 设计 3.2 |
+| 会话标签栏 | `wasm/src/lib.rs`，顺序与当前会话存 `localStorage` | `wasm-ui-run.js` 标签断言 |
+| 拖放/粘贴附件 | `wasm` 重建 `FileList` 并在 `#attachList` 显示可移除 chip | `wasm-ui-run.js` 附件断言 |
+| 图片放大预览 | `<dialog id="dlgImage">`，消息图片与附件图片共用 | `ssr-list-run.js` 标记断言；`wasm-ui-run.js` 打开/关闭断言 |
+| 滚动位置、贴底、锚点联动 | `wasm` 按会话记忆，首次与贴底时回到底部，「跳到最新」按位置显隐 | `wasm-ui-run.js` 滚动断言 |
+| 手机端细边收起、进度动画 | 分栏槽展开、CSS 关键帧进度条 | `wasm-ui-run.js` 分栏与进度断言 |
+| 待应答问询内联 | `pages/session.rs` 并行拉取，`GET /s/{id}/asks` 增量更新 | `ssr-list-run.js` 表单/权限/`asks` 断言 |
+| 标签切换的加载反馈 | 点击后先高亮目标、清空消息区再导航 | `wasm-ui-run.js` 切换断言 |
 
 ## 说明
 

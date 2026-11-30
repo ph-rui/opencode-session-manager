@@ -129,6 +129,7 @@
 <a class="jump" href="#latest">跳到最新 ↓</a>
 <div id="latest"></div>
 </div>
+<div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
 <div class="chat-composer" id="composer">
 <div class="composer-tools">
 <form method="post" action="/s/{{ id }}/agent" class="ctl">
@@ -206,6 +207,12 @@
 <button type="button" id="btnComposer" class="chip" aria-expanded="true" aria-label="收起输入区" title="收起输入区（只留一条细边）" hidden>▾ 收起</button>
 </div>
 </section>
+<dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
+<div class="imgview">
+<div class="imgview-bar"><span id="imgViewName" class="imgview-name"></span><button type="button" class="chip" id="imgViewClose">关闭</button></div>
+<img id="imgView" alt="">
+</div>
+</dialog>
 {% if !flash_err.is_empty() %}<div id="toast" class="bad" role="alert">{{ flash_err }}</div>{% else if !flash_ok.is_empty() %}<div id="toast" class="ok" role="status">{{ flash_ok }}</div>{% endif %}
 </div>
 {% endblock %}

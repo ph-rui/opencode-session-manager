@@ -1,6 +1,7 @@
 //! 各页面处理器。
 
 pub mod actions;
+pub mod asks;
 pub mod composer;
 pub mod commands;
 pub mod diff;

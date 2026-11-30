@@ -16,7 +16,7 @@ pub async fn connection(state: &AppState) -> Connection {
     let snapshot = state.discovery.ensure(false).await;
     match &snapshot.base {
         Some(base) => Connection {
-            text: "已连接".to_string(),
+            text: format!("已连接 {base}"),
             class: "ok",
             title: format!(
                 "服务地址: {base}；配置目录: {}",

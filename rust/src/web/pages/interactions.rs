@@ -23,6 +23,7 @@ const ANSWER_MAX: usize = 100_000;
 pub struct FormsPage {
     pub session_id: String,
     pub csrf: String,
+    pub next: String,
     pub forms: Vec<FormView>,
     pub error: String,
     pub flash_ok: String,
@@ -70,6 +71,7 @@ pub struct OptionView {
 pub struct PermissionsPage {
     pub session_id: String,
     pub csrf: String,
+    pub next: String,
     pub rows: Vec<PermissionView>,
     pub error: String,
     pub flash_ok: String,
@@ -93,6 +95,7 @@ pub async fn forms_page(state: &AppState, session_id: &str, query: &str, headers
     let page = FormsPage {
         session_id: session_id.to_string(),
         csrf: token.value.clone(),
+        next: format!("/s/{session_id}/form"),
         forms,
         error,
         flash_ok,
@@ -136,6 +139,7 @@ pub async fn permissions_page(state: &AppState, session_id: &str, query: &str, h
     let page = PermissionsPage {
         session_id: session_id.to_string(),
         csrf: token.value.clone(),
+        next: format!("/s/{session_id}/permission"),
         rows,
         error,
         flash_ok,
@@ -173,7 +177,8 @@ pub async fn submit_form(state: &AppState, session_id: &str, req: Request<Body>)
     }
     let form_id = forms::field(&pairs, "formID").unwrap_or("").trim();
     if !valid_form_id(form_id) {
-        return redirect(&back(session_id, "form"), None, Some("表单 ID 不合法"));
+        let next = target(&pairs, session_id, "form");
+        return redirect(&next, None, Some("表单 ID 不合法"));
     }
     let action = forms::field(&pairs, "action").unwrap_or("reply");
     let result = if action == "cancel" {
@@ -189,9 +194,10 @@ pub async fn submit_form(state: &AppState, session_id: &str, req: Request<Body>)
     } else {
         reply_form(state, session_id, form_id, &pairs).await
     };
+    let next = target(&pairs, session_id, "form");
     match result {
-        Ok(message) => redirect(&back(session_id, "form"), Some(&message), None),
-        Err(message) => redirect(&back(session_id, "form"), None, Some(&message)),
+        Ok(message) => redirect(&next, Some(&message), None),
+        Err(message) => redirect(&next, None, Some(&message)),
     }
 }
 
@@ -376,13 +382,14 @@ pub async fn submit_permission(
     if !allowed(&headers, &pairs) {
         return forbidden(session_id, "permission");
     }
+    let next = target(&pairs, session_id, "permission");
     let request_id = forms::field(&pairs, "requestID").unwrap_or("").trim();
     if !valid_permission_id(request_id) {
-        return redirect(&back(session_id, "permission"), None, Some("请求 ID 不合法"));
+        return redirect(&next, None, Some("请求 ID 不合法"));
     }
     let decision = forms::field(&pairs, "decision").unwrap_or("");
     if !matches!(decision, "once" | "always" | "reject") {
-        return redirect(&back(session_id, "permission"), None, Some("决定不合法"));
+        return redirect(&next, None, Some("决定不合法"));
     }
     let body = json!({ "decision": decision });
     match client::send_json(
@@ -399,16 +406,12 @@ pub async fn submit_permission(
                 "always" => "已始终允许",
                 _ => "已拒绝",
             };
-            redirect(&back(session_id, "permission"), Some(message), None)
+            redirect(&next, Some(message), None)
         }
         Err(UpstreamError::Status(409, _)) => {
-            redirect(&back(session_id, "permission"), None, Some("请求已处理"))
+            redirect(&next, None, Some("请求已处理"))
         }
-        Err(e) => redirect(
-            &back(session_id, "permission"),
-            None,
-            Some(&format!("应答失败：{e}")),
-        ),
+        Err(e) => redirect(&next, None, Some(&format!("应答失败：{e}"))),
     }
 }
 
@@ -431,11 +434,19 @@ fn allowed(headers: &HeaderMap, pairs: &[(String, String)]) -> bool {
     same_origin(headers) && csrf::valid(cookie.as_deref(), token)
 }
 
-fn forms_from(value: &Value) -> Vec<FormView> {
+/// 上游会连同已处理的表单一并返回；会话页只画还在等待回答的。
+pub fn forms_from(value: &Value) -> Vec<FormView> {
     let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
     list.iter()
+        .filter(|item| {
+            item.get("state")
+                .and_then(|s| s.get("status"))
+                .and_then(|v| v.as_str())
+                .map(|status| status == "pending")
+                .unwrap_or(true)
+        })
         .filter_map(|item| {
             let id = item.get("id")?.as_str()?.to_string();
             let title = item
@@ -564,7 +575,18 @@ fn field_view(field: &Value) -> FieldView {
     }
 }
 
-fn permissions_from(value: &Value) -> Vec<PermissionView> {
+/// 待应答内容的摘要；页面与轮询端点用同一份原始 JSON 计算。
+pub fn asks_hash(forms: &Value, perms: &Value) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    forms.to_string().hash(&mut hasher);
+    perms.to_string().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+pub fn permissions_from(value: &Value) -> Vec<PermissionView> {
     let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -737,6 +759,22 @@ fn back(session_id: &str, kind: &str) -> String {
     format!("/s/{session_id}/{kind}")
 }
 
+/// 表单页与会话页共用同一套提交端点；`next` 决定回哪一页。
+fn target(pairs: &[(String, String)], session_id: &str, kind: &str) -> String {
+    let prefix = format!("/s/{session_id}");
+    forms::field(pairs, "next")
+        .map(str::trim)
+        .filter(|value| {
+            *value == prefix
+                || value
+                    .strip_prefix(prefix.as_str())
+                    .map(|rest| rest.starts_with('/') || rest.starts_with('?'))
+                    .unwrap_or(false)
+        })
+        .map(str::to_string)
+        .unwrap_or_else(|| back(session_id, kind))
+}
+
 fn render_page(page: FormsPage, token: crate::web::CsrfToken, session_id: &str) -> Response<Body> {
     match page.render() {
         Ok(html) => {
@@ -899,6 +937,35 @@ mod tests {
         assert_eq!(raw_value(&ok, &pairs), Some(json!(true)));
         let miss = json!({ "key": "none", "type": "string" });
         assert_eq!(raw_value(&miss, &pairs), None);
+    }
+
+    #[test]
+    fn skips_answered_forms_and_hashes_stably() {
+        let value = json!({ "data": [
+            { "id": "frm_a", "title": "等待", "state": { "status": "pending" }, "fields": [] },
+            { "id": "frm_b", "title": "已答", "state": { "status": "answered" }, "fields": [] }
+        ] });
+        let forms = forms_from(&value);
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].id, "frm_a");
+
+        let perms = json!({ "data": [] });
+        let a = asks_hash(&value, &perms);
+        let b = asks_hash(&value, &perms);
+        assert_eq!(a, b);
+        assert_ne!(a, asks_hash(&json!({ "data": [] }), &perms));
+    }
+
+    #[test]
+    fn target_only_accepts_same_session() {
+        let pairs = vec![
+            ("next".to_string(), "/s/ses_a1?thinking=hide".to_string()),
+        ];
+        assert_eq!(target(&pairs, "ses_a1", "form"), "/s/ses_a1?thinking=hide");
+        let evil = vec![("next".to_string(), "https://evil.example/".to_string())];
+        assert_eq!(target(&evil, "ses_a1", "form"), "/s/ses_a1/form");
+        let other = vec![("next".to_string(), "/s/ses_a2".to_string())];
+        assert_eq!(target(&other, "ses_a1", "form"), "/s/ses_a1/form");
     }
 
     #[test]

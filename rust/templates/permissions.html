@@ -11,21 +11,7 @@
 <p class="muted">当前没有等待处理的权限请求。</p>
 {% else %}
 {% for r in rows %}
-<div class="ask ask-perm">
-<div class="ask-head"><span class="ask-icon">🔐</span>工具请求授权{% if !r.tool.is_empty() %} <span class="perm-tool">{{ r.tool }}</span>{% endif %}</div>
-<div class="ask-body">
-{% if !r.action.is_empty() %}<div class="perm-act">{{ r.action }}</div>{% endif %}
-{% if !r.resources.is_empty() %}<div class="perm-res">{% for res in r.resources %}<code>{{ res }}</code>{% endfor %}</div>{% endif %}
-{% if !r.message.is_empty() %}<div class="fld-desc">{{ r.message }}</div>{% endif %}
-</div>
-<form method="post" action="/s/{{ session_id }}/permission" class="ask-foot">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="requestID" value="{{ r.id }}">
-<button type="submit" name="decision" value="once" class="ask-submit">允许一次</button>
-<button type="submit" name="decision" value="always" class="ask-always">总是允许</button>
-<button type="submit" name="decision" value="reject" class="ask-cancel danger">拒绝</button>
-</form>
-</div>
+{% include "perm_card.html" %}
 {% endfor %}
 {% endif %}
 </section>
