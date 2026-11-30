@@ -538,9 +538,18 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页含状态', session.raw.includes('运行中'));
     ckTrue('会话页无 script', !session.raw.includes('<script'));
     ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell"') && session.raw.includes('class="side"'));
-    ckTrue('左栏当前会话高亮', session.raw.includes('class="side-row current"') && session.raw.includes('class="side-title"'));
+    ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
+    ckTrue('左栏当前会话高亮', session.raw.includes('<tr class="current">') && session.raw.includes('class="tmain"'));
     ckTrue('左栏筛选提交回会话页', session.raw.includes('action="/s/ses_a1"'));
     ckTrue('左栏可回完整列表', session.raw.includes('>查看全部 →</a>'));
+    ckTrue('有收起分栏手柄', session.raw.includes('class="handle"') && session.raw.includes('side=1'));
+    const sideOpen = await request(port, 'GET', '/s/ses_a1?side=1');
+    ckTrue('side=1 展开左栏', sideOpen.raw.includes('chat-shell side-open'));
+    ckTrue('展开后写 cookie', String(sideOpen.headers['set-cookie']).includes('ocs_side=1'));
+    ckTrue('展开后手柄切回收起', sideOpen.raw.includes('side=0'));
+    const sideCookie = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_side=1' } });
+    ckTrue('cookie 记住展开', sideCookie.raw.includes('chat-shell side-open'));
+    ckTrue('有跳到最新按钮', session.raw.includes('class="jump"') && session.raw.includes('href="#latest"'));
 
     /* 10. 消息渲染 */
     const convo = await request(port, 'GET', '/s/ses_a1');

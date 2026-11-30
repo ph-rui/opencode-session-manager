@@ -111,23 +111,37 @@ a {
 
 /* ---------- 会话页：左列表 + 右聊天 ---------- */
 
+/* 收起的列表只留 16px 分栏槽；鼠标靠上去临时拉开，点手柄则记住展开（cookie）。 */
 .wrap.chat {
-  max-width: 1600px;
-  padding: 0 16px;
+  max-width: none;
+  padding: 0;
 }
 
 .chat-shell {
   display: grid;
-  grid-template-columns: 360px minmax(0, 1fr);
+  grid-template-columns: 0 16px minmax(0, 1fr);
   height: calc(100vh - 45px);
 }
 
+.chat-shell.side-open,
+.chat-shell:has(.rz:hover),
+.chat-shell:has(.side:hover),
+.chat-shell:has(.rz:focus-within),
+.chat-shell:has(.side:focus-within) {
+  grid-template-columns: 560px 16px minmax(0, 1fr);
+}
+
 .side {
+  min-width: 0;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.side-inner {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  padding: 10px 10px 0 0;
-  border-right: 1px solid var(--line);
+  width: 560px;
+  height: 100%;
 }
 
 .side-filters {
@@ -135,6 +149,8 @@ a {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
 }
 
 .side-filters input[type="search"] {
@@ -147,64 +163,175 @@ a {
 }
 
 .side-count {
-  margin: 6px 2px 4px;
+  margin: 6px 10px 4px;
   font-size: 12px;
 }
 
 .side-err {
-  margin: 0 2px 4px;
+  margin: 0 10px 4px;
   font-size: 12px;
   color: var(--bad);
 }
 
-.side-list {
+.side-scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  border-top: 1px solid var(--line);
 }
 
-.side-row {
-  display: block;
-  padding: 6px 8px;
+.side-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.side-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--line);
-  color: inherit;
-  text-decoration: none;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
 }
 
-.side-row:hover {
+.side-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  vertical-align: top;
+}
+
+.side-table .c-upd {
+  width: 72px;
+}
+
+.side-table .c-tok {
+  width: 92px;
+}
+
+.side-table th.upd,
+.side-table td.upd {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.side-table th.tok,
+.side-table td.tok {
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-table tbody tr {
+  position: relative;
+}
+
+.side-table tbody tr:hover {
   background: color-mix(in srgb, var(--line) 35%, transparent);
 }
 
-.side-row.current {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+.side-table tbody tr.current {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
 }
 
-.side-title {
-  display: block;
+.tmain {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
 }
 
-.side-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
+.tdir {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
-  font-size: 11.5px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
 }
 
-.side-tok {
-  font-variant-numeric: tabular-nums;
+.row-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
 }
 
 .side-all {
-  padding: 8px 2px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
   font-size: 12px;
   text-decoration: none;
+}
+
+.rz {
+  position: relative;
+  z-index: 5;
+  background: var(--card);
+}
+
+.rz::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--line);
+}
+
+.rz:hover::before {
+  width: 2px;
+  background: var(--accent);
+}
+
+.handle {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  text-decoration: none;
+  transform: translateX(-50%);
+}
+
+.handle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.handle .ac {
+  display: none;
+}
+
+.chat-shell.side-open .handle .ao {
+  display: none;
+}
+
+.chat-shell.side-open .handle .ac {
+  display: inline;
 }
 
 .chat {
@@ -356,6 +483,27 @@ a {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: 13px;
   line-height: 1.65;
+}
+
+.jump-mobile {
+  display: none;
+}
+
+.jump {
+  display: block;
+  width: fit-content;
+  margin: 0 0 0 auto;
+  position: sticky;
+  bottom: 8px;
+  z-index: 3;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 12px;
+  text-decoration: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
 
 .chat-composer {
@@ -1335,11 +1483,17 @@ form.stack textarea {
     max-width: none;
     padding: 0;
   }
-  .chat-shell {
+  .chat-shell,
+  .chat-shell.side-open,
+  .chat-shell:has(.rz:hover),
+  .chat-shell:has(.side:hover),
+  .chat-shell:has(.rz:focus-within),
+  .chat-shell:has(.side:focus-within) {
     display: block;
     height: auto;
   }
-  .side {
+  .side,
+  .rz {
     display: none;
   }
   .chip.back {
@@ -1360,6 +1514,12 @@ form.stack textarea {
     bottom: 0;
     z-index: 2;
     box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+  }
+  .jump {
+    display: none;
+  }
+  .jump-mobile {
+    display: inline-flex;
   }
   .c-model,
   table.sessions td.model {

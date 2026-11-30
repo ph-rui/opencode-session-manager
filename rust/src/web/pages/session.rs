@@ -57,11 +57,14 @@ pub struct SessionPage {
     pub list_count: usize,
     pub list_err: String,
     pub all_href: String,
+    pub side_open: bool,
+    pub side_href: String,
 }
 
 pub struct SideRow {
     pub id: String,
     pub title: String,
+    pub directory: String,
     pub updated: String,
     pub tokens: String,
     pub running: bool,
@@ -116,6 +119,17 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                 == Some("split")
         }
     };
+    let side_param = forms::field(&pairs, "side").map(|v| v == "1" || v == "true");
+    let side_open = match side_param {
+        Some(open) => open,
+        None => forms::cookie(headers, "ocs_side").as_deref() == Some("1"),
+    };
+    let side_cookie = side_param.map(|open| {
+        format!(
+            "ocs_side={}; Path=/; SameSite=Lax; HttpOnly; Max-Age=31536000",
+            if open { "1" } else { "0" }
+        )
+    });
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
     // 左栏列表只借用 q/dir/archived/order；cursor 归消息分页，不参与列表。
@@ -185,6 +199,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                 current: row.id == id,
                 id: row.id,
                 title: row.title,
+                directory: row.directory,
                 updated: rel_time(now, row.updated_ms),
                 tokens: row.tokens,
                 running: row.running,
@@ -203,6 +218,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                 current: true,
                 id: row.id.clone(),
                 title: row.title.clone(),
+                directory: row.directory.clone(),
                 updated: rel_time(now, row.updated_ms),
                 tokens: row.tokens.clone(),
                 running: row.running,
@@ -314,6 +330,13 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let model_key = row.model.clone();
     let short_id = short_session_id(&row.id);
     let all_href = list_href(&list_params, &[]);
+    let mut side_pairs: Vec<(&str, &str)> = pairs
+        .iter()
+        .filter(|(key, _)| key != "side")
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    side_pairs.push(("side", if side_open { "0" } else { "1" }));
+    let side_href = query_url(&format!("/s/{id}"), &side_pairs);
     let list_count = list_rows.len();
     let page = SessionPage {
         id: row.id,
@@ -351,14 +374,18 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         list_count,
         list_err,
         all_href,
+        side_open,
+        side_href,
     };
     match page.render() {
         Ok(html) => {
-            let cookies = if token.set_cookie {
-                vec![csrf_cookie(&token.value)]
-            } else {
-                Vec::new()
-            };
+            let mut cookies = Vec::new();
+            if token.set_cookie {
+                cookies.push(csrf_cookie(&token.value));
+            }
+            if let Some(cookie) = side_cookie {
+                cookies.push(cookie);
+            }
             render::page_with_cookies(StatusCode::OK, html, &cookies)
         }
         Err(e) => render::error(

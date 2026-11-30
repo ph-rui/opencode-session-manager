@@ -3,8 +3,9 @@
 {% block body_class %}chat-page{% endblock %}
 {% block wrap_class %} chat{% endblock %}
 {% block content %}
-<div class="chat-shell">
+<div class="chat-shell{% if side_open %} side-open{% endif %}">
 <aside class="side">
+<div class="side-inner">
 <form method="get" action="/s/{{ id }}" class="side-filters">
 {% if !list_dir.is_empty() %}<input type="hidden" name="dir" value="{{ list_dir }}">{% endif %}
 <input type="search" name="q" value="{{ list_q }}" placeholder="搜索标题">
@@ -17,17 +18,30 @@
 </form>
 <p class="side-count muted">{{ list_count }} 个会话</p>
 {% if !list_err.is_empty() %}<p class="side-err muted">{{ list_err }}</p>{% endif %}
-<nav class="side-list">
+<div class="side-scroll">
+<table class="side-table">
+<colgroup><col><col class="c-upd"><col class="c-tok"></colgroup>
+<thead>
+<tr><th>标题</th><th class="upd">更新</th><th class="tok">Tokens</th></tr>
+</thead>
+<tbody>
 {% for r in list_rows %}
-<a class="side-row{% if r.current %} current{% endif %}" href="/s/{{ r.id }}">
-<span class="side-title">{{ r.title }}{% if r.running %}<span class="runmark">●</span>{% endif %}</span>
-<span class="side-meta"><span>{{ r.updated }}</span><span class="side-tok">{{ r.tokens }}</span></span>
-</a>
+<tr{% if r.current %} class="current"{% endif %}>
+<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.running %}<span class="runmark">●</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
+<td class="upd">{{ r.updated }}</td>
+<td class="tok">{{ r.tokens }}</td>
+</tr>
 {% endfor %}
+</tbody>
+</table>
 {% if list_rows.is_empty() %}<p class="muted small">没有匹配的会话。</p>{% endif %}
-</nav>
+</div>
 <a class="side-all" href="{{ all_href }}">查看全部 →</a>
+</div>
 </aside>
+<div class="rz">
+<a class="handle" href="{{ side_href }}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
+</div>
 <section class="chat">
 <header class="chat-head">
 <div class="chat-titleline">
@@ -61,6 +75,7 @@
 <a class="chip" href="{{ href }}">加载更旧消息</a>
 {% when None %}
 {% endmatch %}
+<a class="chip jump-mobile" href="#latest">跳到最新 ↓</a>
 <details class="more">
 <summary class="chip">更多</summary>
 <div class="more-menu">
@@ -196,6 +211,8 @@
 {% if messages.is_empty() %}
 <p class="muted empty">这个会话还没有消息。</p>
 {% endif %}
+<a class="jump" href="#latest">跳到最新 ↓</a>
+<div id="latest"></div>
 </div>
 <div class="chat-composer">
 <div class="composer-tools">
