@@ -86,10 +86,29 @@ html.js .apply { display: none; }
 .ctl.interrupt[hidden] { display: none; }
 .attach-list { display: flex; gap: 4px; }
 #attachList:empty { display: none; }
+.side-scroll { height: 100%; overflow-y: auto; }
+.side-table { width: 100%; border-collapse: collapse; }
+.side-table a { color: inherit; text-decoration: none; }
+.row-link { display: block; padding: 4px 6px; }
 ${INBOX_CSS}
 ${PBAR_CSS}
 ${SPIN_CSS}
 `;
+
+// 左栏会话表：40 行足以让 .side-scroll 溢出，用来验证切换后滚动位置不丢。
+const SIDE_ROWS = (() => {
+  const names = ['会话页交互夹具', '切换目标会话', '第二个会话'];
+  const links = ['/s/ses_test', '/s/ses_1', '/s/ses_2'];
+  let out = '<div class="side-scroll"><table class="side-table"><tbody>';
+  for (let i = 0; i < 40; i++) {
+    const k = i % 3;
+    out +=
+      '<tr' + (i === 0 ? ' class="current"' : '') + '><td class="title">' +
+      '<a class="row-link" href="' + links[k] + '">' + names[k] + ' ' + i + '</a></td>' +
+      '<td class="upd">刚刚</td><td class="tok">1</td></tr>';
+  }
+  return out + '</tbody></table></div>';
+})();
 
 const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <html lang="zh-CN">
@@ -113,6 +132,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
+${SIDE_ROWS}
 </aside>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
@@ -174,11 +194,20 @@ function serveFixture() {
   const wasmBin = fs.readFileSync(path.join(STATIC, 'ocs_wasm_bg.wasm'));
   // 待发送队列的夹具状态：改投递 / 取消后重新拼片段，模拟服务端 `/s/{id}/live`。
   let inboxItems = [
-    { id: 'msg_q1', kind: '待发送', delivery: 'queue', text: '第一条' },
-    { id: 'msg_q2', kind: '待发送', delivery: 'steer', text: '第二条' },
+    { id: 'msg_q1', type: 'user', kind: '待发送', delivery: 'queue', text: '第一条' },
+    { id: 'msg_q2', type: 'user', kind: '待发送', delivery: 'steer', text: '第二条' },
   ];
   let inboxVersion = 'v1';
   let inboxSeq = 1;
+  // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
+  const resetInbox = () => {
+    inboxItems = [
+      { id: 'msg_q1', type: 'user', kind: '待发送', delivery: 'queue', text: '第一条' },
+      { id: 'msg_q2', type: 'user', kind: '待发送', delivery: 'steer', text: '第二条' },
+    ];
+    inboxVersion = 'v1';
+    inboxSeq = 1;
+  };
   // 工具正式 part 落盘的时机由 step.ended 之后的一个标记模拟。
   let toolReady = false;
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -269,19 +298,30 @@ function serveFixture() {
         req.on('end', () => ok('text/html; charset=utf-8', '<p>ok</p>'));
         return;
       }
-      if (/^\/s\/ses_[12]$/.test(url.pathname)) {
-        // 切标签要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
+      if (/^\/s\/ses_(test|1|2)$/.test(url.pathname)) {
+        // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
+        resetInbox();
         const sid = url.pathname.slice(3);
-        const html = FIXTURE_HTML(false, false)
-          .replace(/data-session-id="ses_test"/g, `data-session-id="${sid}"`)
-          .replace(/data-id="ses_test"/g, `data-id="${sid}"`)
-          .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
-          .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
+        let html = FIXTURE_HTML(false, false);
+        if (sid !== 'ses_test') {
+          html = html
+            .replace(/data-session-id="ses_test"/g, `data-session-id="${sid}"`)
+            .replace(/data-id="ses_test"/g, `data-id="${sid}"`)
+            .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
+            .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
+        }
         return setTimeout(() => ok('text/html; charset=utf-8', html), 700);
+      }
+      if (url.pathname === '/api/session/ses_test/interrupt' && req.method === 'POST') {
+        req.resume();
+        return ok('application/json', JSON.stringify({ interrupted: true }));
       }
       if (url.pathname.startsWith('/api/session/ses_test/inbox')) {
         const id = url.pathname.split('/').pop();
+        if (req.method === 'GET') {
+          return ok('application/json; charset=utf-8', JSON.stringify({ data: inboxItems }));
+        }
         if (req.method === 'PATCH' || req.method === 'DELETE') {
           let body = '';
           req.on('data', (c) => (body += c));
@@ -350,6 +390,7 @@ function serveFixture() {
         }));
       }
       if (url.pathname === '/') {
+        resetInbox();
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
@@ -847,6 +888,63 @@ async function startChrome() {
     ck('切标签后图片预览仍可用', await evalv(`document.querySelector('#dlgImage').open`), true);
     await evalv(`document.querySelector('#imgViewClose').click()`);
     await open(base + '/');
+
+    /* 10d. 左栏会话行同文档切换 */
+    await open(base + '/');
+    await evalv(`(() => {
+      window.__mark = 2;
+      document.querySelector('#listpane .side-scroll').scrollTop = 300;
+    })()`);
+    await sleep(60);
+    const sideTopBefore = await evalv(`Math.round(document.querySelector('#listpane .side-scroll').scrollTop)`);
+    await evalv(`document.querySelector('.row-link[href="/s/ses_2"]').click()`);
+    ckTrue('点左栏会话行同文档切换', await waitFor(`location.pathname === '/s/ses_2' && window.__mark === 2 && document.getElementById('ocsSession').dataset.id === 'ses_2'`, 5000));
+    ck('左栏切换后正文换成目标', await evalv(`document.querySelector('#msgList').textContent.includes('第二个会话正文')`), true);
+    ck('左栏切换保留列表滚动位置', await evalv(`Math.round(document.querySelector('#listpane .side-scroll').scrollTop)`), sideTopBefore);
+
+    /* 10e. 每会话草稿 */
+    await open(base + '/');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.value = '没写完的草稿';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(80);
+    ck('草稿写入 sessionStorage', await evalv(`JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}').ses_test`), '没写完的草稿');
+    await evalv(`document.querySelector('.tab[data-id="ses_1"] .tabmain').click()`);
+    ckTrue('草稿夹具切到别的会话', await waitFor(`location.pathname === '/s/ses_1'`, 5000));
+    ck('别的会话不会串到这份草稿', await evalv(`document.querySelector('#input').value`), '');
+    await evalv(`window.__mark = 3`);
+    await evalv(`document.querySelector('.row-link[href="/s/ses_test"]').click()`);
+    ckTrue('切回原会话', await waitFor(`location.pathname === '/s/ses_test' && window.__mark === 3`, 5000));
+    ck('切回来草稿已回填', await evalv(`document.querySelector('#input').value`), '没写完的草稿');
+    await open(base + '/');
+    ck('刷新后草稿已回填', await evalv(`document.querySelector('#input').value`), '没写完的草稿');
+    await open(base + '/s/ses_test?ok=' + encodeURIComponent('已发送'));
+    ck('发送成功后草稿被清掉', await evalv(`document.querySelector('#input').value`), '');
+    ck('发送成功后存储里也没了', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}')).ses_test || ''`), '');
+    // 发送失败（?err=）时正文必须留着，别让用户重打一遍。
+    await open(base + '/');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.value = '失败也要留着';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(80);
+    await open(base + '/s/ses_test?err=' + encodeURIComponent('发送失败：boom'));
+    ck('发送失败后草稿保留', await evalv(`document.querySelector('#input').value`), '失败也要留着');
+
+    /* 10f. Esc 中断与排队续发 */
+    await open(base + '/');
+    ck('中断前排队项是排队', await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q1"]').dataset.delivery`), 'queue');
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await sleep(80);
+    ck('第一下 Esc 只上膛', await evalv(`document.querySelector('#progress .phint').textContent.includes('再按一次')`), true);
+    ck('上膛时提示再按一次', await evalv(`document.querySelector('#toast').textContent.includes('再按一次')`), true);
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    ckTrue('第二下 Esc 触发中断', await waitFor(`document.querySelector('#toast').textContent.includes('已中断当前回合')`, 3000));
+    ck('中断后提示条复位', await evalv(`document.querySelector('#progress .phint').textContent.includes('interrupt')`), true);
+    ckTrue('中断后排队项改成插话', await waitFor(`(document.querySelector('.inbox-item[data-inbox-id="msg_q1"]') || {dataset:{}}).dataset.delivery === 'steer'`, 6000));
 
     /* 11. 轮询刷新状态与消息 */
     await open(base + '/?live=1');

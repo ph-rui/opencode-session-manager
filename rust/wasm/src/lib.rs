@@ -35,6 +35,8 @@ thread_local! {
     static TIMERS: RefCell<Vec<i32>> = RefCell::new(Vec::new());
     /// 这一代打开的 SSE；换会话必须关掉，否则旧会话的事件会写进新页面。
     static SOURCES: RefCell<Vec<web_sys::EventSource>> = RefCell::new(Vec::new());
+    /// 换会话前左栏列表的滚动位置：新页面的左栏要从原处接着显示。
+    static SIDE_TOP: Cell<f64> = Cell::new(0.0);
 }
 
 fn epoch() -> u32 {
@@ -188,7 +190,9 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     // 顶栏也在 body 里，换页后同样要重绑。
     setup_topbar(win, doc)?;
     setup_side(win, doc, &shell)?;
-    setup_composer(doc)?;
+    setup_composer(win, doc, &session)?;
+    // 草稿要在输入区挂好之后再回填，才能触发自动增高。
+    restore_draft(win, doc, &session);
     // 先补回思考正文再加高，滚动锚点按补完后的高度还原。
     restore_reasoning(win, doc, &session);
     setup_scroll(win, doc, &session)?;
@@ -205,7 +209,8 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let live = setup_live(win, doc, &session)?;
     setup_events(win, doc, &session, live.clone())?;
     setup_asks(win, doc, &session)?;
-    setup_inbox(win, doc, &session, live)?;
+    setup_inbox(win, doc, &session, live.clone())?;
+    setup_interrupt_keys(win, doc, &session, live)?;
     Ok(())
 }
 
@@ -968,6 +973,13 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
     if let Some(width) = local_get(win, "ocs.listW").and_then(|v| v.parse::<f64>().ok()) {
         set_side_width(shell, width);
     }
+    // 同文档换会话后：左侧列表从原来的滚动位置接着显示，别跳回顶部。
+    let top = SIDE_TOP.with(|v| v.replace(0.0));
+    if top > 0.0 {
+        if let Ok(Some(list)) = doc.query_selector("#listpane .side-scroll") {
+            list.set_scroll_top(top.round() as i32);
+        }
+    }
     // sessionStorage 里记的收起状态优先于服务端 cookie；同一标签页刷新后保持一致。
     if session_get(win, "ocs.listHiddenTab").as_deref() == Some("1") {
         let _ = shell.class_list().remove_1("side-open");
@@ -1090,6 +1102,51 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
     moved.forget();
     up.forget();
     reset.forget();
+
+    // 点左栏的会话行：与标签同一套同文档切换，旧内容留到新页解析完。
+    if let Some(pane) = doc.get_element_by_id("listpane") {
+        let win = win.clone();
+        let doc = doc.clone();
+        let session = shell
+            .get_attribute("data-session-id")
+            .unwrap_or_default();
+        let gen = epoch();
+        let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            if epoch() != gen {
+                return;
+            }
+            // 带修饰键 / 非左键交给浏览器按默认处理（新标签页打开等）。
+            if ev.button() != 0
+                || ev.meta_key()
+                || ev.ctrl_key()
+                || ev.shift_key()
+                || ev.alt_key()
+            {
+                return;
+            }
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            let Some(link) = target.closest("a.row-link").ok().flatten() else {
+                return;
+            };
+            let href = link.get_attribute("href").unwrap_or_default();
+            if !href.starts_with("/s/") {
+                return;
+            }
+            ev.prevent_default();
+            // 点的就是当前会话：什么都不用换。
+            if href == format!("/s/{session}") {
+                return;
+            }
+            if let Ok(Some(list)) = doc.query_selector("#listpane .side-scroll") {
+                SIDE_TOP.with(|v| v.set(list.scroll_top() as f64));
+            }
+            go(win.clone(), doc.clone(), href, true);
+        });
+        pane.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
     Ok(())
 }
 
@@ -1428,7 +1485,98 @@ async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys
     value.dyn_into::<web_sys::Response>().ok()
 }
 
-fn setup_composer(doc: &Document) -> Result<(), JsValue> {
+/// 每会话输入草稿：与旧版 `ocs.drafts` 同一个 sessionStorage 键与格式，
+/// 切标签、切左栏、刷新都能把没发出去的正文填回来。附件不进草稿。
+const DRAFT_KEY: &str = "ocs.drafts";
+const DRAFT_MAX: usize = 20;
+
+fn read_drafts(win: &Window) -> serde_json::Map<String, serde_json::Value> {
+    session_get(win, DRAFT_KEY)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn draft_text(win: &Window, session: &str) -> String {
+    read_drafts(win)
+        .get(session)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// 空正文等于删除该会话的草稿；超过 20 条时丢掉一条腾位置。
+fn save_draft(win: &Window, session: &str, text: &str) {
+    if session.is_empty() {
+        return;
+    }
+    let mut map = read_drafts(win);
+    map.remove(session);
+    if !text.trim().is_empty() {
+        map.insert(
+            session.to_string(),
+            serde_json::Value::String(text.to_string()),
+        );
+    }
+    while map.len() > DRAFT_MAX {
+        let Some(first) = map.keys().next().cloned() else {
+            break;
+        };
+        map.remove(&first);
+    }
+    if map.is_empty() {
+        session_remove(win, DRAFT_KEY);
+        return;
+    }
+    if let Ok(text) = serde_json::to_string(&serde_json::Value::Object(map)) {
+        session_set(win, DRAFT_KEY, &text);
+    }
+}
+
+/// 查询参数里 `ok=` 的原文（已解码）。服务端只在成功时带它。
+fn query_ok(search: &str) -> String {
+    let raw = search.trim_start_matches('?');
+    for pair in raw.split('&') {
+        let Some(value) = pair.strip_prefix("ok=") else {
+            continue;
+        };
+        return js_sys::decode_uri_component(value)
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_else(|| value.to_string());
+    }
+    String::new()
+}
+
+/// 回填这个会话的草稿。发送成功的整页跳转带 `?ok=已发送/已排队`，
+/// 那一下说明正文已经交出去了，草稿要清掉，否则刷新会把它又填回来。
+fn restore_draft(win: &Window, doc: &Document, session: &str) {
+    let search = win.location().search().unwrap_or_default();
+    let ok = query_ok(&search);
+    if ok.starts_with("已发送") || ok.starts_with("已排队") {
+        save_draft(win, session, "");
+        return;
+    }
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        return;
+    };
+    // 服务端回显了正文（带 `?err=` 的失败页）时以它为准，不再覆盖。
+    if !input.value().trim().is_empty() {
+        return;
+    }
+    let text = draft_text(win, session);
+    if text.is_empty() {
+        return;
+    }
+    input.set_value(&text);
+    // 编程改 value 不会触发 input 事件；补一次让自动增高照常跑。
+    let _ = input.dispatch_event(&Event::new("input").unwrap());
+}
+
+fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(input) = doc.get_element_by_id("input") else {
         return Ok(());
     };
@@ -1441,10 +1589,14 @@ fn setup_composer(doc: &Document) -> Result<(), JsValue> {
 
     let grow = {
         let input = input.clone();
+        let win = win.clone();
+        let session = session.to_string();
         Closure::<dyn FnMut()>::new(move || {
             let _ = input.style().set_property("height", "auto");
             let height = input.scroll_height().clamp(38, 200);
             let _ = input.style().set_property("height", &format!("{height}px"));
+            // 边打边存：切标签 / 刷新时草稿已经落在 sessionStorage 里。
+            save_draft(&win, &session, &input.value());
         })
     };
     input.add_event_listener_with_callback("input", grow.as_ref().unchecked_ref())?;
@@ -3426,6 +3578,220 @@ fn setup_inbox(
     });
     chat.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
     click.forget();
+    Ok(())
+}
+
+/// Esc 上膛后的有效期（毫秒），与旧版 `INTERRUPT_ARM_MS` 一致。
+const INTERRUPT_ARM_MS: i32 = 5000;
+
+fn paint_interrupt_hint(doc: &Document, armed: bool) {
+    let Some(hint) = doc.query_selector("#progress .phint").ok().flatten() else {
+        return;
+    };
+    if armed {
+        hint.set_inner_html("<b>esc</b> 再按一次中断");
+    } else {
+        hint.set_inner_html("<b>esc</b> interrupt");
+    }
+}
+
+/// POST 并读回正文：中断接口要判断 `interrupted`，不能只看状态码。
+async fn fetch_post_json(win: &Window, url: &str) -> Option<(u16, String)> {
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    let req = web_sys::Request::new_with_str_and_init(url, &init).ok()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    let resp: web_sys::Response = value.dyn_into().ok()?;
+    let status = resp.status();
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().ok()?)
+        .await
+        .ok()?
+        .as_string()?;
+    Some((status, text))
+}
+
+/// 中断之后把 `delivery=queue` 的待发送正文改成插话。
+///
+/// 排队语义是「等下一个回合边界」，回合被打断之后就再没有边界了，
+/// 这些消息会一直躺在队列里；改成 steer 服务器才会接着跑（旧版 resumeQueued）。
+async fn resume_queued(win: &Window, base: &str) -> usize {
+    let Some((200, body)) = fetch_get(win, &format!("{base}/inbox")).await else {
+        return 0;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return 0;
+    };
+    let Some(items) = value.get("data").and_then(|v| v.as_array()) else {
+        return 0;
+    };
+    let mut count = 0;
+    for item in items {
+        if item.get("type").and_then(|v| v.as_str()) != Some("user")
+            || item.get("delivery").and_then(|v| v.as_str()) != Some("queue")
+        {
+            continue;
+        }
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let url = format!("{base}/inbox/{id}");
+        if send_json(win, "PATCH", &url, Some("{\"delivery\":\"steer\"}")).await == Some(true) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Esc 中断：第一下上膛（5 秒内有效），第二下才真打断，并把排队消息接着发出去。
+/// 与旧版 `requestInterrupt` / `interrupt` 同一套语义。
+fn setup_interrupt_keys(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    live: Option<Rc<dyn Fn()>>,
+) -> Result<(), JsValue> {
+    let win = win.clone();
+    let doc = doc.clone();
+    let gen = epoch();
+    let armed = Rc::new(Cell::new(false));
+    let timer = Rc::new(Cell::new(0i32));
+
+    let disarm: Rc<dyn Fn()> = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let armed = armed.clone();
+        let timer = timer.clone();
+        Rc::new(move || {
+            if !armed.replace(false) && timer.get() == 0 {
+                return;
+            }
+            let handle = timer.replace(0);
+            if handle != 0 {
+                let _ = win.clear_timeout_with_handle(handle);
+            }
+            paint_interrupt_hint(&doc, false);
+        })
+    };
+
+    let arm: Rc<dyn Fn()> = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let armed = armed.clone();
+        let timer = timer.clone();
+        let disarm = disarm.clone();
+        Rc::new(move || {
+            armed.set(true);
+            paint_interrupt_hint(&doc, true);
+            show_toast(&win, &doc, "再按一次 Esc 中断当前回合（5 秒内）", "warn");
+            let handle = timer.replace(0);
+            if handle != 0 {
+                let _ = win.clear_timeout_with_handle(handle);
+            }
+            let d = disarm.clone();
+            let timer2 = timer.clone();
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                if epoch() != gen {
+                    return;
+                }
+                timer2.set(0);
+                d();
+            });
+            if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                INTERRUPT_ARM_MS,
+            ) {
+                timer.set(handle);
+            }
+            cb.forget();
+        })
+    };
+
+    let session = session.to_string();
+    let run: Rc<dyn Fn()> = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let live = live.clone();
+        let session = session.clone();
+        Rc::new(move || {
+            let win = win.clone();
+            let doc = doc.clone();
+            let live = live.clone();
+            let base = format!("/api/session/{session}");
+            let url = format!("{base}/interrupt?resume=true");
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some((status, body)) = fetch_post_json(&win, &url).await else {
+                    show_toast(&win, &doc, "中断失败：网络错误", "bad");
+                    return;
+                };
+                if epoch() != gen {
+                    return;
+                }
+                let value =
+                    serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
+                let interrupted = value
+                    .get("interrupted")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !interrupted {
+                    let text = if status == 200 {
+                        "当前没有正在执行的回合"
+                    } else {
+                        "中断失败"
+                    };
+                    show_toast(&win, &doc, text, "warn");
+                    return;
+                }
+                let n = resume_queued(&win, &base).await;
+                if epoch() != gen {
+                    return;
+                }
+                if n > 0 {
+                    show_toast(
+                        &win,
+                        &doc,
+                        &format!("已中断当前回合 · {n} 条排队消息接着发出"),
+                        "ok",
+                    );
+                } else {
+                    show_toast(&win, &doc, "已中断当前回合", "ok");
+                }
+                // 运行状态、进度条与中断按钮由增量对账刷新。
+                if let Some(live) = live {
+                    live();
+                }
+            });
+        })
+    };
+
+    let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+        if epoch() != gen {
+            return;
+        }
+        if ev.key() != "Escape" || ev.is_composing() {
+            return;
+        }
+        // 有对话框打开时 Esc 归它（原生 <dialog> 自己会关）。
+        if doc
+            .query_selector("dialog[open]")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        ev.prevent_default();
+        if armed.get() {
+            disarm();
+            run();
+        } else {
+            arm();
+        }
+    });
+    win.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+    key.forget();
     Ok(())
 }
 
