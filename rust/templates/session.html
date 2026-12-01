@@ -36,7 +36,7 @@
 <a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
 </div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="{{ id }}"><span class="tabmain" title="{{ title }}" aria-current="page"><span class="tabtitle">{{ title }}</span></span><span class="tabx" aria-hidden="true"></span></div></div></nav>
 <header class="chat-head">
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>

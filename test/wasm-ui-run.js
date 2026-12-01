@@ -78,7 +78,7 @@ html.js .apply { display: none; }
 ${PBAR_CSS}
 `;
 
-const FIXTURE_HTML = (withToast, live) => `<!doctype html>
+const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -101,7 +101,7 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 </aside>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话" hidden><div id="tabStrip"></div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><span class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></span><span class="tabx" aria-hidden="true"></span></div></div></nav>
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="composer" class="chat-composer">
@@ -142,7 +142,7 @@ const FIXTURE_HTML = (withToast, live) => `<!doctype html>
 </div>
 </dialog>
 <div id="toast" class="ok" role="status"${withToast ? '' : ' hidden'}>${withToast ? '已发送' : ''}</div>
-<script src="/ocs_wasm.js"></script>
+<script src="/ocs_wasm.js${slow ? '?delay=800' : ''}"></script>
 </body>
 </html>
 `;
@@ -161,7 +161,13 @@ function serveFixture() {
         });
         res.end(body);
       };
-      if (url.pathname === '/ocs_wasm.js') return ok('text/javascript; charset=utf-8', wasmJs);
+      if (url.pathname === '/ocs_wasm.js') {
+        const delay = Number(url.searchParams.get('delay') || 0);
+        if (delay > 0) {
+          return setTimeout(() => ok('text/javascript; charset=utf-8', wasmJs), delay);
+        }
+        return ok('text/javascript; charset=utf-8', wasmJs);
+      }
       if (url.pathname === '/ocs_wasm_bg.wasm') return ok('application/wasm', wasmBin);
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (url.pathname === '/fixture.css') return ok('text/css; charset=utf-8', FIXTURE_CSS);
@@ -216,7 +222,7 @@ function serveFixture() {
         }));
       }
       if (url.pathname === '/') {
-        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live')));
+        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -491,6 +497,35 @@ async function startChrome() {
     ck('勾选归档立即提交', await evalv(`window.__submits`), 1);
 
     /* 8. 会话标签栏 */
+    // 首帧就要有标签栏占位。若 SSR 先写 hidden、等 WASM 再显示，导航后整个
+    // 聊天区会先上跳 32px 再落回，看起来就是标签栏突然变大又缩小。
+    await send('Page.navigate', { url: base + '/?slow=1' });
+    await sleep(300);
+    const earlyBar = await evalv(`(() => {
+      const nav = document.querySelector('#sessionTabs');
+      const tab = document.querySelector('#tabStrip .tab');
+      return {
+        h: nav ? Math.round(nav.getBoundingClientRect().height) : -1,
+        tabs: document.querySelectorAll('#tabStrip .tab').length,
+        text: tab ? tab.textContent.trim() : '',
+        head: Math.round(document.querySelector('#messages').getBoundingClientRect().top
+          - document.querySelector('#chatpane').getBoundingClientRect().top),
+      };
+    })()`);
+    ck('WASM 未就位时标签栏已占高度', earlyBar.h, 32);
+    ck('WASM 未就位时标签栏含当前会话', [earlyBar.tabs, earlyBar.text], [1, '会话页交互夹具']);
+    await sleep(1500);
+    const readyBar = await evalv(`(() => {
+      const nav = document.querySelector('#sessionTabs');
+      return {
+        h: nav ? Math.round(nav.getBoundingClientRect().height) : -1,
+        head: Math.round(document.querySelector('#messages').getBoundingClientRect().top
+          - document.querySelector('#chatpane').getBoundingClientRect().top),
+      };
+    })()`);
+    ck('标签栏就位后高度不变', [earlyBar.h, readyBar.h], [32, 32]);
+    ck('标签栏就位后聊天区不位移', earlyBar.head, readyBar.head);
+
     const seededTabs = JSON.stringify('ses_a\t甲\nses_b\t乙');
     await evalv(`localStorage.setItem('ocs.tabs', ${seededTabs})`);
     await open(base + '/');

@@ -869,6 +869,14 @@ p {
   color: var(--ok);
 }
 
+.state.running {
+  color: var(--accent);
+}
+
+.state.retry {
+  color: #b8860b;
+}
+
 .state.bad {
   color: var(--bad);
 }
@@ -2884,11 +2892,11 @@ html.js .topbar .apply {
 
 #sessionTabs {
   display: flex;
+  align-items: stretch;
   flex: none;
   min-width: 0;
   height: 36px;
-  overflow: hidden;
-  background: var(--card);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
@@ -2898,10 +2906,12 @@ html.js .topbar .apply {
 
 #tabStrip {
   display: flex;
-  flex: 1;
+  align-items: stretch;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
+  touch-action: pan-x;
   scrollbar-width: none;
 }
 
@@ -2910,11 +2920,20 @@ html.js .topbar .apply {
 }
 
 .tab {
+  position: relative;
   display: flex;
   flex: none;
-  align-items: center;
-  max-width: 190px;
+  align-items: stretch;
+  min-width: 96px;
+  max-width: 220px;
   border-right: 1px solid var(--line);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.tab:hover {
+  background: var(--card);
 }
 
 .tabmain {
@@ -2922,8 +2941,7 @@ html.js .topbar .apply {
   flex: 1 1 auto;
   align-items: center;
   min-width: 0;
-  height: 35px;
-  padding: 0 4px 0 10px;
+  padding: 0 6px 0 10px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -2933,7 +2951,8 @@ html.js .topbar .apply {
 }
 
 .tab.active {
-  background: var(--bg);
+  background: var(--card);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .tab.active .tabmain {
@@ -2954,7 +2973,6 @@ html.js .topbar .apply {
   justify-content: center;
   margin-left: 6px;
   width: 24px;
-  height: 35px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -2971,7 +2989,7 @@ html.js .topbar .apply {
 
 .tabx:hover {
   color: var(--bad);
-  background: var(--card);
+  background: var(--bg);
 }
 
 .tab.dragging {

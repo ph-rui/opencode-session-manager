@@ -222,7 +222,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null };
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null };
     const server = http.createServer((req, res) => {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
@@ -231,6 +231,8 @@ function startUpstream() {
         const p = u.searchParams;
         const bodyText = Buffer.concat(chunks).toString('utf8');
         state.lastQuery = u.search;
+        // 列表查询单独记一份：并发的 /api/model 等请求会覆盖 lastQuery。
+        if (req.method === 'GET' && u.pathname === '/api/session') state.lastListQuery = u.search;
         state.lastRequest = { method: req.method, path: u.pathname, query: u.search, body: bodyText };
         state.requests.push(req.method + ' ' + u.pathname + u.search);
         const send = (code, obj) => {
@@ -526,8 +528,8 @@ async function waitReady(port, proc, timeoutMs) {
     upstream.state.activePayload = null;
     ckTrue('下发 CSRF cookie', /ocs_csrf=[0-9a-f]{64}/.test(String(home.headers['set-cookie'])));
     ckTrue('CSRF cookie 一年有效', String(home.headers['set-cookie']).includes('Max-Age=31536000'));
-    ckTrue('上游查询带 parentID=null', upstream.state.lastQuery.includes('parentID=null'));
-    ckTrue('上游查询带 archived=false', upstream.state.lastQuery.includes('archived=false'));
+    ckTrue('上游查询带 parentID=null', upstream.state.lastListQuery.includes('parentID=null'));
+    ckTrue('上游查询带 archived=false', upstream.state.lastListQuery.includes('archived=false'));
     ckTrue('列表带 CSRF 字段', /name="csrf" value="[0-9a-f]{64}"/.test(home.raw));
     ckTrue('列表有行内归档', home.raw.includes('action="/s/ses_a1/archive"'));
     ckTrue('列表显示置顶徽标', home.raw.includes('badge pin') && home.raw.includes('置顶'));
@@ -573,13 +575,13 @@ async function waitReady(port, proc, timeoutMs) {
     const archived = await request(port, 'GET', '/?archived=1');
     ckTrue('包含已归档时同时列出归档与未归档', archived.raw.includes('>已归档会话</a>') && archived.raw.includes('Alpha 会话'));
     ckTrue('包含已归档时仍标已归档', archived.raw.includes('<span class="badge">已归档</span>'));
-    ckTrue('包含已归档时不传上游 archived', !upstream.state.lastQuery.includes('archived='));
+    ckTrue('包含已归档时不传上游 archived', !upstream.state.lastListQuery.includes('archived='));
     ckTrue('归档视图勾选归档框', archived.raw.includes('name="archived" value="1" checked'));
     ckTrue('未勾选时归档框不带 checked', home.raw.includes('id="showArchived" name="archived" value="1">'));
 
     /* 5. 排序 */
     const asc = await request(port, 'GET', '/?order=asc');
-    ckTrue('升序查询下发 order=asc', upstream.state.lastQuery.includes('order=asc'));
+    ckTrue('升序查询下发 order=asc', upstream.state.lastListQuery.includes('order=asc'));
     ckTrue('升序页含 Beta', asc.raw.includes('Beta 会话'));
     ckTrue('升序首屏不含 Alpha', !asc.raw.includes('Alpha 会话'));
 
@@ -642,6 +644,8 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页不再有左栏筛选', !session.raw.includes('class="side-filters"'));
     ckTrue('会话页有 TUI 命令', session.raw.includes('opencode --session ses_a1') && session.raw.includes('/proj/a') && session.raw.includes('在 TUI 打开'));
     ckTrue('会话页有标签栏骨架', session.raw.includes('id="sessionTabs"') && session.raw.includes('id="tabStrip"'));
+    ckTrue('首帧标签栏已可见', !/<nav id="sessionTabs"[^>]*\shidden[\s>]/.test(session.raw));
+    ckTrue('首帧标签栏含当前会话', session.raw.includes('<div class="tab active" data-id="ses_a1"><span class="tabmain" title="Alpha 会话"') && session.raw.includes('<span class="tabtitle">Alpha 会话</span>'));
     ckTrue('会话页有标签数据节点', session.raw.includes('id="ocsSession" data-id="ses_a1" data-title="Alpha 会话"'));
     ckTrue('输入区收起按钮默认隐藏', session.raw.includes('id="btnComposer"') && session.raw.includes('hidden'));
     ckTrue('会话页有更新条位置', session.raw.includes('id="updateBar"'));
