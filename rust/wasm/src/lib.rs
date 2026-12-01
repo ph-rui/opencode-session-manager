@@ -11,7 +11,7 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
-    Document, Element, HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement,
+    Document, Element, Event, HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement,
     HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, PointerEvent, Window,
 };
 
@@ -27,6 +27,44 @@ thread_local! {
     static FOLLOWING: Cell<bool> = Cell::new(true);
     /// 上一次看到的 scrollTop，用来分辨用户上滑和布局变化。
     static LAST_TOP: Cell<f64> = Cell::new(0.0);
+    /// 同一份文档里换会话时递增：上一代的定时器、SSE、异步回调看到代次变了就停手。
+    static EPOCH: Cell<u32> = Cell::new(0);
+    /// 切标签的请求代次：连点两个标签时只让最后一次的结果落地。
+    static NAV_SEQ: Cell<u32> = Cell::new(0);
+    /// 这一代要清的 interval 句柄（换会话后旧会话不该继续轮询）。
+    static TIMERS: RefCell<Vec<i32>> = RefCell::new(Vec::new());
+    /// 这一代打开的 SSE；换会话必须关掉，否则旧会话的事件会写进新页面。
+    static SOURCES: RefCell<Vec<web_sys::EventSource>> = RefCell::new(Vec::new());
+}
+
+fn epoch() -> u32 {
+    EPOCH.with(|c| c.get())
+}
+
+fn track_timer(id: i32) {
+    TIMERS.with(|t| t.borrow_mut().push(id));
+}
+
+fn track_source(src: &web_sys::EventSource) {
+    SOURCES.with(|s| s.borrow_mut().push(src.clone()));
+}
+
+/// 换会话前收尾：停定时器、关 SSE、抬高代次。
+///
+/// 消息区不重新藏起来：换 body 与重新挂载在同一个任务里跑完，浏览器不会画中间态；
+/// 而恢复 `js-ready` 之前藏起来反而会在慢机器上留一帧空白。
+fn unmount(win: &Window) {
+    TIMERS.with(|t| {
+        for id in t.borrow_mut().drain(..) {
+            let _ = win.clear_interval_with_handle(id);
+        }
+    });
+    SOURCES.with(|s| {
+        for src in s.borrow_mut().drain(..) {
+            src.close();
+        }
+    });
+    EPOCH.with(|c| c.set(c.get() + 1));
 }
 
 fn following() -> bool {
@@ -126,32 +164,153 @@ pub fn start() -> Result<(), JsValue> {
     let doc = win
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
-    // 列表页也有顶栏：即时筛选不依赖会话页元素。
-    setup_topbar(&win, &doc)?;
+    if doc.get_element_by_id("chat-shell").is_none() {
+        // 列表页也有顶栏：即时筛选不依赖会话页元素。
+        setup_topbar(&win, &doc)?;
+        return Ok(());
+    }
+    mount_session(&win, &doc)?;
+    // 标签栏改成同文档切换后，浏览器前进/后退也要按同一套流程换内容。
+    setup_popstate(&win, &doc)?;
+    Ok(())
+}
+
+/// 给当前 `#chat-shell` 挂上全部会话页交互。
+///
+/// 首次加载与标签切换共用：切标签时整份 body 已被换掉，旧元素上的监听随之作废，
+/// 这里按新 DOM 重新绑定；上一代的定时器/SSE 由 [`unmount`] 清掉。
+fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(shell) = doc.get_element_by_id("chat-shell") else {
         return Ok(());
     };
     let session = shell.get_attribute("data-session-id").unwrap_or_default();
 
-    setup_side(&win, &doc, &shell)?;
-    setup_composer(&doc)?;
+    // 顶栏也在 body 里，换页后同样要重绑。
+    setup_topbar(win, doc)?;
+    setup_side(win, doc, &shell)?;
+    setup_composer(doc)?;
     // 先补回思考正文再加高，滚动锚点按补完后的高度还原。
-    restore_reasoning(&win, &doc, &session);
-    setup_scroll(&win, &doc, &session)?;
-    setup_toast(&win, &doc)?;
-    setup_tabs(&win, &doc, &session)?;
+    restore_reasoning(win, doc, &session);
+    setup_scroll(win, doc, &session)?;
+    setup_toast(win, doc)?;
+    setup_tabs(win, doc, &session)?;
     // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
     if let Some(root) = doc.document_element() {
         let _ = root.class_list().add_1("js-ready");
     }
-    setup_composer_toggle(&win, &doc)?;
-    setup_controls(&win, &doc)?;
-    setup_images(&win, &doc)?;
-    setup_attach(&win, &doc)?;
-    let live = setup_live(&win, &doc, &session)?;
-    setup_events(&win, &doc, &session, live.clone())?;
-    setup_asks(&win, &doc, &session)?;
-    setup_inbox(&win, &doc, &session, live)?;
+    setup_composer_toggle(win, doc)?;
+    setup_controls(win, doc)?;
+    setup_images(win, doc)?;
+    setup_attach(win, doc)?;
+    let live = setup_live(win, doc, &session)?;
+    setup_events(win, doc, &session, live.clone())?;
+    setup_asks(win, doc, &session)?;
+    setup_inbox(win, doc, &session, live)?;
+    Ok(())
+}
+
+/// 同文档切到另一个会话：取整页 HTML，只换 body，旧内容一直留到新内容解析完。
+fn go(win: Window, doc: Document, href: String, push: bool) {
+    let seq = NAV_SEQ.with(|s| {
+        let next = s.get() + 1;
+        s.set(next);
+        next
+    });
+    let w = win.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let fetched = fetch_get(&w, &href).await;
+        if NAV_SEQ.with(|s| s.get()) != seq {
+            return;
+        }
+        let fallback = |w: &Window| {
+            let _ = w.location().set_href(&href);
+        };
+        let Some((200, text)) = fetched else {
+            fallback(&w);
+            return;
+        };
+        let Ok(parser) = web_sys::DomParser::new() else {
+            fallback(&w);
+            return;
+        };
+        let Ok(next) =
+            web_sys::DomParser::parse_from_string(&parser, &text, web_sys::SupportedType::TextHtml)
+        else {
+            fallback(&w);
+            return;
+        };
+        let (Some(next_body), Some(_)) = (next.body(), next.get_element_by_id("chat-shell")) else {
+            // 目标不是会话页（登录/错误页）：退回整页导航，别把半截内容塞进来。
+            fallback(&w);
+            return;
+        };
+        let title = next.title();
+        // 直接把解析好的 body 收养进当前文档：比 innerHTML 重解析一遍省一次整页
+        // 解析和一次 400 KB 级别的序列化。脚本元素先摘掉，避免插回文档时被重放。
+        let Ok(adopted) = doc.adopt_node(&next_body) else {
+            fallback(&w);
+            return;
+        };
+        let Some(adopted_body) = adopted.dyn_into::<Element>().ok() else {
+            fallback(&w);
+            return;
+        };
+        if let Ok(scripts) = adopted_body.query_selector_all("script") {
+            for i in (0..scripts.length()).rev() {
+                if let Some(node) = scripts.item(i) {
+                    if let Some(parent) = node.parent_node() {
+                        let _ = parent.remove_child(&node);
+                    }
+                }
+            }
+        }
+        // 旧页先把滚动位置写进 sessionStorage，再让位。
+        let _ = w.dispatch_event(&Event::new("pagehide").unwrap());
+        unmount(&w);
+        let (Some(root), Some(old_body)) = (doc.document_element(), doc.body()) else {
+            fallback(&w);
+            return;
+        };
+        let _ = root.replace_child(&adopted_body, &old_body);
+        if !title.is_empty() {
+            let _ = doc.set_title(&title);
+        }
+        if push {
+            if let Ok(history) = w.history() {
+                let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&href));
+            }
+        }
+        set_following(true);
+        set_last_top(0.0);
+        let _ = mount_session(&w, &doc);
+        // window 的 load 只在首次加载时发过，补一次让「图片加载完再贴底」
+        // 的逻辑照常跑；旧一代的处理器已按代次退出。
+        let _ = w.dispatch_event(&Event::new("load").unwrap());
+    });
+}
+
+/// 前进/后退：路径换了会话就按同文档流程换内容，退回列表页则整页加载。
+fn setup_popstate(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let w = win.clone();
+    let doc2 = doc.clone();
+    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+        let path = w.location().pathname().unwrap_or_default();
+        if !path.starts_with("/s/") {
+            let _ = w.location().reload();
+            return;
+        }
+        let current = doc2
+            .get_element_by_id("chat-shell")
+            .and_then(|el| el.get_attribute("data-session-id"))
+            .unwrap_or_default();
+        if path.rsplit('/').next().unwrap_or("") == current {
+            return;
+        }
+        let search = w.location().search().unwrap_or_default();
+        go(w.clone(), doc2.clone(), format!("{path}{search}"), false);
+    });
+    win.add_event_listener_with_callback("popstate", cb.as_ref().unchecked_ref())?;
+    cb.forget();
     Ok(())
 }
 
@@ -336,23 +495,36 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 };
                 match next {
                     Some(next) => {
-                        // 关闭当前标签后要整页跳转；旧会话照旧留在屏幕上看得到，
-                        // 直到新页面替换掉它。
-                        let _ = win.location().set_href(&format!("/s/{next}"));
+                        // 关掉当前标签后跳到邻居：同样走同文档切换，不整页刷新。
+                        go(win.clone(), doc.clone(), format!("/s/{next}"), true);
                     }
                     None => render_tabs(&nav, &strip, &tabs.borrow(), &active),
                 }
                 return;
             }
             if let Some(tab_el) = target.closest(".tab").ok().flatten() {
-                if let Some(id) = tab_el.get_attribute("data-id") {
-                    if id != active {
-                        // 只把目标标签标成当前并加上加载态。旧会话的内容继续显示，
-                        // 由浏览器在新页面到达时整体换掉；先清空/遮挡才是「切标签后内容没了」。
-                        mark_active(&strip, &id);
-                        let _ = win.location().set_href(&format!("/s/{id}"));
-                    }
+                let Some(id) = tab_el.get_attribute("data-id") else {
+                    return;
+                };
+                if id == active {
+                    ev.prevent_default();
+                    return;
                 }
+                // 带修饰键/非左键：交给浏览器按默认处理（新标签页打开等）。
+                if ev.button() != 0
+                    || ev.meta_key()
+                    || ev.ctrl_key()
+                    || ev.shift_key()
+                    || ev.alt_key()
+                {
+                    return;
+                }
+                ev.prevent_default();
+                // 只把目标标签标成当前并压暗等待新内容；旧会话的内容继续显示，
+                // 直到新页面解析完整体换掉——先清空/遮挡才是「切标签后内容没了」。
+                let _ = tab_el.class_list().add_1("pending");
+                mark_active(&strip, &id);
+                go(win.clone(), doc.clone(), format!("/s/{id}"), true);
             }
         })
     };
@@ -715,7 +887,12 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             let win = win.clone();
             let comp = comp.clone();
             let btn = btn.clone();
+            let gen = epoch();
             let change = Closure::<dyn FnMut()>::new(move || {
+                // 换会话后这块输入区已经不在文档里，别再去动它。
+                if epoch() != gen {
+                    return;
+                }
                 let key = composer_key(is_narrow(&win));
                 let hidden = match local_get(&win, &key).as_deref() {
                     Some("1") => true,
@@ -1103,7 +1280,11 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
             close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
             click.forget();
         }
+        let gen = epoch();
         let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            if epoch() != gen {
+                return;
+            }
             if ev.ctrl_key() && ev.key().eq_ignore_ascii_case("p") {
                 ev.prevent_default();
                 if !dialog.open() {
@@ -1362,11 +1543,18 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
     on_scroll.forget();
 
     // 刷新/关页前兜底存一次；sessionStorage 是同步的，能赶上导航。
+    // 换会话时同一事件由 go() 主动派发（旧页先存位置），换完这一代就不该再动。
+    let gen = epoch();
     let on_hide = {
         let box_el = box_el.clone();
         let win = win.clone();
         let key = key.clone();
-        Closure::<dyn FnMut()>::new(move || save_scroll(&win, &key, &box_el))
+        Closure::<dyn FnMut()>::new(move || {
+            if epoch() != gen {
+                return;
+            }
+            save_scroll(&win, &key, &box_el);
+        })
     };
     win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref())?;
     on_hide.forget();
@@ -1379,6 +1567,9 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
         let doc = doc.clone();
         let key = key.clone();
         Closure::<dyn FnMut()>::new(move || {
+            if epoch() != gen {
+                return;
+            }
             if following() {
                 pin_bottom(&box_el);
             } else if let Some(memo) = session_get(&win, &key).and_then(|s| parse_memo(&s)) {
@@ -1520,7 +1711,12 @@ fn setup_live(
         let thinking = thinking.clone();
         let diff = diff.clone();
         let n = n.clone();
+        let gen = epoch();
         Rc::new(move || {
+            // 已经切到别的会话：这一代不再轮询，也不许把结果写进新页面。
+            if epoch() != gen {
+                return;
+            }
             // 后台标签页不发请求；上一轮没回来就记下来，回来后再补。
             if doc.hidden() {
                 dirty.set(true);
@@ -1564,6 +1760,7 @@ fn setup_live(
             let thinking = thinking.clone();
             let diff = diff.clone();
             let n = n.clone();
+            let guard = gen;
             let since = js_sys::encode_uri_component(&fp.borrow())
                 .as_string()
                 .unwrap_or_default();
@@ -1578,6 +1775,9 @@ fn setup_live(
                     "/s/{session}/live?since={since}&ib={since_ib}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}"
                 );
                 if let Some((status, body)) = fetch_get(&win, &url).await {
+                    if epoch() != guard {
+                        return;
+                    }
                     if status == 200 {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                             if apply_live(&win, &doc, &session, &value) {
@@ -1606,10 +1806,11 @@ fn setup_live(
         let trigger = trigger.clone();
         Closure::<dyn FnMut()>::new(move || trigger())
     };
-    win.set_interval_with_callback_and_timeout_and_arguments_0(
+    let id = win.set_interval_with_callback_and_timeout_and_arguments_0(
         interval.as_ref().unchecked_ref(),
         LIVE_MS,
     )?;
+    track_timer(id);
     interval.forget();
     Ok(Some(trigger))
 }
@@ -2408,6 +2609,9 @@ fn setup_events(
         // 浏览器不支持或已被策略拦住时退回到 2.5 秒轮询。
         return Ok(());
     };
+    // 换会话时由 unmount 关掉；否则旧会话的事件会继续往新页面里写。
+    track_source(&source);
+    let gen = epoch();
     let connected = Rc::new(Cell::new(false));
     let onmessage = {
         let live = live.clone();
@@ -2416,6 +2620,9 @@ fn setup_events(
         let win = win.clone();
         let doc = doc.clone();
         Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+            if epoch() != gen {
+                return;
+            }
             let Ok(data) = ev.data().dyn_into::<js_sys::JsString>() else {
                 return;
             };
@@ -3073,7 +3280,11 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         let busy = busy.clone();
         let box_el = box_el.clone();
         let session = session.to_string();
+        let gen = epoch();
         Closure::<dyn FnMut()>::new(move || {
+            if epoch() != gen {
+                return;
+            }
             if busy.get() || doc.hidden() {
                 return;
             }
@@ -3082,6 +3293,7 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             let doc = doc.clone();
             let busy = busy.clone();
             let session = session.clone();
+            let guard = gen;
             let known = box_el.get_attribute("data-h").unwrap_or_default();
             let known = js_sys::encode_uri_component(&known)
                 .as_string()
@@ -3097,6 +3309,9 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!("/s/{session}/asks?h={known}&next={next}");
                 if let Some((status, body)) = fetch_get(&win, &url).await {
+                    if epoch() != guard {
+                        return;
+                    }
                     if status == 200 {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                             let html = value.get("html").and_then(|v| v.as_str()).unwrap_or("");
@@ -3138,10 +3353,11 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             });
         })
     };
-    win.set_interval_with_callback_and_timeout_and_arguments_0(
+    let id = win.set_interval_with_callback_and_timeout_and_arguments_0(
         tick.as_ref().unchecked_ref(),
         ASKS_MS,
     )?;
+    track_timer(id);
     tick.forget();
     Ok(())
 }

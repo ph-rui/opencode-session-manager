@@ -269,8 +269,16 @@ function serveFixture() {
         req.on('end', () => ok('text/html; charset=utf-8', '<p>ok</p>'));
         return;
       }
-      if (url.pathname === '/s/ses_1') {
-        return setTimeout(() => ok('text/html; charset=utf-8', FIXTURE_HTML(false, false)), 700);
+      if (/^\/s\/ses_[12]$/.test(url.pathname)) {
+        // 切标签要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
+        // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
+        const sid = url.pathname.slice(3);
+        const html = FIXTURE_HTML(false, false)
+          .replace(/data-session-id="ses_test"/g, `data-session-id="${sid}"`)
+          .replace(/data-id="ses_test"/g, `data-id="${sid}"`)
+          .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
+          .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
+        return setTimeout(() => ok('text/html; charset=utf-8', html), 700);
       }
       if (url.pathname.startsWith('/api/session/ses_test/inbox')) {
         const id = url.pathname.split('/').pop();
@@ -792,9 +800,10 @@ async function startChrome() {
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs2)})`);
     await open(base + '/');
     ck('标签夹具已就绪', await evalv(`!!document.querySelector('.tab[data-id="ses_1"]')`), true);
-    // 目标页延迟 700ms 返回；点完 30ms 后停掉导航，检查导航前画出的反馈。
+    // 目标页延迟 700ms 返回：点完 30ms 采一帧反馈，再等它自己换完。
     const tabTopBefore = await evalv(`Math.round(document.querySelector('#messages').scrollTop)`);
     await evalv(`(() => {
+      window.__mark = 1;
       setTimeout(() => {
         document.querySelector('.tab[data-id="ses_1"] .tabmain').click();
         setTimeout(() => {
@@ -808,12 +817,10 @@ async function startChrome() {
             visible: getComputedStyle(document.querySelector('#msgList')).visibility,
             top: Math.round(document.querySelector('#messages').scrollTop),
           };
-          window.stop();
         }, 30);
       }, 0);
     })()`);
-    // 定时器在负载高时可能晚于固定等待才跑，等到快照真的落下再断言；
-    // 否则后面的 open() 会和这发 window.stop() 撞在一起。
+    // 定时器在负载高时可能晚于固定等待才跑，等到快照真的落下再断言。
     ckTrue('标签切换反馈已采样', await waitFor(`!!window.__tabSnap`, 3000));
     ck('切换标签先高亮目标', await evalv(`window.__tabSnap && window.__tabSnap.active`), 'ses_1');
     ck('目标标签进入加载态', await evalv(`!!(window.__tabSnap && window.__tabSnap.pending)`), true);
@@ -821,6 +828,24 @@ async function startChrome() {
     ck('切换标签保留旧会话内容', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('消息正文'))`), true);
     ck('切换标签不遮挡消息区', await evalv(`window.__tabSnap && window.__tabSnap.visible`), 'visible');
     ck('切换标签不改变滚动位置', await evalv(`window.__tabSnap && window.__tabSnap.top`), tabTopBefore);
+    // 换完后仍是同一份文档（不整页加载），内容与地址都切到目标会话。
+    ckTrue('切标签不整页刷新', await waitFor(`location.pathname === '/s/ses_1' && window.__mark === 1`, 5000));
+    ck('切标签换掉消息正文', await evalv(`document.querySelector('#msgList').textContent.includes('目标会话正文')`), true);
+    ck('切标签后地址栏是目标会话', await evalv(`location.pathname`), '/s/ses_1');
+    ck('切标签后目标标签高亮', await evalv(`document.querySelector('.tab.active').dataset.id`), 'ses_1');
+    ck('切标签后加载态清掉', await evalv(`document.querySelectorAll('.tab.pending').length`), 0);
+    ck('切标签后会话 id 换成目标', await evalv(`document.getElementById('ocsSession').dataset.id`), 'ses_1');
+    // 再切到 ses_2，然后后退回 ses_1：前进/后退也必须同文档换内容。
+    await evalv(`document.querySelector('.tab[data-id="ses_2"] .tabmain').click()`);
+    ckTrue('切到第二个会话', await waitFor(`location.pathname === '/s/ses_2' && window.__mark === 1`, 5000));
+    await evalv(`history.back()`);
+    ckTrue('后退回到上一个会话', await waitFor(`location.pathname === '/s/ses_1' && window.__mark === 1 && document.getElementById('ocsSession').dataset.id === 'ses_1'`, 5000));
+    ck('后退后正文回到上一个会话', await evalv(`document.querySelector('#msgList').textContent.includes('目标会话正文')`), true);
+    // 换完页面后交互要按新 DOM 重新绑定：点消息图片应打开预览。
+    await evalv(`document.querySelector('#att_img').click()`);
+    await sleep(120);
+    ck('切标签后图片预览仍可用', await evalv(`document.querySelector('#dlgImage').open`), true);
+    await evalv(`document.querySelector('#imgViewClose').click()`);
     await open(base + '/');
 
     /* 11. 轮询刷新状态与消息 */

@@ -55,7 +55,9 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 HTML 与静态资源按 `Accept-Encoding` 压缩(Brotli 优先,回退 gzip);CSS/JS/WASM 另带弱
 `ETag`、`Last-Modified` 与 `cache-control: public, max-age=300`,命中 `If-None-Match` /
 `If-Modified-Since` 返回 304。实测会话页首屏 CSS 52 KB、脚本 55 KB、WASM 466 KB,
-Brotli 后约 12.2 KB、7.6 KB、133 KB;标签切换是整页导航,静态资源走浏览器缓存,不重复下载。
+Brotli 后约 12.2 KB、7.6 KB、133 KB。标签切换是同文档换 body:点标签后先取目标页
+HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑定;旧会话内容一直显示
+到新内容就绪。前进/后退走同一条路径,退回列表页才整页加载。
 首页照旧版两栏：左栏是标题（含工程目录）/ 更新 / Tokens 三列会话表，右栏是最近打开的
 标签栏与「未选择会话」的空输入区占位；窄屏只留列表，右侧空会话区收起。
 在 860px 断点上照旧 SPA 的 `html.narrow` 档做了窄屏布局，断点与旧版一致：
