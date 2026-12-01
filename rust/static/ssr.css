@@ -3177,6 +3177,7 @@ html.js .topbar .apply {
 
 /* ---------- 会话页整页高度：顶栏/更新条再高，也不把输入区顶出屏幕 ---------- */
 
+body.list-page,
 body.chat-page {
   display: flex;
   flex-direction: column;
@@ -3184,8 +3185,151 @@ body.chat-page {
   overflow: hidden;
 }
 
+body.list-page {
+  height: 100dvh;
+}
+
+body.list-page .topbar,
 body.chat-page .topbar {
   flex: none;
+}
+
+/* 首页照旧版两栏：左边会话列表，右边空会话区。main 自己不再居中限宽，
+   两栏按 560px 固定列表宽度铺满剩余空间。 */
+body.list-page .wrap.wide {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.home-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.home-side {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+  background: var(--card);
+}
+
+.home-side .side-inner {
+  width: 100%;
+}
+
+.home-side .side-scroll {
+  padding-bottom: 4px;
+}
+
+.home-side .flash {
+  margin: 8px 10px;
+}
+
+.home-side .empty {
+  margin: 0;
+  padding: 14px 12px;
+}
+
+/* 首页列表只留三列：标题（含目录）/ 更新 / Tokens，与旧版一致；
+   置顶/归档/删除进会话页操作。 */
+.home-side table.sessions {
+  font-size: 12px;
+}
+
+.home-side table.sessions th,
+.home-side table.sessions td {
+  padding: 7px 10px;
+}
+
+.home-side table.sessions td.title a {
+  color: var(--fg);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+.home-side table.sessions td.title a:hover {
+  text-decoration: underline;
+}
+
+/* 整行可点：标题链接的点击区铺满这一行（徽标不是链接，不受影响）。 */
+.home-side table.sessions tbody tr {
+  position: relative;
+}
+
+.home-side table.sessions td.title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.home-side .c-title {
+  width: auto;
+}
+
+.home-side .c-upd {
+  width: 84px;
+}
+
+.home-side .c-tok {
+  width: 96px;
+}
+
+.home-side .pager {
+  margin: 0;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.home-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.home-chat .tabmain {
+  text-decoration: none;
+}
+
+.home-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.home-body a {
+  margin-left: 2px;
+}
+
+.home-composer {
+  flex: none;
+}
+
+.home-composer .cinput {
+  padding: 10px 14px 12px;
+}
+
+.home-composer textarea:disabled,
+.home-composer .send-btn:disabled,
+.home-composer .attach:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 body.chat-page .wrap.chat {
@@ -3598,5 +3742,31 @@ body.chat-page .chat-shell {
   }
   .chat-head {
     padding: 6px 10px 4px;
+  }
+}
+
+/* 首页窄屏：只留列表，右侧空会话区收起。
+   旧版窄屏也是「列表 / 对话」二选一，未选中会话时只显示列表。 */
+@media (max-width: 1100px) {
+  .home-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-side {
+    border-right: 0;
+  }
+  .home-chat {
+    display: none;
+  }
+  /* 桌面那套单元格内边距只服务三列表格；窄屏行自己带 10px 12px 外距，
+     再叠一层会把每行内容往右推。 */
+  .home-side table.sessions th,
+  .home-side table.sessions td {
+    padding: 0;
+  }
+  .home-side table.sessions td.title {
+    min-width: 0;
+  }
+  .home-side table.sessions td.title a {
+    display: block;
   }
 }

@@ -545,7 +545,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('含 Alpha', home.raw.includes('Alpha 会话'));
     ckTrue('含 Beta', home.raw.includes('Beta 会话'));
     ckTrue('不含子会话', !home.raw.includes('子会话'));
-    ckTrue('不含已归档', !home.raw.includes('>已归档会话</a>'));
+    ckTrue('不含已归档', !home.raw.includes('href="/s/ses_ar"'));
     ckTrue('运行中徽标', home.raw.includes('运行中'));
     upstream.state.activePayload = { ses_b1: { type: 'retry' } };
     const retryHome = await request(port, 'GET', '/');
@@ -556,12 +556,12 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('CSRF cookie 一年有效', String(home.headers['set-cookie']).includes('Max-Age=31536000'));
     ckTrue('上游查询带 parentID=null', upstream.state.lastListQuery.includes('parentID=null'));
     ckTrue('上游查询带 archived=false', upstream.state.lastListQuery.includes('archived=false'));
-    ckTrue('列表带 CSRF 字段', /name="csrf" value="[0-9a-f]{64}"/.test(home.raw));
-    ckTrue('列表有行内归档', home.raw.includes('action="/s/ses_a1/archive"'));
+    ckTrue('首页是两栏（左列表 + 右会话区）', home.raw.includes('class="home-shell"') && home.raw.includes('class="home-side"') && home.raw.includes('class="home-chat"'));
+    ckTrue('首页右栏是未选择会话空态', home.raw.includes('>未选择会话</h1>') && home.raw.includes('从左侧选择一个会话'));
+    ckTrue('首页列表只有三列', home.raw.includes('>标题</th>') && home.raw.includes('>更新</th>') && home.raw.includes('>Tokens</th>') && !home.raw.includes('>模型</th>') && !home.raw.includes('>操作</th>'));
+    ckTrue('首页列表不含行内操作（进会话页处理）', !home.raw.includes('action="/s/ses_a1/archive"') && !home.raw.includes('action="/s/ses_a1/pin"') && !home.raw.includes('href="/s/ses_a1/delete"'));
     ckTrue('列表显示置顶徽标', home.raw.includes('badge pin') && home.raw.includes('置顶'));
     ckTrue('置顶会话排在前面', home.raw.indexOf('Beta 会话') < home.raw.indexOf('Alpha 会话'));
-    ckTrue('列表有置顶表单', home.raw.includes('action="/s/ses_a1/pin"'));
-    ckTrue('列表有删除入口', home.raw.includes('href="/s/ses_a1/delete"'));
     ckTrue('列表显示 Tokens 合计', home.raw.includes('>1,300<'));
     const headerEnd = home.raw.indexOf('</header>');
     const at = (needle) => home.raw.indexOf(needle);
@@ -600,7 +600,7 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 4. 归档切换 */
     const archived = await request(port, 'GET', '/?archived=1');
-    ckTrue('包含已归档时同时列出归档与未归档', archived.raw.includes('>已归档会话</a>') && archived.raw.includes('Alpha 会话'));
+    ckTrue('包含已归档时同时列出归档与未归档', archived.raw.includes('href="/s/ses_ar"') && archived.raw.includes('Alpha 会话'));
     ckTrue('包含已归档时仍标已归档', archived.raw.includes('<span class="badge">已归档</span>'));
     ckTrue('包含已归档时不传上游 archived', !upstream.state.lastListQuery.includes('archived='));
     ckTrue('归档视图勾选归档框', archived.raw.includes('name="archived" value="1" checked'));
@@ -714,6 +714,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('首帧按 cookie 渲染全部标签', tabbed.raw.includes('data-id="ses_b"') && tabbed.raw.includes('data-id="ses_a1"'));
     ckTrue('cookie 里的标签顺序保留', tabbed.raw.indexOf('<div class="tab" data-id="ses_b"') < tabbed.raw.indexOf('<div class="tab active" data-id="ses_a1"'));
     ckTrue('当前会话标为 active', /<div class="tab active" data-id="ses_a1">/.test(tabbed.raw) && !/<div class="tab active" data-id="ses_b">/.test(tabbed.raw));
+    const homeTabbed = await request(port, 'GET', '/', { headers: { cookie: tabsCookie } });
+    ckTrue('首页右栏也按 cookie 渲染标签', homeTabbed.raw.includes('<a class="tabmain" href="/s/ses_b" title="乙 会话">') && homeTabbed.raw.includes('<a class="tabmain" href="/s/ses_a1" title="Alpha 会话">'));
+    ckTrue('首页标签没有当前会话', !/<div class="tab active"/.test(homeTabbed.raw));
+    ckTrue('首页没有标签时不占位', /<nav id="sessionTabs"[^>]*\shidden[\s>]/.test(home.raw));
     ckTrue('标签名进 title', tabbed.raw.includes('title="乙 会话"'));
     ckTrue('响应回写标签 cookie', String(tabbed.headers['set-cookie']).includes('ocs_tabs=' + encodeURIComponent('ses_b\t乙 会话')));
     const badTabs = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_tabs=' + encodeURIComponent('bad id\t坏标签') } });

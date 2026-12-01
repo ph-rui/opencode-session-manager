@@ -37,7 +37,8 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 `docs/superpowers/plans/2026-11-30-ssr-frontend-phase5.md`、
 `docs/superpowers/plans/2026-11-30-ssr-coverage.md`。路由:
 
-- 列表:`GET /`(共享顶栏的搜索、目录/归档筛选、排序、cursor 翻页、行内置顶/归档/删除)
+- 列表:`GET /`(左栏会话列表 + 右栏空会话区,共享顶栏的搜索、目录/归档筛选、排序、
+  cursor 翻页;置顶/归档/删除进会话页操作)
 - 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文)
 - 轮询:`GET /s/{id}/live?since=<指纹>&hashes=<id.hash>&n=<窗口>`(指纹未变返回 204;
   变了只回传内容有变化的条目,`drop` 列出被并进探索组的消息 id)
@@ -55,6 +56,8 @@ HTML 与静态资源按 `Accept-Encoding` 压缩(Brotli 优先,回退 gzip);CSS/
 `ETag`、`Last-Modified` 与 `cache-control: public, max-age=300`,命中 `If-None-Match` /
 `If-Modified-Since` 返回 304。实测会话页首屏 CSS 52 KB、脚本 55 KB、WASM 466 KB,
 Brotli 后约 12.2 KB、7.6 KB、133 KB;标签切换是整页导航,静态资源走浏览器缓存,不重复下载。
+首页照旧版两栏：左栏是标题（含工程目录）/ 更新 / Tokens 三列会话表，右栏是最近打开的
+标签栏与「未选择会话」的空输入区占位；窄屏只留列表，右侧空会话区收起。
 在 860px 断点上照旧 SPA 的 `html.narrow` 档做了窄屏布局，断点与旧版一致：
 宽度 ≤860px，或高度 ≤560px 且是触控设备（手机横屏 894×393 靠后半句命中，
 高度再矮一档时顶栏压成一行、标签栏 30px）。具体：列表页顶栏压成

@@ -10,12 +10,15 @@ use crate::web::list_query::{list_href, ListParams};
 use crate::web::render;
 use crate::web::sessions::{dir_options, rel_time, rows_from, DirOption};
 use crate::web::status;
+use crate::web::tabs::{self, TabView};
 use crate::AppState;
 
 #[derive(Template)]
 #[template(path = "list.html")]
 pub struct ListPage {
     pub rows: Vec<RowView>,
+    /// 最近打开的标签：首页右栏顶部与会话页同一份（来自 ocs_tabs cookie）。
+    pub tabs: Vec<TabView>,
     pub count_text: String,
     pub filter_q: String,
     pub filter_project: String,
@@ -42,7 +45,6 @@ pub struct RowView {
     pub id: String,
     pub title: String,
     pub directory: String,
-    pub model: String,
     pub tokens: String,
     pub updated: String,
     pub running: bool,
@@ -54,6 +56,7 @@ pub struct RowView {
 pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ListParams::from_query(&query);
+    let tab_views = tabs::views(&tabs::from_headers(req.headers()), "");
     let pairs = crate::web::forms::parse_urlencoded(query.as_bytes());
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
@@ -94,7 +97,6 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
                 id: row.id,
                 title: row.title,
                 directory: row.directory,
-                model: row.model,
                 tokens: row.tokens,
                 updated: rel_time(now, row.updated_ms),
                 running: row.running || state == Some("busy") || state == Some("retry"),
@@ -131,6 +133,7 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         latest_href: latest_href.clone(),
         has_cursor: params.cursor.is_some(),
         rows,
+        tabs: tab_views,
         status_text: connection.text,
         status_class: connection.class,
         status_title: connection.title,

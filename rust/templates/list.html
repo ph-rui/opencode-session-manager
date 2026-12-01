@@ -7,42 +7,30 @@
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}
 {% block content %}
+<div class="home-shell">
+<aside class="home-side" aria-label="会话列表">
+<div class="side-inner">
 {% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
 {% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<div class="side-scroll">
 {% if rows.is_empty() %}
 <p class="empty">没有匹配的会话。</p>
 {% else %}
-<div class="listpane">
 <table class="sessions">
-<colgroup><col class="c-title"><col class="c-tok"><col class="c-upd"><col class="c-model"><col class="c-ops"></colgroup>
+<colgroup><col class="c-title"><col class="c-upd"><col class="c-tok"></colgroup>
 <thead>
-<tr><th>会话</th><th class="num">Tokens</th><th>更新</th><th>模型</th><th>操作</th></tr>
+<tr><th>标题</th><th>更新</th><th class="num">Tokens</th></tr>
 </thead>
 <tbody>
 {% for row in rows %}
 <tr{% if row.archived %} class="archived"{% endif %}>
-<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a>{% if row.retry %}<span class="runmark retry">◌ 重试中</span>{% else if row.running %}<span class="runmark">● 运行中</span>{% endif %}{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}<div class="muted path">{{ row.directory }}</div></td>
-<td class="muted num">{{ row.tokens }}</td>
-<td class="muted upd">{{ row.updated }}</td>
-<td class="muted model" title="{{ row.model }}">{{ row.model }}</td>
-<td class="ops">
-<form method="post" action="/s/{{ row.id }}/pin">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="back" value="list">
-<button type="submit" class="small">{% if row.pinned %}取消置顶{% else %}置顶{% endif %}</button>
-</form>
-<form method="post" action="/s/{{ row.id }}/{% if row.archived %}unarchive{% else %}archive{% endif %}">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="back" value="list">
-<button type="submit" class="small">{% if row.archived %}取消归档{% else %}归档{% endif %}</button>
-</form>
-<a class="link small danger" href="/s/{{ row.id }}/delete">删除</a>
-</td>
+<td class="title"><a href="/s/{{ row.id }}"><div class="tmain">{{ row.title }}{% if row.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if row.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ row.directory }}</div></a>{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}</td>
+<td class="upd">{{ row.updated }}</td>
+<td class="num">{{ row.tokens }}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
-</div>
 {% endif %}
 {% if has_cursor || next_href.is_some() %}
 <nav class="pager">
@@ -54,4 +42,24 @@
 {% endmatch %}
 </nav>
 {% endif %}
+</div>
+</div>
+</aside>
+<section class="home-chat" aria-label="会话区">
+<nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a></div>{% endfor %}</div></nav>
+<header class="chat-head">
+<div class="chat-titleline"><h1>未选择会话</h1></div>
+</header>
+<div class="home-body">
+<p>从左侧选择一个会话，或<a href="/new">新建一个会话</a>。</p>
+</div>
+<div class="chat-composer home-composer">
+<div class="cinput">
+<button type="button" class="attach" disabled title="选择会话后可添加附件">📎</button>
+<textarea rows="2" disabled placeholder="选择或新建会话后开始输入"></textarea>
+<button type="button" class="send-btn" disabled>发送</button>
+</div>
+</div>
+</section>
+</div>
 {% endblock %}
