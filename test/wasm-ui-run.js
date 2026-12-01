@@ -128,7 +128,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="hint" id="count">共 3 个会话</span>
 <span class="status ok" id="status">已连接</span>
 </form></header>
-<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
+<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -147,6 +147,7 @@ ${SIDE_ROWS}
 </div>
 </details></div>
 <div id="composer" class="chat-composer">
+<div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/agent" class="ctl agentctl">
 <select name="agent" id="agentSel"><option value="">默认</option><option value="build" selected>Build</option><option value="plan">Plan</option></select>
@@ -162,6 +163,10 @@ ${SIDE_ROWS}
 <form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form>
 </div>
 <p class="chat-meta"><span class="state" id="stateBadge">● 运行中</span> · 更新 <span id="updatedText">刚刚</span> · 夹具</p>
+<div class="chat-ops" id="chatOps"><details class="more"><summary class="chip">更多</summary><div class="more-menu">
+<form method="post" action="/s/ses_test/compact" id="compactForm"><button type="submit">压缩上下文</button></form>
+<div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form></div>
+</div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
 <label class="attach" hidden>📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
@@ -176,6 +181,11 @@ ${SIDE_ROWS}
 </div>
 <dialog id="dlgCmd" class="dlgcmd" aria-label="命令与技能">
 <form method="post" action="/command" class="cmdform"><label>命令 <input type="text" name="name" value=""></label><label>参数 <input type="text" name="args"></label><div class="cmdactions"><button type="submit" class="chip">执行</button><button type="button" class="chip" id="cmdClose">关闭</button></div></form>
+</dialog>
+<dialog id="dlgHelp" class="dlghelp" aria-label="命令与快捷键">
+<div class="help-head"><b>命令与快捷键</b><button type="button" class="chip" id="helpClose">关闭</button></div>
+<div class="keys-grid"><div class="keys-sec">命令</div><kbd>/</kbd><div>打开命令面板</div><kbd>Ctrl+P</kbd><div>随时打开命令面板</div>
+<div class="keys-sec">会话</div><kbd>Esc</kbd><div>关命令面板；连按两下中断</div><kbd>End</kbd><div>跳回最新消息</div></div>
 </dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
@@ -199,6 +209,8 @@ function serveFixture() {
   ];
   let inboxVersion = 'v1';
   let inboxSeq = 1;
+  // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
+  let cmdRequests = [];
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -389,8 +401,36 @@ function serveFixture() {
           inbox: ib === inboxVersion ? '' : inboxHtml(),
         }));
       }
+      if (url.pathname === '/debug/cmd' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify(cmdRequests));
+      }
+      if (url.pathname === '/api/command' && req.method === 'GET') {
+        // 慢 300ms：验证面板等待工程命令时仍能输入，且先显示内置命令。
+        const dir = url.searchParams.get('location[directory]') || '';
+        return setTimeout(() => ok('application/json; charset=utf-8', JSON.stringify({
+          data: dir ? [
+            { name: 'review', description: '审查本轮改动' },
+            { name: 'undo', description: '服务端撤销' },
+          ] : [],
+        })), 300);
+      }
+      if (url.pathname === '/api/session/ses_test/command' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            cmdRequests.push(JSON.parse(body));
+          } catch (_) {
+            cmdRequests.push({ bad: body });
+          }
+          res.writeHead(204, { 'cache-control': 'no-store' });
+          res.end();
+        });
+        return;
+      }
       if (url.pathname === '/') {
         resetInbox();
+        cmdRequests = [];
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
@@ -545,12 +585,14 @@ async function startChrome() {
     await sleep(350);
     ck('tab agents 切换到下一个', await evalv(`document.querySelector('#agentSel').value`), 'plan');
 
-    /* 2f. ctrl+p commands 打开命令对话框 */
+    /* 2f. ctrl+p commands 打开命令面板 */
     await evalv(`document.querySelector('#cmdHint').click()`);
     await sleep(100);
-    ck('命令面板打开', await evalv(`document.querySelector('#dlgCmd').open`), true);
-    await evalv(`document.querySelector('#cmdClose').click()`);
-    await sleep(100);
+    ck('命令面板打开', await evalv(`!document.querySelector('#cmds').hidden`), true);
+    ck('页脚入口把焦点放回输入框', await evalv(`document.activeElement.id`), 'input');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await sleep(60);
+    ck('Esc 收起命令面板', await evalv(`document.querySelector('#cmds').hidden`), true);
     ck('命令面板关闭', await evalv(`document.querySelector('#dlgCmd').open`), false);
 
     /* 3. 拖拽分栏 */
@@ -945,6 +987,154 @@ async function startChrome() {
     ckTrue('第二下 Esc 触发中断', await waitFor(`document.querySelector('#toast').textContent.includes('已中断当前回合')`, 3000));
     ck('中断后提示条复位', await evalv(`document.querySelector('#progress .phint').textContent.includes('interrupt')`), true);
     ckTrue('中断后排队项改成插话', await waitFor(`(document.querySelector('.inbox-item[data-inbox-id="msg_q1"]') || {dataset:{}}).dataset.delivery === 'steer'`, 6000));
+
+    /* 10g. 命令面板 */
+    await open(base + '/');
+    // 等工程命令预取完成（夹具故意慢 300ms）。
+    await sleep(400);
+    const typeIn = (value, pos) => evalv(`(() => { const i = document.querySelector('#input'); i.focus(); i.value = ${JSON.stringify(value)}; i.setSelectionRange(${pos}, ${pos}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await typeIn('/', 1);
+    ck('行首斜杠打开命令面板', await evalv(`!document.querySelector('#cmds').hidden`), true);
+    ck('面板最多显示 12 条', await evalv(`document.querySelectorAll('#cmds .cmd-item').length`), 12);
+    ck('面板命令带「面板」标记', await evalv(`[...document.querySelectorAll('#cmds .cmd-item')].some(e => e.textContent.includes('面板'))`), true);
+    await typeIn('/rev', 4);
+    ck('工程命令不带「面板」标记', await evalv(`(() => {
+      const e = [...document.querySelectorAll('#cmds .cmd-item')].find(x => x.textContent.includes('/review'));
+      return !!e && !e.querySelector('.ci-tag');
+    })()`), true);
+    await typeIn('/und', 4);
+    ck('同名命令只出现一次', await evalv(`[...document.querySelectorAll('#cmds .cmd-item')].filter(e => e.textContent.includes('/undo')).length`), 1);
+    ck('同名时采用服务端描述', await evalv(`(() => {
+      const e = [...document.querySelectorAll('#cmds .cmd-item')].find(x => x.textContent.includes('/undo'));
+      return !!e && e.textContent.includes('服务端撤销');
+    })()`), true);
+
+    await typeIn('/cop', 4);
+    ck('按前缀过滤命令', await evalv(`[...document.querySelectorAll('#cmds .cmd-item .ci-name')].map(e => e.textContent).join(',')`), '/copy,/copyid');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
+    ck('下键移动高亮', await evalv(`document.querySelector('#cmds .cmd-item.active').dataset.i`), '1');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    ck('Esc 只关面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+    ck('Esc 关面板不上膛', await evalv(`document.querySelector('#progress .phint').textContent.includes('interrupt')`), true);
+
+    await typeIn('/cop', 4);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`);
+    ck('Tab 补全命令名与空格', await evalv(`document.querySelector('#input').value`), '/copy ');
+    ck('补全后收起面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+
+    // Ctrl+P：输入框里有正文也强开，Esc 关掉后正文还在。
+    await typeIn('普通正文', 4);
+    ck('行中正文不自动开面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }))`);
+    ck('Ctrl+P 强开面板', await evalv(`!document.querySelector('#cmds').hidden`), true);
+    ck('强开面板不动正文', await evalv(`document.querySelector('#input').value`), '普通正文');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    ck('Esc 收起强开的面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+
+    // Ctrl+C 清空输入与草稿。
+    await evalv(`(() => { const i = document.querySelector('#input'); i.value = '要清掉'; i.setSelectionRange(3, 3); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))`);
+    ck('Ctrl+C 清空输入', await evalv(`document.querySelector('#input').value`), '');
+    ck('Ctrl+C 清空该会话草稿', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}')).ses_test || ''`), '');
+
+    /* 10h. 输入历史与 TUI 键位 */
+    // 发送提交留在这里，别让整页导航打断后续断言。
+    await evalv(`document.getElementById('sendform').addEventListener('submit', (e) => e.preventDefault())`);
+    await evalv(`(() => { const i = document.querySelector('#input'); i.value = '历史一'; i.setSelectionRange(3, 3); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))`);
+    ck('发送后输入框清空', await evalv(`document.querySelector('#input').value`), '');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))`);
+    ck('↑ 取回上一条发送内容', await evalv(`document.querySelector('#input').value`), '历史一');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
+    ck('↓ 退回空草稿', await evalv(`document.querySelector('#input').value`), '');
+
+    // Tab / Shift+Tab 都切智能体。
+    ck('起始智能体是 Build', await evalv(`document.querySelector('#agentSel').value`), 'build');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`);
+    await sleep(250);
+    ck('Tab 切到下一个智能体', await evalv(`document.querySelector('#agentSel').value`), 'plan');
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))`);
+    await sleep(250);
+    ck('Shift+Tab 再切一个', await evalv(`document.querySelector('#agentSel').value`), 'build');
+
+    // End 在页面焦点下回到底部；焦点在输入框里不抢。
+    await evalv(`document.querySelector('#messages').scrollTop = 0; document.activeElement.blur()`);
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ckTrue('End 跳回最新消息', await evalv(`document.querySelector('#messages').scrollTop > 100`), true);
+    await evalv(`document.querySelector('#messages').scrollTop = 0; document.querySelector('#input').focus(); document.querySelector('#input').value = '一二三'; document.querySelector('#input').setSelectionRange(0, 0)`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))`);
+    ck('输入框里的 End 不抢', await evalv(`document.querySelector('#messages').scrollTop`), 0);
+
+    /* 10i. 面板命令执行 */
+    await open(base + '/');
+    await sleep(400);
+    // /help 打开帮助对话框。
+    await typeIn('/help', 5);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    ck('执行 /help 打开帮助', await evalv(`document.querySelector('#dlgHelp').open`), true);
+    ck('/help 执行后清空输入', await evalv(`document.querySelector('#input').value`), '');
+    await evalv(`document.querySelector('#helpClose').click()`);
+    await sleep(60);
+    ck('帮助对话框可关闭', await evalv(`document.querySelector('#dlgHelp').open`), false);
+
+    // /rename 展开「更多」并聚焦标题。
+    await typeIn('/rename', 7);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(100);
+    ck('/rename 展开更多操作', await evalv(`document.querySelector('details.more').hasAttribute('open')`), true);
+    ck('/rename 聚焦标题输入框', await evalv(`document.activeElement.name`), 'title');
+
+    // /compact 提交页面表单（拦下导航，只记一次提交）。
+    await evalv(`window.__compact = 0; document.getElementById('compactForm').addEventListener('submit', (e) => { e.preventDefault(); window.__compact++; })`);
+    await typeIn('/compact', 8);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(100);
+    ck('/compact 提交压缩表单', await evalv(`window.__compact`), 1);
+
+    // /clear 同时清掉输入与待发送附件。
+    await evalv(`(() => {
+      const chip = document.createElement('div');
+      chip.className = 'achip';
+      document.querySelector('#attachList').appendChild(chip);
+      const i = document.querySelector('#input');
+      i.value = '/clear';
+      i.setSelectionRange(6, 6);
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('/clear 清空输入', await evalv(`document.querySelector('#input').value`), '');
+    ck('/clear 清空待发送附件', await evalv(`document.querySelector('#attachList').childElementCount`), 0);
+
+    // 服务端命令：走 JSON 通道，成功后清空输入并提示。
+    await typeIn('/review 重点', 10);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    ckTrue('服务端命令提示已执行', await waitFor(`document.querySelector('#toast').textContent.includes('已执行 /review')`, 3000));
+    const cmdBodies = await (await fetch(base + '/debug/cmd')).json();
+    ck('服务端命令走 JSON 命令通道', JSON.stringify(cmdBodies[cmdBodies.length - 1]), JSON.stringify({ name: 'review', text: '重点' }));
+    ck('服务端命令执行后清空输入', await evalv(`document.querySelector('#input').value`), '');
+
+    // 带附件时不执行命令，也不发请求。
+    const beforeAttachCmds = cmdBodies.length;
+    await evalv(`(() => {
+      const list = document.querySelector('#attachList');
+      const chip = document.createElement('div');
+      chip.className = 'achip';
+      list.appendChild(chip);
+      const i = document.querySelector('#input');
+      i.value = '/review 带附件';
+      i.setSelectionRange(10, 10);
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(200);
+    ck('命令带附件时给出提示', await evalv(`document.querySelector('#toast').textContent.includes('命令暂不支持附件')`), true);
+    const afterAttachCmds = await (await fetch(base + '/debug/cmd')).json();
+    ck('命令带附件时不发请求', afterAttachCmds.length, beforeAttachCmds);
+    // 这一组用例把消息区拉回过顶部：离开前放回底部，别把「置顶」状态带给下一组。
+    await evalv(`(() => { const b = document.querySelector('#messages'); b.scrollTop = b.scrollHeight; })()`);
 
     /* 11. 轮询刷新状态与消息 */
     await open(base + '/?live=1');

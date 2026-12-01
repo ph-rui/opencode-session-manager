@@ -569,11 +569,78 @@ html:not(.js-ready) .chat-body {
 }
 
 .chat-composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   padding: 0;
   border-top: 1px solid var(--line);
   background: var(--card);
+}
+
+/* 命令面板：贴着输入区上沿展开，不改变文档流，长会话里也不触发重排。 */
+.cmdpop {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+}
+
+.cmdpop[hidden] {
+  display: none;
+}
+
+.cmd-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.cmd-item.active,
+.cmd-item:hover {
+  background: #eef6ff;
+}
+
+.cmd-item .ci-name {
+  flex: none;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cmd-item .ci-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-item .ci-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fff8e6;
+  color: #8a6a00;
+  font-size: 11px;
+}
+
+.cmd-empty {
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .composer-tools {
@@ -1947,6 +2014,54 @@ pre.error {
 
 .dlgcmd::backdrop {
   background: rgba(0, 0, 0, 0.25);
+}
+
+.dlghelp {
+  width: min(620px, 94vw);
+  max-height: 80vh;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.dlghelp::backdrop {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.keys-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.keys-grid .keys-sec {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.keys-grid kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .cmdform {

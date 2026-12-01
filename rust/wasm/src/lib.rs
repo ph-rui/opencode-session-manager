@@ -6,6 +6,7 @@
 mod logic;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
@@ -37,6 +38,40 @@ thread_local! {
     static SOURCES: RefCell<Vec<web_sys::EventSource>> = RefCell::new(Vec::new());
     /// 换会话前左栏列表的滚动位置：新页面的左栏要从原处接着显示。
     static SIDE_TOP: Cell<f64> = Cell::new(0.0);
+    /// 命令面板当前显示的命令、高亮下标、替换区间（UTF-16 偏移）与开关。
+    static CMD_ITEMS: RefCell<Vec<CmdItem>> = RefCell::new(Vec::new());
+    static CMD_AT: Cell<usize> = Cell::new(0);
+    static CMD_RANGE: Cell<Option<(u32, u32)>> = Cell::new(None);
+    static CMD_OPEN: Cell<bool> = Cell::new(false);
+    static CMD_FORCE: Cell<bool> = Cell::new(false);
+    /// 工程命令按目录缓存；同一目录只向上游拉一次。
+    static CMD_SERVER: RefCell<HashMap<String, Vec<CmdItem>>> = RefCell::new(HashMap::new());
+    /// 输入历史按会话存在内存里（旧版同档：刷新即清）。
+    static HISTORY: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+    static HIST_AT: Cell<i32> = Cell::new(-1);
+    static HIST_DRAFT: RefCell<String> = RefCell::new(String::new());
+    /// 当前这代页面的增量对账入口；命令执行后用它刷新状态。
+    static LIVE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    /// 智能体的上一个有效值：下拉被置空时回填，Tab 循环也用它。
+    static AGENT_PREV: RefCell<String> = RefCell::new(String::new());
+}
+
+/// 命令面板的一条命令；`panel=true` 是界面内置动作，否则是工程命令。
+#[derive(Clone)]
+struct CmdItem {
+    name: String,
+    description: String,
+    panel: bool,
+}
+
+impl CmdItem {
+    fn new(name: &str, description: &str, panel: bool) -> Self {
+        Self {
+            name: name.to_string(),
+            description: description.to_string(),
+            panel,
+        }
+    }
 }
 
 fn epoch() -> u32 {
@@ -67,6 +102,13 @@ fn unmount(win: &Window) {
         }
     });
     EPOCH.with(|c| c.set(c.get() + 1));
+    // 新页面不该继承旧页面的面板与历史游标。
+    CMD_OPEN.with(|c| c.set(false));
+    CMD_ITEMS.with(|i| i.borrow_mut().clear());
+    CMD_RANGE.with(|r| r.set(None));
+    HIST_AT.with(|a| a.set(-1));
+    HIST_DRAFT.with(|d| d.borrow_mut().clear());
+    LIVE.with(|l| *l.borrow_mut() = None);
 }
 
 fn following() -> bool {
@@ -191,6 +233,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_topbar(win, doc)?;
     setup_side(win, doc, &shell)?;
     setup_composer(win, doc, &session)?;
+    setup_palette(win, doc, &session)?;
     // 草稿要在输入区挂好之后再回填，才能触发自动增高。
     restore_draft(win, doc, &session);
     // 先补回思考正文再加高，滚动锚点按补完后的高度还原。
@@ -1205,23 +1248,21 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let agent_sel = doc
         .get_element_by_id("agentSel")
         .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok());
-    let agent_previous = Rc::new(RefCell::new(
-        agent_sel.as_ref().map(|s| s.value()).unwrap_or_default(),
-    ));
+    let agent_previous = agent_sel.as_ref().map(|s| s.value()).unwrap_or_default();
+    AGENT_PREV.with(|p| *p.borrow_mut() = agent_previous);
     if let (Some(form), Some(select)) = (agent_form.clone(), agent_sel.clone()) {
         let win = win.clone();
         let doc = doc.clone();
         let target = select.clone();
-        let prev = agent_previous.clone();
         let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
             if target.value().is_empty() {
                 // 服务端不允许把智能体置空，和旧版一样回填并提示。
-                target.set_value(&prev.borrow());
+                target.set_value(&AGENT_PREV.with(|p| p.borrow().clone()));
                 show_toast(&win, &doc, "智能体不能置空，已保留当前设置", "warn");
                 return;
             }
             let label = selected_text(&target);
-            *prev.borrow_mut() = target.value();
+            AGENT_PREV.with(|p| *p.borrow_mut() = target.value());
             apply_control(
                 &win,
                 &doc,
@@ -1276,81 +1317,23 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
     }
 
     // 「tab agents」：按旧版 tab 键的语义切到下一个智能体。
-    if let (Some(hint), Some(select), Some(form)) =
-        (doc.get_element_by_id("agentHint"), agent_sel, agent_form)
-    {
+    if let Some(hint) = doc.get_element_by_id("agentHint") {
         let win = win.clone();
         let doc = doc.clone();
-        let prev = agent_previous.clone();
         let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             ev.prevent_default();
-            let len = select.length();
-            if len == 0 {
+            if doc
+                .query_selector("dialog[open]")
+                .ok()
+                .flatten()
+                .is_some()
+            {
                 return;
             }
-            // 「默认」是空值，服务端不接受；和旧版 cycleAgent 一样跳过它。
-            let cur = select.selected_index();
-            let mut picked = None;
-            for step in 1..=len as i32 {
-                let idx = (cur + step).rem_euclid(len as i32);
-                if let Some(option) = select.item(idx as u32) {
-                    if !option.get_attribute("value").unwrap_or_default().is_empty() {
-                        picked = Some(idx);
-                        break;
-                    }
-                }
-            }
-            let Some(next) = picked else {
-                return;
-            };
-            select.set_selected_index(next);
-            *prev.borrow_mut() = select.value();
-            let label = selected_text(&select);
-            apply_control(&win, &doc, &form, format!("已切换到智能体 {label}"));
+            cycle_agent(&win, &doc);
         });
         hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
         click.forget();
-    }
-
-    // 页脚的「ctrl+p commands」对应旧版的命令面板，把原先工具栏里的命令表单收进对话框。
-    let dialog = doc
-        .get_element_by_id("dlgCmd")
-        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok());
-    if let (Some(hint), Some(dialog)) = (doc.get_element_by_id("cmdHint"), dialog.clone()) {
-        let dialog = dialog.clone();
-        let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-            if !dialog.open() {
-                let _ = dialog.show_modal();
-            }
-        });
-        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
-    }
-    if let Some(dialog) = dialog.clone() {
-        if let Some(close) = doc.get_element_by_id("cmdClose") {
-            let dialog = dialog.clone();
-            let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-                ev.prevent_default();
-                dialog.close();
-            });
-            close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-            click.forget();
-        }
-        let gen = epoch();
-        let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            if epoch() != gen {
-                return;
-            }
-            if ev.ctrl_key() && ev.key().eq_ignore_ascii_case("p") {
-                ev.prevent_default();
-                if !dialog.open() {
-                    let _ = dialog.show_modal();
-                }
-            }
-        });
-        win.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-        key.forget();
     }
     Ok(())
 }
@@ -1572,8 +1555,905 @@ fn restore_draft(win: &Window, doc: &Document, session: &str) {
         return;
     }
     input.set_value(&text);
-    // 编程改 value 不会触发 input 事件；补一次让自动增高照常跑。
-    let _ = input.dispatch_event(&Event::new("input").unwrap());
+    // 编程改 value 不会触发 input 事件；直接量一次高度。
+    resize_input(&input);
+}
+
+/* ---------------- 命令面板与 TUI 键位 ---------------- */
+
+const CMD_LIMIT: usize = 12;
+const HISTORY_LIMIT: usize = 50;
+
+fn resize_input(input: &HtmlTextAreaElement) {
+    let _ = input.style().set_property("height", "auto");
+    let height = input.scroll_height().clamp(38, 200);
+    let _ = input.style().set_property("height", &format!("{height}px"));
+}
+
+/// 内置面板命令。服务端有同名命令时以服务端为准（与旧版 `mergedCommands` 一致）。
+fn panel_commands() -> Vec<CmdItem> {
+    [
+        ("new", "新建会话"),
+        ("sessions", "切换会话（会话列表）"),
+        ("compact", "压缩当前会话的上下文"),
+        ("undo", "撤销到最后一条用户消息"),
+        ("redo", "重做：清除已暂存的撤销"),
+        ("fork", "从当前会话分叉"),
+        ("archive", "归档 / 取消归档当前会话"),
+        ("rename", "重命名当前会话"),
+        ("delete", "删除当前会话（需确认）"),
+        ("diff", "查看最近一轮变更"),
+        ("timeline", "跳到某条用户消息"),
+        ("family", "查看会话家族与子会话"),
+        ("transcript", "查看纯文本转录"),
+        ("export", "导出当前会话为 Markdown"),
+        ("worktrees", "管理工作树"),
+        ("status", "连接 / 配置 / Provider 摘要"),
+        ("skills", "技能列表"),
+        ("mcps", "MCP 服务器与连接状态"),
+        ("tui", "在 TUI 中打开当前会话"),
+        ("interrupt", "中断当前正在执行的回合"),
+        ("copy", "复制当前会话转录"),
+        ("copyid", "复制当前会话 ID"),
+        ("clear", "清空输入框"),
+        ("help", "命令与快捷键"),
+        ("models", "选择模型（工具栏）"),
+        ("agents", "选择智能体（工具栏）"),
+        ("subagents", "查看当前会话的子会话"),
+        ("parent", "回到父会话"),
+    ]
+    .iter()
+    .map(|(name, description)| CmdItem::new(name, description, true))
+    .collect()
+}
+
+fn current_session(doc: &Document) -> String {
+    doc.get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-id"))
+        .unwrap_or_default()
+}
+
+fn current_dir(doc: &Document) -> String {
+    doc.get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-dir"))
+        .unwrap_or_default()
+}
+
+fn merged_commands(doc: &Document) -> Vec<CmdItem> {
+    let dir = current_dir(doc);
+    let server = CMD_SERVER.with(|m| m.borrow().get(&dir).cloned().unwrap_or_default());
+    let mut out = server.clone();
+    for item in panel_commands() {
+        if !server.iter().any(|s| s.name.eq_ignore_ascii_case(&item.name)) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// 按目录预取工程命令；失败也记空表，避免每次敲 `/` 都重试。
+fn prefetch_commands(win: &Window, doc: &Document) {
+    let dir = current_dir(doc);
+    if dir.is_empty() || CMD_SERVER.with(|m| m.borrow().contains_key(&dir)) {
+        return;
+    }
+    let encoded = js_sys::encode_uri_component(&dir)
+        .as_string()
+        .unwrap_or_default();
+    let url = format!("/api/command?location%5Bdirectory%5D={encoded}");
+    let win = win.clone();
+    let doc = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut items = Vec::new();
+        if let Some((200, body)) = fetch_get(&win, &url).await {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(list) = value.get("data").and_then(|v| v.as_array()) {
+                    for item in list {
+                        let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let description = item
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        items.push(CmdItem::new(name, description, false));
+                    }
+                }
+            }
+        }
+        CMD_SERVER.with(|m| m.borrow_mut().insert(dir, items));
+        if CMD_OPEN.get() {
+            open_commands(&win, &doc, CMD_FORCE.with(|f| f.get()));
+        }
+    });
+}
+
+/// 按 UTF-16 偏移切片（`selectionStart` 是 UTF-16 单位，不能直接按字节切）。
+fn utf16_slice(text: &str, start: u32, end: u32) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let a = (start as usize).min(units.len());
+    let b = (end as usize).min(units.len()).max(a);
+    String::from_utf16_lossy(&units[a..b])
+}
+
+fn utf16_len(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
+/// 光标前最后一个 `/token`（必须在行首）。偏移是 UTF-16。
+fn cmd_query(value: &str, caret: u32) -> Option<(u32, u32, String)> {
+    let before = utf16_slice(value, 0, caret);
+    let line = before.rsplit('\n').next().unwrap_or("");
+    let pos = line.rfind('/')?;
+    let token = &line[pos + 1..];
+    if token.chars().any(|c| c.is_whitespace()) || token.chars().count() > 120 {
+        return None;
+    }
+    let start = caret - utf16_len(token) - 1;
+    Some((start, caret, token.to_string()))
+}
+
+fn close_commands(doc: &Document) {
+    if let Some(box_el) = doc.get_element_by_id("cmds") {
+        let _ = box_el.set_attribute("hidden", "");
+        let _ = box_el.set_inner_html("");
+    }
+    CMD_OPEN.with(|c| c.set(false));
+    CMD_ITEMS.with(|i| i.borrow_mut().clear());
+    CMD_RANGE.with(|r| r.set(None));
+}
+
+fn render_commands(doc: &Document) {
+    let Some(box_el) = doc.get_element_by_id("cmds") else {
+        return;
+    };
+    let items = CMD_ITEMS.with(|i| i.borrow().clone());
+    let at = CMD_AT.with(|c| c.get());
+    if items.is_empty() {
+        box_el.set_inner_html("<div class=\"cmd-empty\">没有匹配的命令</div>");
+        let _ = box_el.remove_attribute("hidden");
+        CMD_OPEN.with(|c| c.set(true));
+        return;
+    }
+    let mut html = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let active = i == at;
+        html.push_str(&format!(
+            "<div class=\"cmd-item{}\" role=\"option\" data-i=\"{}\"{}><span class=\"ci-name\">/{}</span><span class=\"ci-desc\">{}</span>{}</div>",
+            if active { " active" } else { "" },
+            i,
+            if active { " aria-selected=\"true\"" } else { "" },
+            escape_html(&item.name),
+            escape_html(&item.description),
+            if item.panel {
+                "<span class=\"ci-tag\">面板</span>"
+            } else {
+                ""
+            },
+        ));
+    }
+    box_el.set_inner_html(&html);
+    let _ = box_el.remove_attribute("hidden");
+    CMD_OPEN.with(|c| c.set(true));
+    if let Ok(Some(active)) = box_el.query_selector(".cmd-item.active") {
+        active.scroll_into_view_with_bool(false);
+    }
+}
+
+fn open_commands(_win: &Window, doc: &Document, force: bool) {
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        close_commands(doc);
+        return;
+    };
+    let value = input.value();
+    let caret = input
+        .selection_start()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| utf16_len(&value));
+    let token = cmd_query(&value, caret);
+    if token.is_none() && !force {
+        close_commands(doc);
+        return;
+    }
+    let (start, end, query) = token.unwrap_or((caret, caret, String::new()));
+    let q = query.to_lowercase();
+    let mut hits: Vec<CmdItem> = merged_commands(doc)
+        .into_iter()
+        .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q))
+        .collect();
+    // 行首 `/` 之后又出现 `/`（绝对路径）：不当命令补全，Ctrl+P 例外。
+    if !force
+        && q.contains('/')
+        && !hits
+            .iter()
+            .any(|c| c.name.to_lowercase().starts_with(&q))
+    {
+        close_commands(doc);
+        return;
+    }
+    hits.sort_by(|a, b| {
+        let pa = a.name.to_lowercase().starts_with(&q);
+        let pb = b.name.to_lowercase().starts_with(&q);
+        pb.cmp(&pa)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    hits.truncate(CMD_LIMIT);
+    CMD_ITEMS.with(|i| *i.borrow_mut() = hits);
+    CMD_AT.with(|a| a.set(0));
+    CMD_RANGE.with(|r| r.set(Some((start, end))));
+    CMD_FORCE.with(|f| f.set(force));
+    render_commands(doc);
+}
+
+fn accept_command(win: &Window, doc: &Document, idx: usize) {
+    let items = CMD_ITEMS.with(|i| i.borrow().clone());
+    let Some(item) = items.get(idx) else {
+        close_commands(doc);
+        return;
+    };
+    let Some((start, end)) = CMD_RANGE.with(|r| r.get()) else {
+        close_commands(doc);
+        return;
+    };
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        close_commands(doc);
+        return;
+    };
+    let value = input.value();
+    let inserted = format!("/{} ", item.name);
+    let next = format!(
+        "{}{}{}",
+        utf16_slice(&value, 0, start),
+        inserted,
+        utf16_slice(&value, end, utf16_len(&value))
+    );
+    input.set_value(&next);
+    let caret = start + utf16_len(&inserted);
+    let _ = input.set_selection_range(caret, caret);
+    resize_input(&input);
+    close_commands(doc);
+    let _ = input.focus();
+    // 补全后把草稿同步成新正文，避免切走时丢掉这一下。
+    let session = current_session(doc);
+    if !session.is_empty() {
+        save_draft(win, &session, &next);
+    }
+}
+
+/// 这条命令能否按 Enter 直接执行（只在行里没有其他正文时）。
+fn command_should_execute(doc: &Document, idx: usize, require_unambiguous: bool) -> bool {
+    let items = CMD_ITEMS.with(|i| i.borrow().clone());
+    let Some(item) = items.get(idx) else {
+        return false;
+    };
+    if !item.panel {
+        return false;
+    }
+    let Some((start, end)) = CMD_RANGE.with(|r| r.get()) else {
+        return false;
+    };
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        return false;
+    };
+    let value = input.value();
+    let others = format!(
+        "{}{}",
+        utf16_slice(&value, 0, start),
+        utf16_slice(&value, end, utf16_len(&value))
+    )
+    .trim()
+    .to_string();
+    if !others.is_empty() {
+        return false;
+    }
+    if value.trim().is_empty() {
+        return true;
+    }
+    let tok = utf16_slice(&value, start, end);
+    let typing = tok.starts_with('/')
+        && item
+            .name
+            .to_lowercase()
+            .starts_with(&tok[1..].to_lowercase());
+    if !typing {
+        return false;
+    }
+    if require_unambiguous && items.len() > 1 && tok != format!("/{}", item.name) {
+        return false;
+    }
+    true
+}
+
+fn clear_attachments(doc: &Document) {
+    let Some(input) = doc
+        .query_selector("#sendform input[type=file]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let _ = apply_files(&input, &[]);
+    if let Some(list) = doc.get_element_by_id("attachList") {
+        paint_attach(doc, &list, &input, 0);
+    }
+}
+
+fn clear_input(win: &Window, doc: &Document, session: &str) {
+    if let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    {
+        input.set_value("");
+        resize_input(&input);
+        let _ = input.focus();
+    }
+    save_draft(win, session, "");
+    HIST_AT.with(|a| a.set(-1));
+    HIST_DRAFT.with(|d| d.borrow_mut().clear());
+    close_commands(doc);
+    if let Ok(ev) = Event::new("ocs-disarm") {
+        let _ = win.dispatch_event(&ev);
+    }
+}
+
+fn record_history(session: &str, text: &str) {
+    if text.trim().is_empty() || session.is_empty() {
+        return;
+    }
+    HISTORY.with(|h| {
+        let mut map = h.borrow_mut();
+        let arr = map.entry(session.to_string()).or_default();
+        if arr.last().map(|s| s.as_str()) != Some(text) {
+            arr.push(text.to_string());
+        }
+        while arr.len() > HISTORY_LIMIT {
+            arr.remove(0);
+        }
+    });
+    HIST_AT.with(|a| a.set(-1));
+    HIST_DRAFT.with(|d| d.borrow_mut().clear());
+}
+
+fn history_key(input: &HtmlTextAreaElement, session: &str, ev: &KeyboardEvent) -> bool {
+    let up = match ev.key().as_str() {
+        "ArrowUp" => true,
+        "ArrowDown" => false,
+        _ => return false,
+    };
+    let arr = HISTORY.with(|h| h.borrow().get(session).cloned().unwrap_or_default());
+    if arr.is_empty() {
+        return false;
+    }
+    let at = HIST_AT.with(|a| a.get());
+    if !up && at < 0 {
+        return false;
+    }
+    let value = input.value();
+    let caret = input
+        .selection_start()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| utf16_len(&value));
+    let before = utf16_slice(&value, 0, caret);
+    let after = utf16_slice(&value, caret, utf16_len(&value));
+    if up && before.contains('\n') {
+        return false;
+    }
+    if !up && after.contains('\n') {
+        return false;
+    }
+    let next;
+    if up {
+        if at < 0 {
+            HIST_DRAFT.with(|d| *d.borrow_mut() = value.clone());
+            next = 0;
+        } else {
+            next = at + 1;
+            if next as usize >= arr.len() {
+                return true;
+            }
+        }
+    } else {
+        next = at - 1;
+    }
+    HIST_AT.with(|a| a.set(next));
+    let text = if next < 0 {
+        HIST_DRAFT.with(|d| d.borrow().clone())
+    } else {
+        arr[arr.len() - 1 - next as usize].clone()
+    };
+    if input.value() != text {
+        input.set_value(&text);
+        resize_input(input);
+        let end = utf16_len(&text);
+        let _ = input.set_selection_range(end, end);
+    }
+    true
+}
+
+fn trigger_live() {
+    LIVE.with(|l| {
+        if let Some(f) = l.borrow().as_ref() {
+            f();
+        }
+    });
+}
+
+fn jump_to_latest(doc: &Document) {
+    let Some(box_el) = doc.get_element_by_id("messages") else {
+        return;
+    };
+    set_following(true);
+    pin_bottom(&box_el);
+    update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
+}
+
+fn cycle_agent(win: &Window, doc: &Document) {
+    let Some(select) = doc
+        .get_element_by_id("agentSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    else {
+        return;
+    };
+    let Some(form) = doc
+        .query_selector("form.agentctl")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    else {
+        return;
+    };
+    let len = select.length();
+    if len == 0 {
+        return;
+    }
+    let cur = select.selected_index();
+    let mut picked = None;
+    for step in 1..=len as i32 {
+        let idx = (cur + step).rem_euclid(len as i32);
+        if let Some(option) = select.item(idx as u32) {
+            if !option.get_attribute("value").unwrap_or_default().is_empty() {
+                picked = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(next) = picked else {
+        return;
+    };
+    select.set_selected_index(next);
+    let label = selected_text(&select);
+    apply_control(win, doc, &form, format!("已切换到智能体 {label}"));
+}
+
+/// 非安全上下文（局域网 IP + http）没有 `navigator.clipboard`，退回临时 textarea。
+fn legacy_copy(doc: &Document, text: &str) -> bool {
+    let Some(body) = doc.body() else {
+        return false;
+    };
+    let Ok(el) = doc.create_element("textarea") else {
+        return false;
+    };
+    let Ok(ta) = el.dyn_into::<HtmlTextAreaElement>() else {
+        return false;
+    };
+    ta.set_value(text);
+    let _ = ta.set_attribute(
+        "style",
+        "position:fixed;top:-1000px;left:-1000px;opacity:0",
+    );
+    if body.append_child(&ta).is_err() {
+        return false;
+    }
+    ta.select();
+    let exec = js_sys::Reflect::get(doc.as_ref(), &JsValue::from_str("execCommand")).ok();
+    let ok = exec
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+        .and_then(|f| f.call1(doc.as_ref(), &JsValue::from_str("copy")).ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let _ = body.remove_child(&ta);
+    ok
+}
+
+fn copy_text(win: &Window, doc: &Document, text: String) {
+    let nav = win.navigator();
+    let clipboard = js_sys::Reflect::get(nav.as_ref(), &JsValue::from_str("clipboard")).ok();
+    let Some(clipboard) = clipboard.filter(|v| !v.is_undefined() && !v.is_null()) else {
+        let ok = legacy_copy(doc, &text);
+        let msg = if ok { "已复制到剪贴板" } else { "复制失败" };
+        show_toast(win, doc, msg, if ok { "ok" } else { "bad" });
+        return;
+    };
+    let func = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText")).ok();
+    let Some(func) = func.and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else {
+        let ok = legacy_copy(doc, &text);
+        let msg = if ok { "已复制到剪贴板" } else { "复制失败" };
+        show_toast(win, doc, msg, if ok { "ok" } else { "bad" });
+        return;
+    };
+    let Ok(value) = func.call1(&clipboard, &JsValue::from_str(&text)) else {
+        let ok = legacy_copy(doc, &text);
+        let msg = if ok { "已复制到剪贴板" } else { "复制失败" };
+        show_toast(win, doc, msg, if ok { "ok" } else { "bad" });
+        return;
+    };
+    let Ok(promise) = value.dyn_into::<js_sys::Promise>() else {
+        let ok = legacy_copy(doc, &text);
+        let msg = if ok { "已复制到剪贴板" } else { "复制失败" };
+        show_toast(win, doc, msg, if ok { "ok" } else { "bad" });
+        return;
+    };
+    let win = win.clone();
+    let doc = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if wasm_bindgen_futures::JsFuture::from(promise).await.is_ok() {
+            show_toast(&win, &doc, "已复制到剪贴板", "ok");
+        } else {
+            let ok = legacy_copy(&doc, &text);
+            let msg = if ok { "已复制到剪贴板" } else { "复制失败" };
+            show_toast(&win, &doc, msg, if ok { "ok" } else { "bad" });
+        }
+    });
+}
+
+fn open_help(doc: &Document) {
+    if let Some(dlg) = doc
+        .get_element_by_id("dlgHelp")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    {
+        if !dlg.open() {
+            let _ = dlg.show_modal();
+        }
+    }
+}
+
+fn focus_control(doc: &Document, id: &str) {
+    if let Some(el) = doc.get_element_by_id(id) {
+        el.scroll_into_view_with_bool(false);
+        if let Some(el) = el.dyn_ref::<HtmlElement>() {
+            let _ = el.focus();
+        }
+    }
+}
+
+fn open_details_by_class(doc: &Document, selector: &str) -> bool {
+    if let Ok(Some(el)) = doc.query_selector(selector) {
+        let _ = el.set_attribute("open", "");
+        el.scroll_into_view_with_bool(false);
+        return true;
+    }
+    false
+}
+
+fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
+    let base = format!("/s/{session}");
+    let submit_form = |selector: &str| {
+        if let Ok(Some(form)) = doc.query_selector(selector) {
+            if let Some(form) = form.dyn_ref::<HtmlFormElement>() {
+                let _ = form.request_submit();
+                return true;
+            }
+        }
+        false
+    };
+    match name {
+        "new" => {
+            let _ = win.location().set_href("/new");
+        }
+        "sessions" => {
+            let _ = win.location().set_href("/");
+        }
+        "compact" | "undo" | "redo" | "fork" => {
+            if !submit_form(&format!("form[action=\"{base}/{name}\"]")) {
+                show_toast(win, doc, "当前页面没有这个操作", "warn");
+            }
+        }
+        "archive" => {
+            if !submit_form(&format!("form[action=\"{base}/archive\"]"))
+                && !submit_form(&format!("form[action=\"{base}/unarchive\"]"))
+            {
+                show_toast(win, doc, "当前页面没有这个操作", "warn");
+            }
+        }
+        "rename" => {
+            open_details_by_class(doc, "details.more");
+            if let Ok(Some(input)) = doc.query_selector("input[name=\"title\"]") {
+                input.scroll_into_view_with_bool(false);
+                if let Some(input) = input.dyn_ref::<HtmlElement>() {
+                    let _ = input.focus();
+                }
+            } else {
+                show_toast(win, doc, "当前页面没有这个操作", "warn");
+            }
+        }
+        "delete" => {
+            let selector = format!("a.danger[href=\"{base}/delete\"]");
+            if let Ok(Some(link)) = doc.query_selector(&selector) {
+                if let Some(link) = link.dyn_ref::<HtmlElement>() {
+                    link.click();
+                    return;
+                }
+            }
+            let _ = win.location().set_href(&format!("{base}/delete"));
+        }
+        "diff" => {
+            let _ = win.location().set_href(&format!("{base}/diff"));
+        }
+        "timeline" => {
+            let _ = win.location().set_href(&format!("{base}/timeline"));
+        }
+        "family" | "subagents" | "parent" => {
+            let _ = win.location().set_href(&format!("{base}/family"));
+        }
+        "transcript" => {
+            let _ = win.location().set_href(&format!("{base}/transcript"));
+        }
+        "export" => {
+            let _ = win.location().set_href(&format!("{base}/export.md"));
+        }
+        "worktrees" => {
+            let _ = win.location().set_href("/worktrees");
+        }
+        "status" => {
+            let _ = win.location().set_href("/status");
+        }
+        "skills" => {
+            let _ = win.location().set_href("/skills");
+        }
+        "mcps" => {
+            let _ = win.location().set_href("/mcps");
+        }
+        "tui" => {
+            if !open_details_by_class(doc, "details.tui") {
+                show_toast(win, doc, "当前页面没有这个操作", "warn");
+            }
+        }
+        "interrupt" => {
+            if let Ok(ev) = Event::new("ocs-interrupt") {
+                let _ = win.dispatch_event(&ev);
+            }
+        }
+        "copy" => {
+            let win2 = win.clone();
+            let doc2 = doc.clone();
+            let url = format!("{base}/export.md?thinking=hide&tools=hide");
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_get(&win2, &url).await {
+                    Some((200, text)) => copy_text(&win2, &doc2, text),
+                    _ => show_toast(&win2, &doc2, "复制失败：读取转录失败", "bad"),
+                }
+            });
+        }
+        "copyid" => copy_text(win, doc, session.to_string()),
+        "clear" => {
+            clear_attachments(doc);
+            clear_input(win, doc, session);
+        }
+        "help" => open_help(doc),
+        "models" => focus_control(doc, "modelSel"),
+        "agents" => {
+            focus_control(doc, "agentSel");
+            show_toast(win, doc, "Shift+Tab 可循环切换智能体", "ok");
+        }
+        _ => {}
+    }
+}
+
+fn parse_command(text: &str) -> Option<(String, String)> {
+    let rest = text.trim().strip_prefix('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let name = parts.next()?.to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let args = parts.next().unwrap_or("").trim().to_string();
+    Some((name, args))
+}
+
+fn execute_server_command(win: &Window, doc: &Document, session: &str, name: &str, args: &str) {
+    let url = format!("/api/session/{session}/command");
+    let body = serde_json::json!({ "name": name, "text": args }).to_string();
+    let win2 = win.clone();
+    let doc2 = doc.clone();
+    let session2 = session.to_string();
+    let name2 = name.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        match send_json(&win2, "POST", &url, Some(&body)).await {
+            Some(true) => {
+                clear_input(&win2, &doc2, &session2);
+                show_toast(&win2, &doc2, &format!("已执行 /{name2}"), "ok");
+                trigger_live();
+            }
+            _ => show_toast(&win2, &doc2, &format!("命令失败：/{name2}"), "bad"),
+        }
+    });
+}
+
+/// 面板可见时优先消费的键；返回 true 表示这一下已经处理。
+fn command_key(ev: &KeyboardEvent, win: &Window, doc: &Document, session: &str) -> bool {
+    if !CMD_OPEN.with(|c| c.get()) {
+        return false;
+    }
+    let items = CMD_ITEMS.with(|i| i.borrow().clone());
+    if items.is_empty() {
+        if ev.key() == "Escape" {
+            ev.prevent_default();
+            close_commands(doc);
+            return true;
+        }
+        return false;
+    }
+    let n = items.len();
+    match ev.key().as_str() {
+        "ArrowDown" => {
+            CMD_AT.with(|a| a.set((a.get() + 1) % n));
+            render_commands(doc);
+            true
+        }
+        "ArrowUp" => {
+            CMD_AT.with(|a| a.set((a.get() + n - 1) % n));
+            render_commands(doc);
+            true
+        }
+        "Enter" | "Tab" => {
+            ev.prevent_default();
+            let at = CMD_AT.with(|a| a.get());
+            let Some(item) = items.get(at) else {
+                return true;
+            };
+            let whole = doc
+                .get_element_by_id("input")
+                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+                .map(|el| el.value().trim().to_string())
+                .unwrap_or_default();
+            let exact = whole == format!("/{}", item.name);
+            let run = ev.key() == "Enter"
+                && (exact || command_should_execute(doc, at, true));
+            if run {
+                let name = item.name.clone();
+                let panel = item.panel;
+                let text = doc
+                    .get_element_by_id("input")
+                    .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+                    .map(|el| el.value())
+                    .unwrap_or_default();
+                close_commands(doc);
+                record_history(session, &text);
+                clear_input(win, doc, session);
+                if panel {
+                    run_panel_command(win, doc, session, &name);
+                } else {
+                    execute_server_command(win, doc, session, &name, "");
+                }
+            } else {
+                accept_command(win, doc, at);
+            }
+            true
+        }
+        "Escape" => {
+            ev.prevent_default();
+            close_commands(doc);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
+    prefetch_commands(win, doc);
+
+    // 页脚提示是手机上的入口（没有 Ctrl 键）。
+    if let Some(hint) = doc.get_element_by_id("cmdHint") {
+        let win = win.clone();
+        let doc = doc.clone();
+        let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            if doc
+                .query_selector("dialog[open]")
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return;
+            }
+            if let Some(input) = doc
+                .get_element_by_id("input")
+                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+            {
+                let _ = input.focus();
+            }
+            open_commands(&win, &doc, true);
+        });
+        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+
+    if let Some(box_el) = doc.get_element_by_id("cmds") {
+        let down = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            if target.closest(".cmd-item").ok().flatten().is_some() {
+                // 别让点击把焦点从输入框拿走。
+                ev.prevent_default();
+            }
+        });
+        box_el.add_event_listener_with_callback("mousedown", down.as_ref().unchecked_ref())?;
+        down.forget();
+
+        let win = win.clone();
+        let doc = doc.clone();
+        let session = session.to_string();
+        let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            let Some(item) = target.closest(".cmd-item").ok().flatten() else {
+                return;
+            };
+            let Some(idx) = item
+                .get_attribute("data-i")
+                .and_then(|v| v.parse::<usize>().ok())
+            else {
+                return;
+            };
+            ev.prevent_default();
+            if command_should_execute(&doc, idx, false) {
+                let name = CMD_ITEMS
+                    .with(|i| i.borrow().get(idx).map(|c| c.name.clone()))
+                    .unwrap_or_default();
+                let text = doc
+                    .get_element_by_id("input")
+                    .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+                    .map(|el| el.value())
+                    .unwrap_or_default();
+                close_commands(&doc);
+                record_history(&session, &text);
+                clear_input(&win, &doc, &session);
+                if !name.is_empty() {
+                    run_panel_command(&win, &doc, &session, &name);
+                }
+            } else {
+                accept_command(&win, &doc, idx);
+            }
+        });
+        box_el.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+
+    if let Some(close) = doc.get_element_by_id("helpClose") {
+        let doc = doc.clone();
+        let click = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            if let Some(dlg) = doc
+                .get_element_by_id("dlgHelp")
+                .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+            {
+                dlg.close();
+            }
+        });
+        close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+    Ok(())
 }
 
 fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
@@ -1584,19 +2464,24 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
     // 无脚本时提示「点发送」；脚本就位后才承诺 Enter 行为。
     let _ = input.set_attribute(
         "placeholder",
-        "输入消息,Enter 发送(Shift+Enter 换行);/ 命令,@ 可补全工程内的文件",
+        "输入消息,Enter 发送(Shift+Enter 换行);行首 / 打开命令面板",
     );
 
     let grow = {
         let input = input.clone();
         let win = win.clone();
+        let doc = doc.clone();
         let session = session.to_string();
         Closure::<dyn FnMut()>::new(move || {
-            let _ = input.style().set_property("height", "auto");
-            let height = input.scroll_height().clamp(38, 200);
-            let _ = input.style().set_property("height", &format!("{height}px"));
-            // 边打边存：切标签 / 刷新时草稿已经落在 sessionStorage 里。
-            save_draft(&win, &session, &input.value());
+            resize_input(&input);
+            // 历史浏览期间输入事件只来自用户改动：草稿仍保留浏览前的正文。
+            if HIST_AT.with(|a| a.get()) >= 0 {
+                let draft = HIST_DRAFT.with(|d| d.borrow().clone());
+                save_draft(&win, &session, &draft);
+            } else {
+                save_draft(&win, &session, &input.value());
+            }
+            open_commands(&win, &doc, false);
         })
     };
     input.add_event_listener_with_callback("input", grow.as_ref().unchecked_ref())?;
@@ -1604,20 +2489,105 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
 
     let keys = {
         let input = input.clone();
+        let win = win.clone();
+        let doc = doc.clone();
+        let session = session.to_string();
         Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            if ev.key() != "Enter" || ev.shift_key() || ev.is_composing() || ev.key_code() == 229 {
+            if ev.is_composing() || ev.key_code() == 229 {
                 return;
             }
-            ev.prevent_default();
-            if let Some(form) = input.closest("form").ok().flatten() {
-                if let Some(form) = form.dyn_ref::<web_sys::HtmlFormElement>() {
-                    let _ = form.request_submit();
+            // Ctrl+C = 清空输入（有选区时留给浏览器复制）。
+            if ev.ctrl_key()
+                && !ev.meta_key()
+                && !ev.alt_key()
+                && !ev.shift_key()
+                && ev.key().eq_ignore_ascii_case("c")
+            {
+                let start = input.selection_start().ok().flatten().unwrap_or(0);
+                let end = input.selection_end().ok().flatten().unwrap_or(0);
+                if !input.value().is_empty() && start == end {
+                    ev.prevent_default();
+                    clear_input(&win, &doc, &session);
+                    return;
+                }
+            }
+            if command_key(&ev, &win, &doc, &session) {
+                return;
+            }
+            if history_key(&input, &session, &ev) {
+                return;
+            }
+            if ev.key() == "Tab"
+                && !ev.shift_key()
+                && !ev.alt_key()
+                && !ev.ctrl_key()
+                && !ev.meta_key()
+            {
+                ev.prevent_default();
+                cycle_agent(&win, &doc);
+                return;
+            }
+            if ev.key() == "Enter" && !ev.shift_key() {
+                ev.prevent_default();
+                record_history(&session, &input.value());
+                if let Some(form) = input.closest("form").ok().flatten() {
+                    if let Some(form) = form.dyn_ref::<HtmlFormElement>() {
+                        let _ = form.request_submit();
+                    }
                 }
             }
         })
     };
     input.add_event_listener_with_callback("keydown", keys.as_ref().unchecked_ref())?;
     keys.forget();
+
+    // 正文就是一条已知命令时走命令通道；带附件则拒绝，避免静默丢文件。
+    if let Some(form) = input
+        .closest("form")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    {
+        let win = win.clone();
+        let doc = doc.clone();
+        let input = input.clone();
+        let session = session.to_string();
+        let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            let text = input.value();
+            record_history(&session, &text);
+            let Some((name, args)) = parse_command(&text) else {
+                return;
+            };
+            let items = merged_commands(&doc);
+            let Some(item) = items
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(&name))
+            else {
+                // 未命中命令表：当普通消息发出去。
+                return;
+            };
+            let has_files = doc
+                .get_element_by_id("attachList")
+                .map(|list| list.child_element_count() > 0)
+                .unwrap_or(false);
+            if has_files {
+                ev.prevent_default();
+                show_toast(&win, &doc, "命令暂不支持附件，请先移除附件", "warn");
+                return;
+            }
+            ev.prevent_default();
+            let panel = item.panel;
+            let name = item.name.clone();
+            clear_input(&win, &doc, &session);
+            if panel {
+                run_panel_command(&win, &doc, &session, &name);
+            } else {
+                execute_server_command(&win, &doc, &session, &name, &args);
+            }
+        });
+        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+        submit.forget();
+    }
     Ok(())
 }
 
@@ -1953,6 +2923,9 @@ fn setup_live(
         })
     };
     *holder.borrow_mut() = Some(trigger.clone());
+    // 命令执行成功后用它刷新进度与状态，不必整页重载。
+    let for_live = trigger.clone();
+    LIVE.with(|l| *l.borrow_mut() = Some(for_live));
 
     let interval = {
         let trigger = trigger.clone();
@@ -3766,20 +4739,106 @@ fn setup_interrupt_keys(
         })
     };
 
+    // 面板的 /interrupt 与 Ctrl+C 的撤销上膛，走同一套状态。
+    {
+        let run = run.clone();
+        let disarm = disarm.clone();
+        let on_interrupt = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            if epoch() != gen {
+                return;
+            }
+            disarm();
+            run();
+        });
+        win.add_event_listener_with_callback("ocs-interrupt", on_interrupt.as_ref().unchecked_ref())?;
+        on_interrupt.forget();
+    }
+    {
+        let disarm = disarm.clone();
+        let on_disarm = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            if epoch() != gen {
+                return;
+            }
+            disarm();
+        });
+        win.add_event_listener_with_callback("ocs-disarm", on_disarm.as_ref().unchecked_ref())?;
+        on_disarm.forget();
+    }
+
+    let bind = win.clone();
     let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-        if epoch() != gen {
+        if epoch() != gen || ev.is_composing() || ev.default_prevented() {
             return;
         }
-        if ev.key() != "Escape" || ev.is_composing() {
-            return;
-        }
-        // 有对话框打开时 Esc 归它（原生 <dialog> 自己会关）。
-        if doc
+        let dialog_open = doc
             .query_selector("dialog[open]")
             .ok()
             .flatten()
-            .is_some()
+            .is_some();
+        // Ctrl/Cmd+P：任意位置打开命令面板。
+        if (ev.ctrl_key() || ev.meta_key())
+            && !ev.alt_key()
+            && !ev.shift_key()
+            && ev.key().eq_ignore_ascii_case("p")
         {
+            if dialog_open {
+                return;
+            }
+            ev.prevent_default();
+            if let Some(input) = doc
+                .get_element_by_id("input")
+                .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+            {
+                let _ = input.focus();
+            }
+            open_commands(&win, &doc, true);
+            return;
+        }
+        // End：焦点不在输入框时跳回最新消息。
+        if ev.key() == "End" && !ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key()
+        {
+            let in_field = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .map(|el| {
+                    matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA")
+                        || el
+                            .dyn_ref::<HtmlElement>()
+                            .map(|el| el.is_content_editable())
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !in_field && !dialog_open {
+                ev.prevent_default();
+                jump_to_latest(&doc);
+            }
+            return;
+        }
+        // Shift+Tab：切到下一个智能体（TUI 的 agent.cycle）。
+        if ev.key() == "Tab"
+            && ev.shift_key()
+            && !ev.alt_key()
+            && !ev.ctrl_key()
+            && !ev.meta_key()
+        {
+            if dialog_open || CMD_OPEN.with(|c| c.get()) {
+                return;
+            }
+            ev.prevent_default();
+            cycle_agent(&win, &doc);
+            return;
+        }
+        if ev.key() != "Escape" {
+            return;
+        }
+        // 有对话框打开时 Esc 归它（原生 <dialog> 自己会关）。
+        if dialog_open {
+            return;
+        }
+        // 面板开着时 Esc 只关面板，不去中断会话。
+        if CMD_OPEN.with(|c| c.get()) {
+            ev.prevent_default();
+            close_commands(&doc);
             return;
         }
         ev.prevent_default();
@@ -3790,7 +4849,7 @@ fn setup_interrupt_keys(
             arm();
         }
     });
-    win.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+    bind.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
     key.forget();
     Ok(())
 }

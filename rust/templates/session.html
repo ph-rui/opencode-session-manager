@@ -6,7 +6,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
+<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -137,6 +137,7 @@
 <div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
 {% include "inbox.html" %}
 <div class="chat-composer" id="composer">
+<div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/s/{{ id }}/agent" class="ctl agentctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -227,6 +228,22 @@
 {% for s in skills %}<label><input type="checkbox" name="skill" value="{{ s.id }}" form="sendform">{{ s.name }}</label>{% endfor %}
 </div>
 {% endif %}
+</dialog>
+<dialog id="dlgHelp" class="dlghelp" aria-label="命令与快捷键">
+<div class="help-head"><b>命令与快捷键</b><button type="button" class="chip" id="helpClose">关闭</button></div>
+<div class="keys-grid">
+<div class="keys-sec">命令</div>
+<kbd>/</kbd><div>输入框行首敲 / 打开命令面板</div>
+<kbd>Ctrl+P</kbd><div>随时打开命令面板</div>
+<kbd>↑ / ↓</kbd><div>面板里移动；光标在首行/末行时取输入历史</div>
+<kbd>Enter / Tab</kbd><div>选中并执行面板项</div>
+<div class="keys-sec">会话</div>
+<kbd>Esc</kbd><div>关命令面板；连按两下中断当前回合</div>
+<kbd>End</kbd><div>跳回最新消息</div>
+<kbd>Shift+Tab</kbd><div>切换到下一个智能体</div>
+<kbd>Enter</kbd><div>发送（Shift+Enter 换行）</div>
+<kbd>Ctrl+C</kbd><div>清空输入框</div>
+</div>
 </dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
