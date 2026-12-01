@@ -135,6 +135,8 @@ pub fn start() -> Result<(), JsValue> {
 
     setup_side(&win, &doc, &shell)?;
     setup_composer(&doc)?;
+    // 先补回思考正文再加高，滚动锚点按补完后的高度还原。
+    restore_reasoning(&win, &doc, &session);
     setup_scroll(&win, &doc, &session)?;
     setup_toast(&win, &doc)?;
     setup_tabs(&win, &doc, &session)?;
@@ -1524,7 +1526,8 @@ fn stream_article(doc: &Document, id: &str) -> Option<Element> {
     }
     let article = doc.create_element("article").ok()?;
     article.set_id(id);
-    article.set_class_name("msg assistant");
+    // 与服务端渲染的运行中消息同一个类名：`live` 也表示思考块是自动展开的。
+    article.set_class_name("msg assistant live");
     let _ = article.set_attribute("data-h", "live");
     article.set_inner_html(
         "<div class=\"turn-head\"><span class=\"marker\">⏺</span><span class=\"who\">助手</span><span class=\"live-tag\">输出中</span></div>",
@@ -1562,6 +1565,153 @@ fn stream_section(doc: &Document, article: &Element, kind: &str) -> Option<Eleme
 
 /// SSE 的文本/推理增量直接写进 DOM。上游消息接口在 step 结束前拿不到正文，
 /// 只靠轮询会一段一段地跳；这里按事件逐字追加，落盘后再由增量对账换成正式排版。
+/* ----------------------- 思考正文的跨页记账 ----------------------- */
+
+/// 部分模型（本地模型、少数 provider）的思考只走流式增量，落盘时 part 里的
+/// `text` 是空的；整页刷新或切换标签回来后，服务端就没有正文可渲染了。
+/// 旧版是单页应用，内存里的 `adoptedReason` 记账能跨会话切换；这里是多页应用，
+/// 把每段思考的权威全文放进 sessionStorage（只在本标签页、不落磁盘），
+/// 首屏再把空思考块补回来。
+fn reason_key(session: &str) -> String {
+    format!("ocs.reason.{session}")
+}
+
+fn reason_load(win: &Window, session: &str) -> serde_json::Map<String, serde_json::Value> {
+    session_get(win, &reason_key(session))
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn reason_store(
+    win: &Window,
+    session: &str,
+    message_id: &str,
+    ordinal: Option<usize>,
+    text: &str,
+) {
+    if message_id.is_empty() || text.trim().is_empty() {
+        return;
+    }
+    let mut map = reason_load(win, session);
+    let entry = map
+        .entry(message_id.to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !entry.is_array() {
+        *entry = serde_json::Value::Array(Vec::new());
+    }
+    let Some(list) = entry.as_array_mut() else {
+        return;
+    };
+    let index = ordinal.unwrap_or(list.len());
+    while list.len() <= index {
+        list.push(serde_json::Value::String(String::new()));
+    }
+    if list[index].as_str() != Some(text) {
+        list[index] = serde_json::Value::String(text.to_string());
+    }
+    // 一个标签页里开过很多会话时，别把历史正文无限攒下去。
+    while map.len() > 100 {
+        let Some(first) = map.keys().next().cloned() else {
+            break;
+        };
+        map.remove(&first);
+    }
+    if let Ok(raw) = serde_json::to_string(&serde_json::Value::Object(map)) {
+        session_set(win, &reason_key(session), &raw);
+    }
+}
+
+fn make_reasoning(doc: &Document, text: &str) -> Option<Element> {
+    let details = doc.create_element("details").ok()?;
+    details.set_class_name("reasoning");
+    details.set_inner_html("<summary><span class=\"rWord rDone\">Thought</span></summary>");
+    let div = doc.create_element("div").ok()?;
+    div.set_class_name("content streaming");
+    let _ = div.set_attribute("data-stream", "reasoning");
+    div.set_text_content(Some(text));
+    let node: &web_sys::Node = div.unchecked_ref();
+    details.append_child(node).ok()?;
+    Some(details)
+}
+
+/// 首屏把 sessionStorage 里记下的思考正文补回对应消息：服务端已有正文的
+/// 一个字节都不动，只补空块和整段缺失的块。
+fn restore_reasoning(win: &Window, doc: &Document, session: &str) {
+    let map = reason_load(win, session);
+    if map.is_empty() {
+        return;
+    }
+    if doc.get_element_by_id("msgList").is_none() {
+        return;
+    }
+    for (message_id, value) in map {
+        let Some(article) = doc.get_element_by_id(&message_id) else {
+            continue;
+        };
+        let Some(texts) = value.as_array() else {
+            continue;
+        };
+        // 还在运行的 step 有自己的增量事件，补历史正文会和后续 delta 重复；
+        // 只处理已经收工的消息（跨 session 切换时丢的正是这些）。
+        if article.class_list().contains("live")
+            || article.get_attribute("data-h").as_deref() == Some("live")
+        {
+            continue;
+        }
+        // 已有思考正文按出现顺序对齐；空 details 留着给下一段缺失正文用。
+        let mut contents: Vec<Element> = Vec::new();
+        let mut spare: Vec<Element> = Vec::new();
+        if let Ok(details) = article.query_selector_all("details.reasoning") {
+            for i in 0..details.length() {
+                let Some(el) = details.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                    continue;
+                };
+                match el.query_selector_all(".content") {
+                    Ok(nodes) if nodes.length() > 0 => {
+                        for j in 0..nodes.length() {
+                            if let Some(c) =
+                                nodes.item(j).and_then(|n| n.dyn_into::<Element>().ok())
+                            {
+                                contents.push(c);
+                            }
+                        }
+                    }
+                    _ => spare.push(el),
+                }
+            }
+        }
+        for (index, text) in texts.iter().enumerate() {
+            let Some(text) = text.as_str().filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            if let Some(content) = contents.get(index) {
+                if content.text_content().unwrap_or_default().trim().is_empty() {
+                    content.set_text_content(Some(text));
+                    let _ = content.set_attribute("data-stream", "reasoning");
+                }
+                continue;
+            }
+            // 服务端已经画了一个空的思考块就复用它，否则补一个。
+            let filled = spare.first().cloned().and_then(|details| {
+                let div = doc.create_element("div").ok()?;
+                div.set_class_name("content streaming");
+                let _ = div.set_attribute("data-stream", "reasoning");
+                div.set_text_content(Some(text));
+                let node: &web_sys::Node = div.unchecked_ref();
+                details.append_child(node).ok()?;
+                Some(details)
+            });
+            if let Some(details) = filled {
+                spare.remove(0);
+                let _ = details;
+            } else if let Some(details) = make_reasoning(doc, text) {
+                insert_reasoning(&article, &details);
+            }
+        }
+    }
+}
+
 fn apply_stream(doc: &Document, kind: &str, payload: Option<&serde_json::Value>) -> bool {
     let (section_kind, action) = if let Some(rest) = kind.strip_prefix("session.text.") {
         ("text", rest)
@@ -1603,7 +1753,12 @@ fn apply_stream(doc: &Document, kind: &str, payload: Option<&serde_json::Value>)
             let _ = section.append_child(node);
         }
     } else if action == "ended" {
-        if let Some(text) = payload.get("text").and_then(|v| v.as_str()) {
+        // 有的 provider 收尾事件不带正文；别用它把刚流出来的增量清空。
+        if let Some(text) = payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+        {
             section.set_text_content(Some(text));
         }
         if section_kind == "reasoning" {
@@ -1673,6 +1828,400 @@ fn insert_reasoning(article: &Element, el: &Element) {
         }
     }
     insert_before_meta(article, el);
+}
+
+/* ----------------------------- 流式工具行 ----------------------------- */
+
+const SPIN_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// 与 SSR 渲染的 `spinner_html` 同一套标记，CSS 按帧显隐，不依赖脚本。
+fn spinner_markup() -> String {
+    let mut html = String::from("<span class=\"tmark spin\">");
+    for frame in SPIN_FRAMES {
+        html.push_str(&format!("<i>{frame}</i>"));
+    }
+    html.push_str("</span>");
+    html
+}
+
+/// 工具名归一化，与旧版 `toolKind` 的别名一致。
+fn tool_kind(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "bash" => "shell".to_string(),
+        "task" => "subagent".to_string(),
+        "apply_patch" => "patch".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn input_str(input: Option<&serde_json::Value>, key: &str) -> String {
+    input
+        .and_then(|v| v.get(key))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn input_summary(input: Option<&serde_json::Value>) -> String {
+    let Some(input) = input else {
+        return String::new();
+    };
+    if let Some(text) = input.as_str() {
+        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let Some(obj) = input.as_object() else {
+        return String::new();
+    };
+    const KEYS: [&str; 8] = [
+        "command", "id", "pattern", "url", "query", "path", "description", "code",
+    ];
+    let scalar = |key: &str| -> Option<String> {
+        obj.get(key).and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        })
+    };
+    let primary = KEYS.iter().find(|k| obj.contains_key(**k)).copied();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(primary) = primary {
+        if let Some(value) = scalar(primary) {
+            parts.push(value);
+        }
+    }
+    for key in obj.keys() {
+        if Some(key.as_str()) == primary {
+            continue;
+        }
+        if let Some(value) = scalar(key) {
+            parts.push(format!("{key}: {value}"));
+        }
+    }
+    parts.join("  ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 工具行文案，照旧版 `toolLine` 的两段结构（head → `.tname`，tail → `.tdesc`）。
+/// `input` 为 None 表示参数还没流完：shell 此时只写「Writing command…」。
+fn tool_line_text(name: &str, input: Option<&serde_json::Value>) -> (String, String) {
+    let kind = tool_kind(name);
+    match kind.as_str() {
+        "shell" => {
+            let command = input_str(input, "command");
+            if command.is_empty() {
+                return (String::new(), "Writing command…".to_string());
+            }
+            let workdir = input_str(input, "workdir");
+            let prefix = if workdir.is_empty() || workdir == "." {
+                String::new()
+            } else {
+                format!("cd {workdir} && ")
+            };
+            (format!("{prefix}{command}"), String::new())
+        }
+        "read" => ("Read".to_string(), input_str(input, "path")),
+        "list" => ("List".to_string(), input_str(input, "path")),
+        "edit" => ("Edit".to_string(), input_str(input, "path")),
+        "write" => ("Write".to_string(), input_str(input, "path")),
+        "patch" => ("Patch".to_string(), input_str(input, "path")),
+        "glob" | "grep" => {
+            let pattern = input_str(input, "pattern");
+            let mut tail = if pattern.is_empty() {
+                String::new()
+            } else {
+                format!("\"{pattern}\"")
+            };
+            let path = input_str(input, "path");
+            if !path.is_empty() {
+                tail.push_str(&format!(" in {path}"));
+            }
+            (
+                if kind == "glob" { "Glob" } else { "Grep" }.to_string(),
+                tail,
+            )
+        }
+        "webfetch" => ("WebFetch".to_string(), input_str(input, "url")),
+        "websearch" => {
+            let query = input_str(input, "query");
+            (
+                "Web Search".to_string(),
+                if query.is_empty() {
+                    String::new()
+                } else {
+                    format!("\"{query}\"")
+                },
+            )
+        }
+        "subagent" => {
+            let agent = {
+                let agent = input_str(input, "agent");
+                if agent.is_empty() {
+                    input_str(input, "subagent_type")
+                } else {
+                    agent
+                }
+            };
+            let agent = if agent.is_empty() {
+                "General".to_string()
+            } else {
+                agent
+            };
+            let mut chars = agent.chars();
+            let head = match chars.next() {
+                Some(first) => {
+                    format!("{}{} Subagent", first.to_uppercase(), chars.as_str())
+                }
+                None => "Subagent".to_string(),
+            };
+            let desc = input_str(input, "description");
+            let model = input_str(input, "model");
+            let tail = if desc.is_empty() {
+                model
+            } else if model.is_empty() {
+                format!("— {desc}")
+            } else {
+                format!("— {desc} · {model}")
+            };
+            (head, tail)
+        }
+        "question" => {
+            let count = input
+                .and_then(|v| v.get("questions"))
+                .and_then(|v| v.as_array())
+                .map(|v| v.len())
+                .unwrap_or(0);
+            (
+                format!("Asked {count}"),
+                if count == 1 { "question" } else { "questions" }.to_string(),
+            )
+        }
+        "skill" => ("Skill".to_string(), String::new()),
+        _ => (
+            if name.is_empty() {
+                "tool".to_string()
+            } else {
+                name.to_string()
+            },
+            input_summary(input),
+        ),
+    }
+}
+
+// 最近一次看到的工具名。`session.tool.called` 不带 `name`，只能靠前面的
+// `input.started` / `input.ended` 记下来；按调用 id 存，成功或失败后清掉。
+thread_local! {
+    static TOOL_NAMES: RefCell<std::collections::HashMap<String, String>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn tool_name_remember(call_id: &str, name: &str) {
+    if call_id.is_empty() || name.is_empty() {
+        return;
+    }
+    TOOL_NAMES.with(|m| {
+        m.borrow_mut().insert(call_id.to_string(), name.to_string());
+    });
+}
+
+fn tool_name_recall(call_id: &str) -> String {
+    TOOL_NAMES.with(|m| m.borrow().get(call_id).cloned().unwrap_or_default())
+}
+
+fn tool_name_forget(call_id: &str) {
+    TOOL_NAMES.with(|m| {
+        m.borrow_mut().remove(call_id);
+    });
+}
+
+/// 正式工具行来了以后，临时行就没有存在的必要：两者叠在一起会显示两行。
+fn has_formal_tool(article: &Element, call_id: &str) -> bool {
+    article
+        .query_selector(&format!("[data-tool-id=\"{}\"]", escape_html(call_id)))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// 找到这一条工具调用在本步骤消息里的临时行。
+fn tool_live_row(article: &Element, call_id: &str) -> Option<Element> {
+    let selector = format!("[data-tool-live=\"{}\"]", escape_html(call_id));
+    article.query_selector(&selector).ok().flatten()
+}
+
+/// 建或更新「Writing command…」这类临时行。正式工具行出现前先用它占位；
+/// 服务端渲染出同 id 的工具行后，`apply_live` 会把临时行撤掉。
+fn upsert_tool_live(
+    doc: &Document,
+    article: &Element,
+    call_id: &str,
+    head: &str,
+    tail: &str,
+) {
+    let row = match tool_live_row(article, call_id) {
+        Some(row) => row,
+        None => {
+            let Ok(row) = doc.create_element("div") else {
+                return;
+            };
+            row.set_class_name("toolrow");
+            let _ = row.set_attribute("data-tool-live", &escape_html(call_id));
+            insert_before_meta(article, &row);
+            row
+        }
+    };
+    let mut html = spinner_markup();
+    if !head.is_empty() {
+        html.push_str(&format!(
+            "<span class=\"tname\">{}</span>",
+            escape_html(head)
+        ));
+    }
+    if !tail.is_empty() {
+        html.push_str(&format!(
+            "<span class=\"tdesc\">{}</span>",
+            escape_html(tail)
+        ));
+    }
+    row.set_inner_html(&html);
+}
+
+fn remove_tool_live(article: &Element, call_id: &str) {
+    if let Some(row) = tool_live_row(article, call_id) {
+        row.remove();
+    }
+}
+
+/// 取这一条消息里所有临时工具行；对账替换整条时要把它们接回新节点，
+/// 否则每次 2.5 秒刷新都会把「Writing command…」闪掉。
+fn tool_live_rows(article: &Element) -> Vec<(String, Element)> {
+    let Ok(nodes) = article.query_selector_all("[data-tool-live]") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for i in 0..nodes.length() {
+        let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        let Some(call_id) = el.get_attribute("data-tool-live") else {
+            continue;
+        };
+        out.push((call_id, el));
+    }
+    out
+}
+
+/// 工具参数在流式阶段不会出现在消息接口里（上游要等 `tool.called` 才建 part），
+/// 只靠 2.5 秒对账会比旧版晚好几秒。这里按 SSE 事件先建一行，参数流完再换成命令。
+fn apply_tool(doc: &Document, kind: &str, payload: Option<&serde_json::Value>) -> bool {
+    if !kind.starts_with("session.tool.") {
+        return false;
+    }
+    let Some(payload) = payload else {
+        return false;
+    };
+    let Some(message_id) = payload
+        .get("assistantMessageID")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+    else {
+        return false;
+    };
+    let Some(call_id) = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+    else {
+        return false;
+    };
+    let name = {
+        let seen = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        tool_name_remember(call_id, seen);
+        if seen.is_empty() {
+            tool_name_recall(call_id)
+        } else {
+            seen.to_string()
+        }
+    };
+    match kind {
+        "session.tool.input.started" => {
+            let Some(article) = stream_article(doc, message_id) else {
+                return false;
+            };
+            if has_formal_tool(&article, call_id) {
+                remove_tool_live(&article, call_id);
+                return false;
+            }
+            let (head, tail) = tool_line_text(&name, None);
+            upsert_tool_live(doc, &article, call_id, &head, &tail);
+        }
+        "session.tool.input.delta" => {
+            // 通常 started 已经建好；漏掉 started（重连）时补一个。
+            if doc.get_element_by_id(message_id).is_none() {
+                return true;
+            }
+            let Some(article) = stream_article(doc, message_id) else {
+                return true;
+            };
+            if has_formal_tool(&article, call_id) {
+                return true;
+            }
+            if tool_live_row(&article, call_id).is_none() {
+                let (head, tail) = tool_line_text(&name, None);
+                upsert_tool_live(doc, &article, call_id, &head, &tail);
+            }
+        }
+        "session.tool.input.ended" => {
+            let Some(article) = stream_article(doc, message_id) else {
+                return false;
+            };
+            if has_formal_tool(&article, call_id) {
+                remove_tool_live(&article, call_id);
+                return false;
+            }
+            // 参数已经完整：先按落盘的 JSON 写进临时行，不必等 `called`。
+            let input = payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+                .filter(|v| v.is_object());
+            let (head, tail) = tool_line_text(&name, input.as_ref());
+            upsert_tool_live(doc, &article, call_id, &head, &tail);
+        }
+        "session.tool.called" => {
+            // 参数已完整，先把命令写进临时行；正式行仍由随后的对账替换。
+            let Some(article) = stream_article(doc, message_id) else {
+                return false;
+            };
+            if has_formal_tool(&article, call_id) {
+                remove_tool_live(&article, call_id);
+                return false;
+            }
+            let input = payload.get("input");
+            let (head, tail) = tool_line_text(&name, input);
+            upsert_tool_live(doc, &article, call_id, &head, &tail);
+            if let Some(box_el) = doc.get_element_by_id("messages") {
+                if following() {
+                    pin_bottom(&box_el);
+                }
+            }
+            return false;
+        }
+        "session.tool.success" | "session.tool.failed" => {
+            if let Some(article) = doc.get_element_by_id(message_id) {
+                remove_tool_live(&article, call_id);
+            }
+            tool_name_forget(call_id);
+            return false;
+        }
+        _ => return false,
+    }
+    if let Some(box_el) = doc.get_element_by_id("messages") {
+        if following() {
+            pin_bottom(&box_el);
+        }
+        update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
+    }
+    true
 }
 
 /// 服务端版本一到就把整条换成正式排版；本地已经流出来的正文不能丢，
@@ -1791,7 +2340,41 @@ fn setup_events(
                 return;
             }
             // 文本/推理增量直接写 DOM；step 结束时再由增量对账换成正式排版。
-            if apply_stream(&doc, kind, payload) {
+            let applied = apply_stream(&doc, kind, payload);
+            // 推理收尾时把权威全文记到本标签页，整页刷新/切标签回来还能补回空思考块。
+            // 少数 provider 的 ended 不带正文，退回用增量拼出来的 DOM 内容。
+            if kind == "session.reasoning.ended" {
+                if let Some(payload) = payload {
+                    let mut text = payload
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let message_id = payload
+                        .get("assistantMessageID")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if text.trim().is_empty() {
+                        if let Some(article) = doc.get_element_by_id(message_id) {
+                            if let Some(section) =
+                                last_match(&article, ".content[data-stream=\"reasoning\"]")
+                            {
+                                text = section.text_content().unwrap_or_default();
+                            }
+                        }
+                    }
+                    let ordinal = payload
+                        .get("ordinal")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize);
+                    reason_store(&win, &session, message_id, ordinal, &text);
+                }
+            }
+            if applied {
+                return;
+            }
+            // 工具参数流式期间也先占一行，等正式 part 落盘后由对账替换。
+            if apply_tool(&doc, kind, payload) {
                 return;
             }
             let structural = (kind.starts_with("session.") || kind.starts_with("message."))
@@ -2014,10 +2597,21 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
                 Some(old) => {
                     // 替换单条时保留其中已展开的 details，以及本地流式写出的正文。
                     let open = open_details(&old);
+                    let closed = closed_reasoning(&old);
                     let (text, reasoning) = stream_cache(&old);
+                    let live_rows = tool_live_rows(&old);
                     let node: &web_sys::Node = el.unchecked_ref();
                     let _ = old.replace_with_with_node_1(node);
+                    for (call_id, row) in live_rows {
+                        // 服务端已经画出同一次工具调用时，临时行让位给正式行。
+                        let selector =
+                            format!("[data-tool-id=\"{}\"]", escape_html(&call_id));
+                        if el.query_selector(&selector).ok().flatten().is_none() {
+                            insert_before_meta(&el, &row);
+                        }
+                    }
                     restore_details(&el, &open);
+                    close_details(&el, &closed);
                     resume_stream(&doc, &el, text.as_deref(), reasoning.as_deref());
                 }
                 None => {
@@ -2071,6 +2665,8 @@ fn hashes_param(doc: &Document) -> String {
     out
 }
 
+/// 旧节点里手工摊开的 `<details>`。思考块的开合由渲染逻辑决定（运行中展开、
+/// 收工后折起），不在这里搬；只搬用户确实折起来过的状态，见 [`closed_reasoning`]。
 fn open_details(list: &Element) -> Vec<u32> {
     let mut open = Vec::new();
     let Ok(nodes) = list.query_selector_all("details") else {
@@ -2079,6 +2675,9 @@ fn open_details(list: &Element) -> Vec<u32> {
     for i in 0..nodes.length() {
         if let Some(node) = nodes.item(i) {
             if let Some(el) = node.dyn_ref::<Element>() {
+                if el.class_list().contains("reasoning") {
+                    continue;
+                }
                 if el.has_attribute("open") {
                     open.push(i);
                 }
@@ -2086,6 +2685,25 @@ fn open_details(list: &Element) -> Vec<u32> {
         }
     }
     open
+}
+
+/// 旧节点里被用户折起来的思考块。对账生成的新节点可能是「运行中默认展开」，
+/// 用户的选择要压过它；反过来用户没动过的块一律按服务端默认。
+fn closed_reasoning(list: &Element) -> Vec<u32> {
+    let mut closed = Vec::new();
+    let Ok(nodes) = list.query_selector_all("details") else {
+        return closed;
+    };
+    for i in 0..nodes.length() {
+        if let Some(node) = nodes.item(i) {
+            if let Some(el) = node.dyn_ref::<Element>() {
+                if el.class_list().contains("reasoning") && !el.has_attribute("open") {
+                    closed.push(i);
+                }
+            }
+        }
+    }
+    closed
 }
 
 fn restore_details(list: &Element, open: &[u32]) {
@@ -2099,6 +2717,22 @@ fn restore_details(list: &Element, open: &[u32]) {
         if let Some(node) = nodes.item(*i) {
             if let Some(el) = node.dyn_ref::<Element>() {
                 let _ = el.set_attribute("open", "");
+            }
+        }
+    }
+}
+
+fn close_details(list: &Element, closed: &[u32]) {
+    if closed.is_empty() {
+        return;
+    }
+    let Ok(nodes) = list.query_selector_all("details") else {
+        return;
+    };
+    for i in closed {
+        if let Some(node) = nodes.item(*i) {
+            if let Some(el) = node.dyn_ref::<Element>() {
+                let _ = el.remove_attribute("open");
             }
         }
     }

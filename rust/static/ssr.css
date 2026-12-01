@@ -1395,33 +1395,45 @@ td.ops form {
   font-weight: 700;
 }
 
-/* 盲文 spinner：10 帧按 0.8s 循环，每帧只出现 1/10 的时段 */
-.tmark.spin i {
-  font-style: normal;
-  display: none;
+/* 盲文 spinner：10 帧按 0.8s 循环，每帧显示 1/10 的时段。
+   帧之间的切换用透明度，不用 display：display 不参与动画，元素一旦被
+   keyframes 设成 none 就不再渲染，动画随之停摆。10 帧叠在同一个网格单元里，
+   宽度只占一个字符。 */
+.tmark.spin {
+  display: inline-grid;
+  justify-items: center;
 }
 
-.tmark.spin i:nth-child(1) { animation: spin1 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(2) { animation: spin2 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(3) { animation: spin3 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(4) { animation: spin4 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(5) { animation: spin5 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(6) { animation: spin6 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(7) { animation: spin7 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(8) { animation: spin8 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(9) { animation: spin9 0.8s steps(1) infinite; }
-.tmark.spin i:nth-child(10) { animation: spin10 0.8s steps(1) infinite; }
+.tmark.spin i {
+  grid-area: 1 / 1;
+  font-style: normal;
+  opacity: 0;
+  animation-duration: 0.8s;
+  animation-timing-function: step-end;
+  animation-iteration-count: infinite;
+}
 
-@keyframes spin1 { 0%,10% { display: inline; } 10.01%,100% { display: none; } }
-@keyframes spin2 { 0%,10% { display: none; } 10.01%,20% { display: inline; } 20.01%,100% { display: none; } }
-@keyframes spin3 { 0%,20% { display: none; } 20.01%,30% { display: inline; } 30.01%,100% { display: none; } }
-@keyframes spin4 { 0%,30% { display: none; } 30.01%,40% { display: inline; } 40.01%,100% { display: none; } }
-@keyframes spin5 { 0%,40% { display: none; } 40.01%,50% { display: inline; } 50.01%,100% { display: none; } }
-@keyframes spin6 { 0%,50% { display: none; } 50.01%,60% { display: inline; } 60.01%,100% { display: none; } }
-@keyframes spin7 { 0%,60% { display: none; } 60.01%,70% { display: inline; } 70.01%,100% { display: none; } }
-@keyframes spin8 { 0%,70% { display: none; } 70.01%,80% { display: inline; } 80.01%,100% { display: none; } }
-@keyframes spin9 { 0%,80% { display: none; } 80.01%,90% { display: inline; } 90.01%,100% { display: none; } }
-@keyframes spin10 { 0%,90% { display: none; } 90.01%,100% { display: inline; } }
+.tmark.spin i:nth-child(1) { animation-name: spin1; }
+.tmark.spin i:nth-child(2) { animation-name: spin2; }
+.tmark.spin i:nth-child(3) { animation-name: spin3; }
+.tmark.spin i:nth-child(4) { animation-name: spin4; }
+.tmark.spin i:nth-child(5) { animation-name: spin5; }
+.tmark.spin i:nth-child(6) { animation-name: spin6; }
+.tmark.spin i:nth-child(7) { animation-name: spin7; }
+.tmark.spin i:nth-child(8) { animation-name: spin8; }
+.tmark.spin i:nth-child(9) { animation-name: spin9; }
+.tmark.spin i:nth-child(10) { animation-name: spin10; }
+
+@keyframes spin1 { 0% { opacity: 1; } 10% { opacity: 0; } }
+@keyframes spin2 { 0% { opacity: 0; } 10% { opacity: 1; } 20% { opacity: 0; } }
+@keyframes spin3 { 0% { opacity: 0; } 20% { opacity: 1; } 30% { opacity: 0; } }
+@keyframes spin4 { 0% { opacity: 0; } 30% { opacity: 1; } 40% { opacity: 0; } }
+@keyframes spin5 { 0% { opacity: 0; } 40% { opacity: 1; } 50% { opacity: 0; } }
+@keyframes spin6 { 0% { opacity: 0; } 50% { opacity: 1; } 60% { opacity: 0; } }
+@keyframes spin7 { 0% { opacity: 0; } 60% { opacity: 1; } 70% { opacity: 0; } }
+@keyframes spin8 { 0% { opacity: 0; } 70% { opacity: 1; } 80% { opacity: 0; } }
+@keyframes spin9 { 0% { opacity: 0; } 80% { opacity: 1; } 90% { opacity: 0; } }
+@keyframes spin10 { 0% { opacity: 0; } 90% { opacity: 1; } 100% { opacity: 0; } }
 
 .tmark {
   color: #b0893a;

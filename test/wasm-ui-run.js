@@ -46,6 +46,12 @@ const INBOX_CSS = (() => {
   const to = SSR_CSS.indexOf('/* ---------- 语法着色', from);
   return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
 })();
+// 旋转标记的样式：断言 10 帧确实在轮播，而不是全都隐藏或全都显示。
+const SPIN_CSS = (() => {
+  const from = SSR_CSS.indexOf('/* 盲文 spinner');
+  const to = SSR_CSS.indexOf('details.reasoning > summary .tmark', from);
+  return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
+})();
 const FIXTURE_CSS = `
 :root { --bg: #fff; --fg: #333; --muted: #6f6f6f; --card: #fff; --line: #dcdcdc; --accent: #007acc; --bad: #b3261e; --mono: monospace; }
 body { margin: 0; font: 14px/1.5 sans-serif; }
@@ -83,6 +89,7 @@ html.js .apply { display: none; }
 #attachList:empty { display: none; }
 ${INBOX_CSS}
 ${PBAR_CSS}
+${SPIN_CSS}
 `;
 
 const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
@@ -109,7 +116,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><span class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></span><span class="tabx" aria-hidden="true"></span></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
 <summary><span class="ibCount">2 queued</span><span class="ibNext"> · 第一条</span></summary>
@@ -171,6 +178,8 @@ function serveFixture() {
   ];
   let inboxVersion = 'v1';
   let inboxSeq = 1;
+  // 工具正式 part 落盘的时机由 step.ended 之后的一个标记模拟。
+  let toolReady = false;
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const inboxHtml = () => {
     if (!inboxItems.length) return '<div id="inbox" hidden></div>';
@@ -209,6 +218,7 @@ function serveFixture() {
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (url.pathname === '/fixture.css') return ok('text/css; charset=utf-8', FIXTURE_CSS);
       if (url.pathname === '/api/event') {
+        toolReady = false;
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
@@ -226,7 +236,28 @@ function serveFixture() {
           [500, { type: 'session.text.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, delta: '文本' } }],
           [540, { type: 'session.text.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, text: '流式文本' } }],
           [650, { type: 'session.step.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live' } }],
+          // 第二次对账：验证用户折起的思考块不会被「运行中默认展开」顶回来。
+          [2800, { type: 'session.step.streamed', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live' } }],
+          // 工具参数流式阶段：上游此时还没有 tool part，客户端要自己先占一行。
+          [3500, { type: 'session.tool.input.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool', id: 'call_t1', name: 'shell' } }],
+          [3520, { type: 'session.tool.input.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool', id: 'call_t1', delta: '{"command"' } }],
+          [3550, { type: 'session.tool.input.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool', id: 'call_t1', text: '{"command": "echo hi"}' } }],
+          [3620, { type: 'session.tool.called', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool', id: 'call_t1', input: { command: 'echo hi' } } }],
+          // 参数落盘（input.ended）就先把命令写进临时行，不等 called。
+          [3300, { type: 'session.tool.input.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool4', id: 'call_t4', name: 'shell' } }],
+          [3320, { type: 'session.tool.input.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool4', id: 'call_t4', text: '{"command": "git status"}' } }],
+          [3720, { type: 'session.step.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool' } }],
+          [3800, { type: 'session.tool.input.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool2', id: 'call_t2', name: 'shell' } }],
+          [3820, { type: 'session.tool.called', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool2', id: 'call_t2', name: 'shell', input: { command: 'pwd' } } }],
+          [4000, { type: 'session.tool.success', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool2', id: 'call_t2', content: [] } }],
+          // 正式行先落盘（上游常在参数还在流时就建出 tool part），后续事件不能
+          // 再叠一行临时占位。
+          [3860, { type: 'session.tool.input.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool3', id: 'call_t3', name: 'shell' } }],
+          [3880, { type: 'session.tool.input.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool3', id: 'call_t3', text: '{"command": "ls"}' } }],
+          [3900, { type: 'session.tool.called', data: { sessionID: 'ses_test', assistantMessageID: 'msg_tool3', id: 'call_t3', input: { command: 'ls' } } }],
+          [3700, { type: 'fixture.tool.ready', data: { sessionID: 'ses_test' } }],
         ].map(([at, ev]) => setTimeout(() => {
+          if (ev.type === 'fixture.tool.ready') { toolReady = true; return; }
           res.write('data: ' + JSON.stringify(ev) + '\n\n');
         }, at));
         res.on('close', () => timers.forEach(clearTimeout));
@@ -267,6 +298,25 @@ function serveFixture() {
       if (url.pathname === '/s/ses_test/live') {
         const since = url.searchParams.get('since') || '';
         const ib = url.searchParams.get('ib') || '';
+        const hashes = url.searchParams.get('hashes') || '';
+        // 工具正式 part 在这时落盘：用它替换临时行，并检查不会同时留下两行。
+        if (toolReady && ib === inboxVersion && hashes.includes('msg_tool.live')) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({
+            fp: 'fresh',
+            state_text: '● 运行中',
+            state_class: 'running',
+            running: true,
+            retrying: false,
+            updated: '刚刚',
+            drop: [],
+            html: '<article class="msg assistant" id="msg_tool" data-h="tool-official">' +
+              '<div class="toolrow" data-tool-id="call_t1"><span class="tmark">$</span>' +
+              '<span class="tname">echo hi</span></div></article>',
+            ib: inboxVersion,
+            inbox: '',
+          }));
+        }
         if (since !== 'stale' && ib === inboxVersion) {
           res.writeHead(204, { 'cache-control': 'no-store' });
           return res.end();
@@ -280,7 +330,12 @@ function serveFixture() {
           retrying: false,
           updated: '刚刚',
           drop: since === 'stale' ? ['msg_old'] : [],
-          html: since === 'stale' ? '<article class="msg assistant" id="msg_live" data-h="live">实时更新</article>' : '',
+          html: since === 'stale' ? '<article class="msg assistant" id="msg_live" data-h="live">' +
+            '<details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary>' +
+            '<div class="content">思考全文</div></details>实时更新</article>' +
+            '<article class="msg assistant live" id="msg_reason2" data-h="live">' +
+            '<details class="reasoning" open><summary><span class="rWord">Thinking</span></summary>' +
+            '<div class="content">运行中的思考</div></details></article>' : '',
           ib: inboxVersion,
           inbox: ib === inboxVersion ? '' : inboxHtml(),
         }));
@@ -367,6 +422,14 @@ async function startChrome() {
       }
     };
     const atBottom = () => evalv(`(() => { const b = document.querySelector('#messages'); return b.scrollHeight - b.scrollTop - b.clientHeight < 2; })()`);
+    const waitFor = async (expression, timeout = 5000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (await evalv(expression)) return true;
+        await sleep(50);
+      }
+      return false;
+    };
 
     await send('Page.enable');
     await send('Runtime.enable');
@@ -732,7 +795,7 @@ async function startChrome() {
     await open(base + '/?live=1');
     ckTrue('SSE 正文增量直接写进消息区', await evalv(`!!document.querySelector('#msgList #msg_live .content[data-stream=\"text\"]')`));
     ck('SSE 正文按增量拼出全文', await evalv(`(document.querySelector('#msg_live .content[data-stream=\"text\"]') || {}).textContent`), '流式文本');
-    ck('SSE 思考增量写进思考块', await evalv(`(document.querySelector('#msg_live details.reasoning .content[data-stream=\"reasoning\"]') || {}).textContent`), '思考全文');
+    ck('SSE 思考增量写进思考块', await evalv(`(document.querySelector('#msg_live details.reasoning .content') || {}).textContent`), '思考全文');
     ck('对账替换后仍保留已流出的正文', await evalv(`(() => {
       const el = document.querySelector('#msg_live');
       return el && el.dataset.h === 'live' && el.textContent.includes('流式文本');
@@ -741,6 +804,15 @@ async function startChrome() {
       const d = document.querySelector('#msg_live details.reasoning');
       return !!d && !d.hasAttribute('open') && d.textContent.includes('思考全文');
     })()`), true);
+    ck('思考全文记入本标签页', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.reason.ses_test') || '{}').msg_live || [])[0]`), '思考全文');
+    // 用户把运行中的思考块折起来后，下一次对账不能又把它撑开。
+    await evalv(`document.querySelector('#msg_reason2 details.reasoning').removeAttribute('open')`);
+    await sleep(2200);
+    ck('用户折起的思考块对账后仍收起',
+      await evalv(`document.querySelector('#msg_reason2 details.reasoning').hasAttribute('open')`), false);
+    ck('折起后思考正文仍在',
+      await evalv(`(document.querySelector('#msg_reason2 details.reasoning .content') || {}).textContent`),
+      '运行中的思考');
     await open(base + '/?live=1');
     await evalv(`document.querySelector('#msg_keep').__ocs_keep = 1`);
     await sleep(3200);
@@ -778,6 +850,81 @@ async function startChrome() {
     await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q2"] [data-inbox-op="cancel"]').click()`);
     await sleep(600);
     ck('清空后隐藏队列', await evalv(`document.querySelector('#inbox').hasAttribute('hidden')`), true);
+
+    /* 11c. 工具参数流式行：上游建出 tool part 之前也要先显示「Writing command…」 */
+    await open(base + '/?live=1');
+    ckTrue('工具参数开始流式时出现临时行',
+      await waitFor(`!!document.querySelector('#msg_tool [data-tool-live="call_t1"]')`));
+    ck('临时行显示 Writing command…',
+      await evalv(`(document.querySelector('#msg_tool [data-tool-live="call_t1"] .tdesc') || {}).textContent`),
+      'Writing command…');
+    ck('临时行使用旋转标记',
+      await evalv(`document.querySelector('#msg_tool [data-tool-live="call_t1"] .tmark').classList.contains('spin')`),
+      true);
+    // 旋转标记靠 CSS 逐帧轮播：先把真实标记克隆到固定位置，等这轮工具事件
+    // 全部断言完再回来采样，避免采样耗时挤掉后面的时序窗口。
+    await evalv(`(() => {
+      const src = document.querySelector('#msg_tool [data-tool-live="call_t1"] .tmark.spin');
+      const probe = document.createElement('div');
+      probe.id = 'spinProbe';
+      probe.className = 'toolrow';
+      probe.style.cssText = 'position:fixed;left:-9999px;top:0';
+      probe.appendChild(src.cloneNode(true));
+      document.body.appendChild(probe);
+    })()`);
+    ckTrue('参数流完后临时行换成命令',
+      await waitFor(`(document.querySelector('#msg_tool [data-tool-live="call_t1"] .tname') || {}).textContent === 'echo hi'`));
+    ckTrue('正式工具行落盘后只剩一行',
+      await waitFor(`(() => {
+        const el = document.querySelector('#msg_tool');
+        return !!el && el.querySelectorAll('.toolrow').length === 1
+          && !el.querySelector('[data-tool-live]') && el.textContent.includes('echo hi');
+      })()`));
+    ckTrue('第二条工具临时行出现',
+      await waitFor(`!!document.querySelector('#msg_tool2 [data-tool-live="call_t2"]')`));
+    ckTrue('工具成功后撤掉临时行',
+      await waitFor(`!document.querySelector('#msg_tool2 [data-tool-live="call_t2"]')`));
+    ck('正式行已落盘时不再叠临时行',
+      await evalv(`document.querySelectorAll('#msg_tool3 [data-tool-live="call_t3"]').length`), 0);
+    ck('参数落盘后临时行直接显示命令',
+      await evalv(`(document.querySelector('#msg_tool4 [data-tool-live="call_t4"] .tname') || {}).textContent`),
+      'git status');
+
+    /* 11c-2. 旋转标记的 CSS 动画：每帧只显示一个字形，且字形在变。 */
+    const spinSamples = [];
+    for (let i = 0; i < 14; i++) {
+      spinSamples.push(await evalv(`(() => {
+        const sp = document.querySelector('#spinProbe .tmark.spin');
+        const vis = [...sp.querySelectorAll('i')].filter(
+          (x) => parseFloat(getComputedStyle(x).opacity) > 0.5);
+        const box = sp.getBoundingClientRect();
+        return vis.length + ':' + vis.map((x) => x.textContent).join('') + ':' + Math.round(box.width);
+      })()`));
+      await sleep(70);
+    }
+    ck('旋转标记每帧只显示一个字形',
+      spinSamples.every((s) => s.split(':')[0] === '1'), true);
+    ck('旋转标记逐帧变化', new Set(spinSamples).size >= 8, true);
+    ck('旋转标记只占一个字符宽',
+      spinSamples.every((s) => Number(s.split(':')[2]) <= 20), true);
+    await evalv(`document.querySelector('#spinProbe').remove()`);
+
+    /* 11d. 刷新/切标签后补回服务端没落盘的思考正文 */
+    await evalv(`sessionStorage.setItem('ocs.reason.ses_test', JSON.stringify({
+      msg_reason: ['刷新后的思考'],
+      msg_keep: ['补出的思考'],
+    }))`);
+    await open(base + '/');
+    ck('空思考块补回正文',
+      await evalv(`(document.querySelector('#msg_reason details.reasoning .content') || {}).textContent`),
+      '刷新后的思考');
+    ck('补回的思考块默认收起',
+      await evalv(`document.querySelector('#msg_reason details.reasoning').hasAttribute('open')`),
+      false);
+    ck('整段缺失时补出思考块',
+      await evalv(`(document.querySelector('#msg_keep details.reasoning .content') || {}).textContent`),
+      '补出的思考');
+    await evalv(`sessionStorage.removeItem('ocs.reason.ses_test')`);
 
     /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'

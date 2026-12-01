@@ -1267,9 +1267,16 @@ fn tool_html(part: &Value, ctx: &RenderCtx<'_>) -> String {
         .cloned()
         .unwrap_or_default();
     let kind = tool_kind(part);
+    // 工具调用 id 供前端对账：SSE 里先建的临时行要能在正式行出现后撤掉。
+    let id = field(part, "id");
+    let attr = if id.is_empty() {
+        String::new()
+    } else {
+        format!(" data-tool-id=\"{}\"", esc(id))
+    };
     if kind == "skill" {
         return format!(
-            "<div class=\"toolrow\">{}</div>",
+            "<div class=\"toolrow\"{attr}>{}</div>",
             tool_head(part, &head, &tail, 0, 0, None)
         );
     }
@@ -1293,12 +1300,12 @@ fn tool_html(part: &Value, ctx: &RenderCtx<'_>) -> String {
     let open = matches!(kind.as_str(), "edit" | "patch" | "write" | "question") && !body.is_empty();
     if body.is_empty() {
         return format!(
-            "<div class=\"toolrow\">{}</div>",
+            "<div class=\"toolrow\"{attr}>{}</div>",
             tool_head(part, &head, &tail, additions, deletions, icon)
         );
     }
     let mut html = format!(
-        "<details class=\"tool\"{}><summary>{}</summary><div class=\"toolbody\">{body}",
+        "<details class=\"tool\"{attr}{}><summary>{}</summary><div class=\"toolbody\">{body}",
         if open { " open" } else { "" },
         tool_head(part, &head, &tail, additions, deletions, icon)
     );
