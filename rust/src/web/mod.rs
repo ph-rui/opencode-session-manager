@@ -95,11 +95,17 @@ pub fn flash(pairs: &[(String, String)], name: &str) -> Option<String> {
 pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
-    match (method.as_str(), path.as_str()) {
+    // 页面正文（列表页 50 KB 上下）按客户端能力压一遍；SSE 等流式响应不走这里。
+    let accept_encoding = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let resp = match (method.as_str(), path.as_str()) {
         ("GET", "/") => pages::list::handle(state, req).await,
-        ("GET", "/ssr.css") => render::css(),
-        ("GET", "/ocs_wasm.js") => render::js(),
-        ("GET", "/ocs_wasm_bg.wasm") => render::wasm(),
+        ("GET", "/ssr.css") => render::css(req.headers()),
+        ("GET", "/ocs_wasm.js") => render::js(req.headers()),
+        ("GET", "/ocs_wasm_bg.wasm") => render::wasm(req.headers()),
         ("POST", "/update") => crate::update::form_handler(state, req).await,
         ("POST", "/update/later") => crate::update::later_handler(state, req).await,
         ("POST", "/prefs/thinking") => pages::home::prefs(state, req).await,
@@ -202,7 +208,8 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
             &format!("没有 {path} 这个页面。"),
             Some("/"),
         ),
-    }
+    };
+    render::compress_html(resp, accept_encoding.as_deref()).await
 }
 
 #[cfg(test)]

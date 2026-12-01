@@ -170,6 +170,32 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('页面只有一个同源脚本', (home.raw.match(/<script/g) || []).length === 1 && home.raw.includes('<script src="/ocs_wasm.js"></script>') && !home.raw.includes('<script>'));
     ckTrue('空列表有提示', home.raw.includes('没有匹配的会话'));
 
+    /* 1b. 传输压缩与缓存：首屏 600 KB 压到约 150 KB，之后切标签不再重下资源 */
+    const cssBr = await request(port, 'GET', '/ssr.css', {
+      headers: { 'accept-encoding': 'br' },
+    });
+    ck('样式表按 br 压缩', cssBr.headers['content-encoding'], 'br');
+    ckTrue('样式表声明 Vary', /accept-encoding/i.test(String(cssBr.headers.vary)));
+    ckTrue('样式表有弱 ETag', /^W\//.test(String(cssBr.headers.etag)));
+    ckTrue('样式表允许短缓存', /max-age=\d+/.test(String(cssBr.headers['cache-control'])));
+    const css304 = await request(port, 'GET', '/ssr.css', {
+      headers: { 'accept-encoding': 'br', 'if-none-match': String(cssBr.headers.etag) },
+    });
+    ck('样式表未变更时 304', css304.status, 304);
+    const htmlGzip = await request(port, 'GET', '/', {
+      headers: { 'accept-encoding': 'gzip' },
+    });
+    ck('HTML 按 gzip 压缩', htmlGzip.headers['content-encoding'], 'gzip');
+    ckTrue('HTML 压缩后声明 Vary', /accept-encoding/i.test(String(htmlGzip.headers.vary)));
+    const wasmBr = await request(port, 'GET', '/ocs_wasm_bg.wasm', {
+      headers: { 'accept-encoding': 'br' },
+    });
+    ck('WASM 按 br 压缩', wasmBr.headers['content-encoding'], 'br');
+    ck('WASM 仍是 application/wasm', wasmBr.headers['content-type'], 'application/wasm');
+    const plainCss = await request(port, 'GET', '/ssr.css');
+    ckTrue('不支持压缩时不带 content-encoding', !plainCss.headers['content-encoding']);
+    ckTrue('不支持压缩时内容完整', plainCss.raw.includes('.topbar'));
+
     /* 2. 首次访问下发 CSRF cookie */
     const csrf = cookieValue(home, 'ocs_csrf');
     ckTrue('下发 64 位 CSRF cookie', csrf && /^[0-9a-f]{64}$/.test(csrf));
