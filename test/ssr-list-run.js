@@ -577,7 +577,8 @@ async function waitReady(port, proc, timeoutMs) {
         at('class="chip nf apply"') < at('id="count"') &&
         at('id="count"') < at('id="status"'),
     );
-    ckTrue('顶栏有新建入口', home.raw.includes('class="chip primary nf" href="/new"'));
+    // 新建在窄屏也常驻，不进「筛选」抽屉，所以不带 nf。
+    ckTrue('顶栏有新建入口', home.raw.includes('class="chip primary" href="/new"'));
     ckTrue('顶栏有导入与刷新', home.raw.includes('href="/new#import"') && home.raw.includes('title="重新拉取会话列表"'));
     ckTrue('顶栏目录下拉含 Alpha 目录', home.raw.includes('<option value="/proj/a"'));
     ckTrue('顶栏计数文案', home.raw.includes('共') && home.raw.includes('个会话'));

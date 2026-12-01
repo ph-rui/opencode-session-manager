@@ -72,8 +72,7 @@ body { margin: 0; font: 14px/1.5 sans-serif; }
 html.js .topbar .apply { display: none; }
 html.js .apply { display: none; }
 #messages { position: relative; }
-#messages.tab-loading #msgList > *:not(.msg-loading) { visibility: hidden; }
-.msg-loading { position: absolute; top: 12px; left: 18px; right: 18px; display: flex; justify-content: center; padding-top: 48px; color: #666; }
+.tab.pending .tabmain { opacity: 0.55; }
 #btnComposer[hidden] { display: none; }
 .chat-composer { position: relative; }
 #btnComposer { position: absolute; top: 3px; right: 10px; }
@@ -100,8 +99,10 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <link rel="stylesheet" href="/fixture.css">
 </head>
 <body class="chat-page">
-<header class="topbar"><form method="get" action="/" class="topbar-form">
+<header class="topbar" id="topbar"><form method="get" action="/" class="topbar-form">
+<button type="button" id="btnFilters" class="chip" aria-expanded="false" aria-controls="topbar" hidden>筛选</button>
 <label class="f"><span>搜索</span><input id="search" type="search" name="q" placeholder="标题关键字…"></label>
+<span class="f nf" id="nfProbe"><select id="dirProbe"><option>全部</option></select></span>
 <label class="f"><span>排序</span><select id="order" name="order"><option value="desc">最近更新</option><option value="asc">最早更新</option></select></label>
 <label class="chk"><input type="checkbox" id="showArchived" name="archived" value="1"> 显示已归档</label>
 <button type="submit" class="chip apply">筛选</button>
@@ -593,6 +594,14 @@ async function startChrome() {
     ck('无脚本时保留应用按钮', await evalv(`getComputedStyle(document.querySelector('.agentctl .apply')).display !== 'none'`), true);
     await evalv(`document.documentElement.classList.add('js')`);
     ck('有脚本时隐藏筛选按钮', await evalv(`getComputedStyle(document.querySelector('.topbar .apply')).display`), 'none');
+    // 窄屏「筛选」按钮：脚本就位才露出，点一下展开次要筛选字段，再点收起。
+    ck('脚本就位后露出筛选按钮', await evalv(`document.querySelector('#btnFilters').hasAttribute('hidden')`), false);
+    ck('筛选字段默认不展开', await evalv(`document.querySelector('#topbar').classList.contains('filters-open')`), false);
+    await evalv(`document.querySelector('#btnFilters').click()`);
+    ck('点筛选展开次要字段', await evalv(`document.querySelector('#topbar').classList.contains('filters-open')`), true);
+    ck('筛选用 aria-expanded 报告状态', await evalv(`document.querySelector('#btnFilters').getAttribute('aria-expanded')`), 'true');
+    await evalv(`document.querySelector('#btnFilters').click()`);
+    ck('再点筛选收起', await evalv(`document.querySelector('#topbar').classList.contains('filters-open')`), false);
     await evalv(`(() => {
       window.__submits = 0;
       document.querySelector('.topbar-form').addEventListener('submit', (e) => {
@@ -791,7 +800,12 @@ async function startChrome() {
         setTimeout(() => {
           window.__tabSnap = {
             active: document.querySelector('.tab.active') && document.querySelector('.tab.active').dataset.id,
+            pending: (() => {
+              const el = document.querySelector('.tab[data-id="ses_1"]');
+              return !!el && el.classList.contains('pending');
+            })(),
             text: document.querySelector('#msgList').textContent,
+            visible: getComputedStyle(document.querySelector('#msgList')).visibility,
             top: Math.round(document.querySelector('#messages').scrollTop),
           };
           window.stop();
@@ -802,7 +816,10 @@ async function startChrome() {
     // 否则后面的 open() 会和这发 window.stop() 撞在一起。
     ckTrue('标签切换反馈已采样', await waitFor(`!!window.__tabSnap`, 3000));
     ck('切换标签先高亮目标', await evalv(`window.__tabSnap && window.__tabSnap.active`), 'ses_1');
-    ck('切换标签先清空旧会话', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('正在打开会话'))`), true);
+    ck('目标标签进入加载态', await evalv(`!!(window.__tabSnap && window.__tabSnap.pending)`), true);
+    // 旧会话在新页面到达前必须照常可见：清空或遮住都会让用户以为内容丢了。
+    ck('切换标签保留旧会话内容', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('消息正文'))`), true);
+    ck('切换标签不遮挡消息区', await evalv(`window.__tabSnap && window.__tabSnap.visible`), 'visible');
     ck('切换标签不改变滚动位置', await evalv(`window.__tabSnap && window.__tabSnap.top`), tabTopBefore);
     await open(base + '/');
 

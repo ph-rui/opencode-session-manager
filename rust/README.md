@@ -51,6 +51,22 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 - 更新:`POST /update`(后台执行,完成后刷新本页)、`POST /update/later`(记住跳过的版本)
 - 偏好:`POST /prefs/thinking`
 
+HTML 与静态资源按 `Accept-Encoding` 压缩(Brotli 优先,回退 gzip);CSS/JS/WASM 另带弱
+`ETag`、`Last-Modified` 与 `cache-control: public, max-age=300`,命中 `If-None-Match` /
+`If-Modified-Since` 返回 304。实测会话页首屏 CSS 52 KB、脚本 55 KB、WASM 466 KB,
+Brotli 后约 12.2 KB、7.6 KB、133 KB;标签切换是整页导航,静态资源走浏览器缓存,不重复下载。
+在 860px 断点上照旧 SPA 的 `html.narrow` 档做了窄屏布局，断点与旧版一致：
+宽度 ≤860px，或高度 ≤560px 且是触控设备（手机横屏 894×393 靠后半句命中，
+高度再矮一档时顶栏压成一行、标签栏 30px）。具体：列表页顶栏压成
+「筛选 / 品牌 / 已连接」与「搜索 / + 新建」两行，目录、排序、已归档收进「筛选」按钮；
+会话列表改成扁平分隔行，只留标题、目录与「更新 · Tokens」；会话页收起整条顶栏，
+用标题左边的「‹ 会话」回列表，标题行补上压缩格式的上下文用量；标签栏 34px、
+只给当前标签露关闭键；操作行收进「操作」开关；「跳到最新」改回消息区右下角的
+浮动按钮（贴底时自动收起）；工具行里的长命令用省略号截断，不再把页面横向撑开。
+可点控件不低于 44px，输入框 16px（避免聚焦时浏览器放大整页）。输入区收起状态
+桌面 / 手机各记一份（`ocs.composerHidden` / `ocs.composerHiddenNarrow`），
+没设过时手机默认收起成细边、桌面默认展开。
+
 所有写操作走表单 POST + CSRF + 同源校验;样式集中在 `/ssr.css`。列表与会话页只加载
 一个同源脚本 `/ocs_wasm.js`,负责顶栏即时筛选、分栏拖拽、Enter 发送、粘贴/拖放附件、
 滚动位置记忆、会话标签栏、输入区收起、图片放大预览、运行状态刷新与右上角提示条。

@@ -20,7 +20,7 @@
 <tbody>
 {% for r in list_rows %}
 <tr{% if r.current %} class="current"{% endif %}>
-<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark" title="重试中">◌</span>{% else if r.running %}<span class="runmark" title="运行中">●</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
+<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
 <td class="upd">{{ r.updated }}</td>
 <td class="tok">{{ r.tokens }}</td>
 </tr>
@@ -41,6 +41,7 @@
 <div class="chat-titleline">
 <a class="chip back" href="/">‹ 会话</a>
 <h1>{{ title }}</h1>
+{% if !footer_ctx_compact.is_empty() %}<span class="chat-ctx" title="{{ footer_ctx_title }}">{{ footer_ctx_compact }}</span>{% endif %}
 <span class="state {{ state_class }}" id="stateBadge">{{ state_text }}</span>
 <details class="info">
 <summary>会话信息</summary>
@@ -55,7 +56,10 @@
 </details>
 </div>
 <p class="chat-meta">更新 <span id="updatedText">{{ updated }}</span> · {{ short_id }}</p>
-<div class="chat-ops">
+<div class="chat-ops" id="chatOps">
+<input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作">
+<label class="chip ops-btn" for="opsToggle"><span class="ops-more">操作</span><span class="ops-less">收起</span></label>
+<div class="ops-body">
 <a class="chip" href="/s/{{ id }}/export.md">导出</a>
 <details class="tui">
 <summary class="chip" title="给出在终端 TUI 里继续该会话的命令">在 TUI 打开</summary>
@@ -68,10 +72,9 @@
 {% if has_cursor %}<a class="chip" href="{{ latest_href }}">回到最新</a>{% endif %}
 {% match older_href %}
 {% when Some with (href) %}
-<a class="chip" href="{{ href }}">加载更旧消息</a>
+<a class="chip older-link" href="{{ href }}">加载更旧消息</a>
 {% when None %}
 {% endmatch %}
-<a class="chip jump-mobile" href="#latest">跳到最新 ↓</a>
 <details class="more">
 <summary class="chip">更多</summary>
 <div class="more-menu">
@@ -122,6 +125,8 @@
 </p>
 </div>
 </details>
+</div>
+<a class="chip jump-mobile" href="#latest">跳到最新 ↓</a>
 </div>
 </header>
 <div class="chat-body" id="messages">

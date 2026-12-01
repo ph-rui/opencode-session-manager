@@ -102,6 +102,7 @@ a {
 
 .wrap {
   max-width: 1200px;
+  min-width: 0;
   margin: 0 auto;
   padding: 14px 16px 32px;
 }
@@ -365,7 +366,8 @@ body.resizing * {
 
 .chat-titleline h1 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .chip.back {
@@ -388,6 +390,22 @@ body.resizing * {
 
 .chat-ops form {
   margin: 0;
+}
+
+/* 窄屏把这一排收进「操作」开关；桌面照旧平铺，开关只在窄屏出现。
+   用 checkbox 而不是 <details>，因为桌面（含无脚本）也必须是展开的样子。 */
+.chat-ops .ops-toggle,
+.chat-ops .ops-btn {
+  display: none;
+}
+
+.chat-ops .ops-body {
+  display: contents;
+}
+
+/* 上下文用量：窄屏搬到标题行（旧版 §8.43），桌面仍在输入框下面的提示栏。 */
+.chat-ctx {
+  display: none;
 }
 
 .chip {
@@ -511,13 +529,8 @@ body.resizing * {
   line-height: 1.65;
 }
 
-/* 切标签的等待态：旧会话只藏不删，高度和滚动位置保持不动。 */
-.chat-body.tab-loading #msgList > *:not(.msg-loading) {
-  visibility: hidden;
-}
-
 /* 先藏住消息区，等 WASM 把滚动位置还原后再显示。SSR 首帧永远在顶部，
-   直接画出来再被脚本拉到底/锚点位置，看起来就是刷新和切标签时滚动条乱跳。
+   直接画出来再被脚本拉到底/锚点位置，看起来就是刷新时滚动条乱跳。
    没有脚本时不能让页面一直空着：1 秒后自动显示。 */
 @keyframes ocs-reveal {
   to {
@@ -862,12 +875,16 @@ p {
   white-space: nowrap;
 }
 
+/* 与旧版一致：徽章只是标题行里的补充说明，字号随标题、常规字重、灰色。 */
 .state {
-  font-weight: 600;
+  font-size: 0.96em;
+  font-weight: 400;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .state.ok {
-  color: var(--ok);
+  color: var(--muted);
 }
 
 .state.running {
@@ -1134,9 +1151,13 @@ td.ops form {
 
 .runmark {
   margin-left: 6px;
-  color: var(--ok);
-  font-size: 12px;
+  color: var(--accent);
+  font-size: 11px;
   white-space: nowrap;
+}
+
+.runmark.retry {
+  color: #b8860b;
 }
 
 .empty {
@@ -2413,17 +2434,6 @@ form.stack textarea {
   margin: 8px 0;
 }
 
-.msg-loading {
-  position: absolute;
-  top: 12px;
-  left: 18px;
-  right: 18px;
-  display: flex;
-  justify-content: center;
-  padding-top: 48px;
-  color: var(--muted);
-}
-
 .ask {
   margin: 10px 0;
   padding: 10px 12px;
@@ -2782,14 +2792,22 @@ html:not(.js) .ib-acts {
     max-width: none;
     padding: 0;
   }
+  /* 只剩对话一栏，但仍然要「头部固定 + 消息区自己滚 + 输入区在下」，
+     不能改成 block：那样消息会跟着整页撑高，页面本身又 overflow:hidden，滚不到底。 */
   .chat-shell,
   .chat-shell.side-open,
   .chat-shell:has(.rz:hover),
   .chat-shell:has(.side:hover),
   .chat-shell:has(.rz:focus-within),
   .chat-shell:has(.side:focus-within) {
-    display: block;
+    display: flex;
+    flex-direction: column;
     height: auto;
+    min-height: 0;
+  }
+  .chat-shell > .chat {
+    flex: 1;
+    min-height: 0;
   }
   .side,
   .rz {
@@ -2799,10 +2817,12 @@ html:not(.js) .ib-acts {
     display: inline-flex;
   }
   .chat-titleline h1 {
-    font-size: 15px;
+    font-size: 14px;
   }
   .chat-body {
-    overflow: visible;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
     padding: 10px 12px 24px;
   }
   .chat-head {
@@ -2838,7 +2858,9 @@ html:not(.js) .ib-acts {
   }
 }
 
-@media (max-width: 640px) {
+/* 手机竖屏与横屏共用一档（与旧版 narrow 判定一致：宽≤860px，或高≤560px 的触控设备——
+   手机横屏宽 894px 过不了宽度断点，靠第二条兜住）。 */
+@media (max-width: 860px), (max-height: 560px) and (pointer: coarse) {
   .wrap {
     padding: 10px 10px 24px;
   }
@@ -2861,17 +2883,6 @@ html:not(.js) .ib-acts {
     min-width: 0;
     width: 100%;
   }
-  .composer-tools {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding-bottom: 2px;
-  }
-  .composer-tools > * {
-    flex: none;
-  }
-  .composer-tools select {
-    max-width: 150px;
-  }
   .listpane {
     border: 0;
     background: transparent;
@@ -2882,34 +2893,6 @@ html:not(.js) .ib-acts {
   }
   table.sessions thead {
     display: none;
-  }
-  table.sessions tbody tr {
-    display: block;
-    margin-bottom: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--card);
-  }
-  table.sessions td {
-    display: block;
-    padding: 2px 0;
-  }
-  td.ops {
-    margin-top: 4px;
-  }
-  table.sessions td.num {
-    text-align: left;
-  }
-  table.sessions td.num::before {
-    content: "Tokens ";
-    color: var(--muted);
-    font-size: 12px;
-  }
-  table.sessions td.upd::before {
-    content: "更新 ";
-    color: var(--muted);
-    font-size: 12px;
   }
 }
 
@@ -3113,6 +3096,11 @@ html.js .topbar .apply {
   font-weight: 600;
 }
 
+/* 点击后、新页面到达前：目标标签先亮起并压暗标题，旧会话照常显示。 */
+.tab.pending .tabmain {
+  opacity: 0.55;
+}
+
 .tabtitle {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3204,6 +3192,9 @@ body.chat-page .wrap.chat {
   display: flex;
   flex: 1;
   min-height: 0;
+  /* 明确 100% 宽：body 是 flex 列，margin:0 auto 会让这个块按内容
+     自适应宽度，消息里一行超长的 nowrap 命令就能把整页撑到几万像素。 */
+  width: 100%;
 }
 
 body.chat-page .chat-shell {
@@ -3265,4 +3256,347 @@ body.chat-page .chat-shell {
 
 .chat-composer.collapsed .phint {
   display: none;
+}
+
+/* ---------- 手机：与旧版 narrow 档对齐 ----------
+   判定与旧版一致：宽 ≤860px，或 高 ≤560px 且触控（手机横屏宽 894px 过不了
+   宽度断点，靠第二条兜住）。 */
+
+/* 顶栏在列表页压成紧凑两行；进了会话就整条收掉（旧版 view-chat 也这么处理），
+   返回列表用标题左边的「‹ 会话」。 */
+@media (max-width: 860px), (max-height: 560px) and (pointer: coarse) {
+  .topbar {
+    gap: 4px 8px;
+    padding: 6px 10px;
+  }
+  .brand {
+    font-size: 13px;
+  }
+  /* 导航入口太多，窄屏改成一条可以横向滑的细条，不再占三四行。 */
+  .nav {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    margin-left: 0;
+    overflow-x: auto;
+    font-size: 12px;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar {
+    display: none;
+  }
+  .nav a {
+    flex: none;
+    padding: 7px 8px;
+    white-space: nowrap;
+  }
+  .topbar .f input#search {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+  }
+  .topbar .status {
+    margin-left: 0;
+    max-width: 100%;
+    font-size: 11px;
+  }
+
+  /* 列表页顶栏照旧版排成两行网格：筛选 / 品牌 / 已连接，搜索 / + 新建。
+     其他页面没有搜索框，仍走上面的 flex 折行。 */
+  .list-page .topbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "filt brand status"
+      "search search tools";
+    gap: 6px 8px;
+    padding: 8px 10px;
+  }
+  .list-page .topbar .brand {
+    grid-area: brand;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .list-page .topbar .f:not(.nf) {
+    grid-area: search;
+  }
+  .list-page .topbar .status {
+    grid-area: status;
+    justify-self: end;
+    max-width: 46vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .list-page #btnFilters {
+    grid-area: filt;
+  }
+  .list-page .topbar .chip.primary {
+    grid-area: tools;
+    justify-self: end;
+  }
+
+  body.chat-page .topbar {
+    display: none;
+  }
+  body.chat-page {
+    height: 100vh;
+    height: 100dvh;
+  }
+  body.chat-page .wrap.chat {
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* 标题行只留标题与返回，更新时间/项目号和状态徽章在窄屏没有信息量。 */
+  .chat-head {
+    padding: 8px 10px 6px;
+  }
+  .chat-titleline {
+    gap: 6px;
+  }
+  .chat-meta,
+  .chat-titleline .state,
+  .chat-titleline .info {
+    display: none;
+  }
+  /* 窄屏照旧版：用浮动「跳到最新」（贴消息区右下、只在离底时出现，由脚本按
+     滚动位置显隐），聊天区里那条静态的隐藏。 */
+  .jump {
+    display: block;
+  }
+  .jump-mobile {
+    display: none;
+  }
+  /* 版面上省下那 44px：旧版把这一排收进命令面板，这里收进「操作」。 */
+  .chat-ops {
+    margin-top: 6px;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .chat-ops .ops-btn {
+    display: inline-flex;
+  }
+  .chat-ops .ops-body {
+    display: none;
+  }
+  .chat-ops .ops-toggle:checked ~ .ops-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1 1 100%;
+    margin-top: 6px;
+  }
+  .chat-ops .ops-less {
+    display: none;
+  }
+  .chat-ops .ops-toggle:checked ~ .ops-btn .ops-more {
+    display: none;
+  }
+  .chat-ops .ops-toggle:checked ~ .ops-btn .ops-less {
+    display: inline;
+  }
+  .chat-ops .jump-mobile {
+    margin-left: auto;
+  }
+  .chat-ctx {
+    display: inline;
+    margin-left: 2px;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  #sessionTabs {
+    height: 34px;
+  }
+  .tab {
+    min-width: 84px;
+    max-width: 150px;
+  }
+  .tabmain {
+    padding: 0 5px 0 8px;
+    font-size: 12px;
+  }
+  /* 只给当前标签露关闭键，别的先点一下再关，省掉一排小叉。 */
+  .tab .tabx {
+    display: none;
+  }
+  .tab.active .tabx {
+    display: inline-flex;
+  }
+
+  /* 手指按得准：可点控件至少 44px 高；输入类 16px，避免聚焦时浏览器整页放大。 */
+  .chip,
+  .attach,
+  .send-btn,
+  .chat-ops button,
+  .chat-ops .chip {
+    min-height: 44px;
+  }
+  #input,
+  .composer-tools select,
+  .topbar .f input,
+  .topbar .f select {
+    font-size: 16px;
+  }
+  .composer-tools {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .composer-tools::-webkit-scrollbar {
+    display: none;
+  }
+  .composer-tools > * {
+    flex: none;
+  }
+  .composer-tools select {
+    max-width: 150px;
+  }
+  .prompt-footer,
+  .phint,
+  #agentHint {
+    display: none;
+  }
+  .chat-body {
+    padding: 8px 10px 16px;
+  }
+  .msg {
+    margin-bottom: 10px;
+  }
+  .msg .content,
+  .msg .content p,
+  .msg .content li {
+    overflow-wrap: anywhere;
+  }
+  .tui-box {
+    min-width: 0;
+  }
+}
+
+/* 窄屏顶栏：默认只留「筛选 / 品牌 / 搜索 / +新建 / 连接状态」。
+   没脚本时按钮不出现（模板里带 hidden），下面这些字段照旧露着，筛选照样能用。 */
+#btnFilters {
+  display: none;
+}
+
+@media (max-width: 860px), (max-height: 560px) and (pointer: coarse) {
+  html.js #btnFilters {
+    display: inline-flex;
+    flex: none;
+  }
+  html.js .topbar .nf {
+    display: none;
+  }
+  html.js .topbar.filters-open .nf {
+    display: flex;
+    flex: 1 1 100%;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: 8px;
+  }
+  html.js .topbar.filters-open .chk.nf,
+  html.js .topbar.filters-open .hint.nf {
+    display: inline-flex;
+    flex: none;
+  }
+  html.js .topbar.filters-open .f.nf select,
+  html.js .topbar.filters-open .f.nf input {
+    width: 100%;
+    max-width: none;
+  }
+  html.js .topbar .topbar-form {
+    flex: 1 1 auto;
+  }
+
+  /* 列表行照旧版窄屏：扁平分隔行，第一行标题，第二行目录，
+     第三行「更新 · Tokens」，操作另起一行。旧版把操作收进右上角「⋯」，
+     这里保留三个按钮（无脚本也能用），只压到 34px 高。 */
+  table.sessions,
+  table.sessions tbody {
+    display: block;
+  }
+  table.sessions thead {
+    display: none;
+  }
+  table.sessions tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    margin-bottom: 0;
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+  }
+  table.sessions td {
+    padding: 0;
+  }
+  table.sessions td.title {
+    order: 1;
+    flex: 1 1 100%;
+  }
+  /* 窄屏标题照旧版用正文色，不用链接蓝：一屏十几行蓝色太吵。 */
+  table.sessions td.title a {
+    color: var(--fg);
+    font-weight: 400;
+  }
+  table.sessions td.title .path {
+    margin-top: 2px;
+    font-size: 11px;
+  }
+  /* DOM 里 Tokens 在「更新」前，窄屏要旧版的顺序，用 order 换过来。 */
+  table.sessions td.upd {
+    order: 2;
+  }
+  table.sessions td.num {
+    order: 3;
+  }
+  table.sessions td.upd,
+  table.sessions td.num {
+    font-size: 11.5px;
+  }
+  table.sessions td.upd::before {
+    content: "";
+  }
+  table.sessions td.num::before {
+    content: " · ";
+  }
+  table.sessions td.ops {
+    order: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1 1 100%;
+    margin-top: 6px;
+  }
+  table.sessions td.ops button,
+  table.sessions td.ops .chip {
+    min-height: 34px;
+    padding: 2px 10px;
+  }
+}
+
+/* 横屏 / 矮窗口（旧版 html.narrow.short）：顶栏压成一行，标签栏再矮 4px。
+   只在窄屏档同时命中时生效（宽度或触控高度条件，且高度 ≤560px）。 */
+@media (max-width: 860px) and (max-height: 560px), (max-height: 560px) and (pointer: coarse) {
+  .list-page .topbar {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "filt brand search tools status";
+    gap: 4px 8px;
+    padding: 6px 10px;
+  }
+  #sessionTabs {
+    height: 30px;
+  }
+  .tab {
+    max-width: 220px;
+  }
+  .chat-head {
+    padding: 6px 10px 4px;
+  }
 }

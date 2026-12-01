@@ -21,7 +21,7 @@
 <tbody>
 {% for row in rows %}
 <tr{% if row.archived %} class="archived"{% endif %}>
-<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a>{% if row.retry %}<span class="runmark">◌ 重试中</span>{% else if row.running %}<span class="runmark">● 运行中</span>{% endif %}{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}<div class="muted path">{{ row.directory }}</div></td>
+<td class="title"><a href="/s/{{ row.id }}">{{ row.title }}</a>{% if row.retry %}<span class="runmark retry">◌ 重试中</span>{% else if row.running %}<span class="runmark">● 运行中</span>{% endif %}{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}<div class="muted path">{{ row.directory }}</div></td>
 <td class="muted num">{{ row.tokens }}</td>
 <td class="muted upd">{{ row.updated }}</td>
 <td class="muted model" title="{{ row.model }}">{{ row.model }}</td>

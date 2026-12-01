@@ -551,7 +551,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         })
         .unwrap_or_default();
     let model_variant = variant.to_string();
-    let short_id = short_session_id(&row.id);
+    let short_id = short_project_id(info, &row.id);
     let all_href = list_href(&list_params, &[]);
     let mut side_pairs: Vec<(&str, &str)> = pairs
         .iter()
@@ -696,7 +696,17 @@ pub(crate) fn tui_command(id: &str, dir: &str) -> String {
     format!("opencode --session {id} '{}'", dir.replace('\'', "'\\''"))
 }
 
-/// 会话页元信息行用的短号：去掉 `ses_` 前缀后取末尾 8 位。
+/// 标题行右侧的短号与旧版一致：取 projectID 前 8 位；
+/// 上游没给 projectID 时退回会话 id 末 8 位，保证这一行不会空着。
+fn short_project_id(info: &Value, id: &str) -> String {
+    info.get("projectID")
+        .and_then(|value| value.as_str())
+        .map(|project| project.chars().take(8).collect::<String>())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| short_session_id(id))
+}
+
+/// 备用短号：去掉 `ses_` 前缀后取末尾 8 位。
 fn short_session_id(id: &str) -> String {
     let tail = id.strip_prefix("ses_").unwrap_or(id);
     tail.chars()
@@ -907,5 +917,18 @@ mod tests {
         assert_eq!(short_session_id("ses_eb5ed39f1ffe"), "d39f1ffe");
         assert_eq!(short_session_id("ses_12345678"), "12345678");
         assert_eq!(short_session_id("abcdef"), "abcdef");
+    }
+
+    #[test]
+    fn short_id_prefers_project() {
+        let info = serde_json::json!({
+            "id": "ses_0123456789ab",
+            "projectID": "deadbeefdeadbeefdeadbeefdeadbeef"
+        });
+        assert_eq!(short_project_id(&info, "ses_0123456789ab"), "deadbeef");
+        let bare = serde_json::json!({ "id": "ses_0123456789ab" });
+        assert_eq!(short_project_id(&bare, "ses_0123456789ab"), "456789ab");
+        let short = serde_json::json!({ "projectID": "abc" });
+        assert_eq!(short_project_id(&short, "ses_0123456789ab"), "abc");
     }
 }

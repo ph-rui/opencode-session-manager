@@ -160,6 +160,7 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
     if let Some(root) = doc.document_element() {
         let _ = root.class_list().add_1("js");
     }
+    setup_filter_toggle(win, doc)?;
     let Some(form_el) = doc.query_selector(".topbar-form").ok().flatten() else {
         return Ok(());
     };
@@ -210,6 +211,31 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
     };
     form.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
     change.forget();
+    Ok(())
+}
+
+/// 窄屏的「筛选」按钮：展开/收起工程目录、排序、已归档与计数。
+/// 没有脚本时按钮保持 `hidden`，这些字段照常显示，不影响提交。
+fn setup_filter_toggle(_win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(btn) = doc.get_element_by_id("btnFilters") else {
+        return Ok(());
+    };
+    let Some(bar) = doc.get_element_by_id("topbar") else {
+        return Ok(());
+    };
+    let _ = btn.remove_attribute("hidden");
+    let click = {
+        let btn = btn.clone();
+        let bar = bar.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
+            let open = !bar.class_list().contains("filters-open");
+            let _ = bar.class_list().toggle_with_force("filters-open", open);
+            let _ = btn.set_attribute("aria-expanded", if open { "true" } else { "false" });
+        })
+    };
+    btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
     Ok(())
 }
 
@@ -310,7 +336,8 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 };
                 match next {
                     Some(next) => {
-                        show_tab_loading(&doc);
+                        // 关闭当前标签后要整页跳转；旧会话照旧留在屏幕上看得到，
+                        // 直到新页面替换掉它。
                         let _ = win.location().set_href(&format!("/s/{next}"));
                     }
                     None => render_tabs(&nav, &strip, &tabs.borrow(), &active),
@@ -320,10 +347,9 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             if let Some(tab_el) = target.closest(".tab").ok().flatten() {
                 if let Some(id) = tab_el.get_attribute("data-id") {
                     if id != active {
-                        // 导航期间浏览器还会显示旧会话；先把消息区清空并标出新标签，
-                        // 否则看起来像「新标签里是上一个会话的内容」。
+                        // 只把目标标签标成当前并加上加载态。旧会话的内容继续显示，
+                        // 由浏览器在新页面到达时整体换掉；先清空/遮挡才是「切标签后内容没了」。
                         mark_active(&strip, &id);
-                        show_tab_loading(&doc);
                         let _ = win.location().set_href(&format!("/s/{id}"));
                     }
                 }
@@ -618,7 +644,15 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
         return Ok(());
     };
     let _ = btn.remove_attribute("hidden");
-    let hidden = local_get(win, "ocs.composerHidden").as_deref() == Some("1");
+    // 收起状态桌面 / 手机各记一份（旧版 ocs.composerHidden / ocs.composerHiddenNarrow），
+    // 手机上收起不影响桌面。没记过时：桌面默认展开，手机默认收起成一条细边。
+    let narrow = is_narrow(win);
+    let key = composer_key(narrow);
+    let hidden = match local_get(win, &key).as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => narrow,
+    };
     paint_composer(&comp, &btn, hidden);
 
     let click = {
@@ -628,7 +662,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
         Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             ev.prevent_default();
             let hidden = !comp.class_list().contains("collapsed");
-            local_set(&win, "ocs.composerHidden", if hidden { "1" } else { "0" });
+            local_set(&win, &composer_key(is_narrow(&win)), if hidden { "1" } else { "0" });
             paint_composer(&comp, &btn, hidden);
             if !hidden {
                 if let Some(input) = win
@@ -660,7 +694,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             {
                 return;
             }
-            local_set(&win, "ocs.composerHidden", "0");
+            local_set(&win, &composer_key(is_narrow(&win)), "0");
             paint_composer(&comp, &btn, false);
             if let Some(input) = win
                 .document()
@@ -673,7 +707,52 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
     };
     comp.add_event_listener_with_callback("click", body.as_ref().unchecked_ref())?;
     body.forget();
+
+    // 跨断点（转屏 / 拉窗口）时换档：重读该档的存储并重画，
+    // 与旧版 syncNarrowClass() 里 paintComposer() 同步。
+    for query in ["(max-width: 860px)", "(max-height: 560px) and (pointer: coarse)"] {
+        if let Ok(Some(mq)) = win.match_media(query) {
+            let win = win.clone();
+            let comp = comp.clone();
+            let btn = btn.clone();
+            let change = Closure::<dyn FnMut()>::new(move || {
+                let key = composer_key(is_narrow(&win));
+                let hidden = match local_get(&win, &key).as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => is_narrow(&win),
+                };
+                paint_composer(&comp, &btn, hidden);
+            });
+            let _ = mq.add_event_listener_with_callback("change", change.as_ref().unchecked_ref());
+            change.forget();
+        }
+    }
     Ok(())
+}
+
+/// 与旧版的窄屏判定源一致：宽度 ≤860px，或高度 ≤560px 的触控设备
+/// （覆盖手机横屏：宽度 894px 不满足宽度断点，但 393px 高度满足）。
+fn is_narrow(win: &Window) -> bool {
+    let matches = |query: &str| {
+        win.match_media(query)
+            .ok()
+            .flatten()
+            .map(|mq| mq.matches())
+            .unwrap_or(false)
+    };
+    matches("(max-width: 860px)")
+        || matches("(max-height: 560px) and (pointer: coarse)")
+}
+
+/// 收起状态按档记两份，桌面与手机互不串（旧版 ocs.composerHidden /
+/// ocs.composerHiddenNarrow 同一策略）。
+fn composer_key(narrow: bool) -> &'static str {
+    if narrow {
+        "ocs.composerHiddenNarrow"
+    } else {
+        "ocs.composerHidden"
+    }
 }
 
 fn paint_composer(comp: &Element, btn: &Element, hidden: bool) {
@@ -1235,15 +1314,42 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
     update_jump(jump.as_ref());
 
     let last = Rc::new(Cell::new(0.0));
+    // 窄屏滚到顶自动翻更旧一页（与 JS 版 autoLoadOlder 对齐）：整页导航后
+    // 新页从底部起，天然不会立刻重触发；用户再往上翻顶可再翻一页。
+    let older_fired = Rc::new(Cell::new(false));
     let on_scroll = {
         let box_el = box_el.clone();
         let jump = jump.clone();
         let win = win.clone();
         let key = key.clone();
         let last = last.clone();
+        let doc = doc.clone();
+        let older_fired = older_fired.clone();
         Closure::<dyn FnMut()>::new(move || {
             track_scroll(&box_el);
             update_jump(jump.as_ref());
+            let top = box_el.scroll_top() as f64;
+            if is_narrow(&win)
+                && !older_fired.get()
+                && top <= 120.0
+                && box_el.scroll_height() as f64 > box_el.client_height() as f64
+            {
+                if let Some(href) = doc
+                    .query_selector(".older-link")
+                    .ok()
+                    .flatten()
+                    .and_then(|a| a.get_attribute("href"))
+                {
+                    older_fired.set(true);
+                    // 带 #latest：新页落在更旧页的底部，正好衔接在刚才的边界处。
+                    let target = if href.contains('#') {
+                        href
+                    } else {
+                        format!("{href}#latest")
+                    };
+                    let _ = win.location().set_href(&target);
+                }
+            }
             let now = js_sys::Date::now();
             if now - last.get() < 200.0 {
                 return;
@@ -2744,28 +2850,9 @@ fn close_details(list: &Element, closed: &[u32]) {
 
 /* ---------------- 附件：粘贴截图、拖放文件、待发送列表 ---------------- */
 
-/// 切换标签时先盖住旧会话：导航完成前不能还显示上一个标签的内容。
-/// 旧消息保留在 DOM 里（只隐藏），这样高度和滚动条位置都不动；
-/// 若先把列表清空，滚动条会瞬间弹回顶部，正是要避免的「乱跳」。
-fn show_tab_loading(doc: &Document) {
-    if let Some(list) = doc.get_element_by_id("msgList") {
-        if let Ok(loading) = doc.create_element("div") {
-            loading.set_class_name("msg-loading");
-            let _ = loading.set_attribute("role", "status");
-            loading.set_text_content(Some("正在打开会话…"));
-            let node: &web_sys::Node = loading.unchecked_ref();
-            let _ = list.append_child(node);
-        }
-    }
-    if let Some(box_el) = doc.get_element_by_id("messages") {
-        let _ = box_el.class_list().add_1("tab-loading");
-    }
-    if let Some(jump) = doc.query_selector(".jump").ok().flatten() {
-        let _ = jump.set_attribute("hidden", "");
-    }
-}
-
-/// 先把新标签标成当前，点击后不必等到新页面才看到反馈。
+/// 先把新标签标成当前并挂上加载态，点击后不必等到新页面才看到反馈。
+/// 旧会话的消息区一概不动：整页导航期间浏览器还在显示它，直到新页面接管，
+/// 这样就不会出现「点完标签内容先被清空、空白一阵」。
 fn mark_active(strip: &Element, id: &str) {
     let Ok(nodes) = strip.query_selector_all(".tab") else {
         return;
@@ -2775,8 +2862,10 @@ fn mark_active(strip: &Element, id: &str) {
             continue;
         };
         let on = el.get_attribute("data-id").as_deref() == Some(id);
+        let _ = el.class_list().remove_1("pending");
         if on {
             let _ = el.class_list().add_1("active");
+            let _ = el.class_list().add_1("pending");
         } else {
             let _ = el.class_list().remove_1("active");
         }

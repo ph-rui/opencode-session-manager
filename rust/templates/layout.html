@@ -2,13 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>{% block title %}OpenCode 会话管理器{% endblock %}</title>
 <link rel="stylesheet" href="/ssr.css">
 {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
-<header class="topbar">
+<header class="topbar" id="topbar">
 <a class="brand" href="/">OpenCode 会话管理器</a>
 {% block topbar %}{% endblock %}
 <nav class="nav">

@@ -1,9 +1,10 @@
 <form method="get" action="{{ filter_action }}" class="topbar-form">
 {% if !filter_project.is_empty() %}<input type="hidden" name="project" value="{{ filter_project }}">{% endif %}
+<button type="button" id="btnFilters" class="chip" aria-expanded="false" aria-controls="topbar" title="筛选与排序" hidden>筛选</button>
 <label class="f"><span>搜索</span>
 <input id="search" type="search" name="q" value="{{ filter_q }}" placeholder="标题关键字…" autocomplete="off">
 </label>
-<a class="chip primary nf" href="/new" title="在指定工程目录新建一个会话">+ 新建</a>
+<a class="chip primary" href="/new" title="在指定工程目录新建一个会话">+ 新建</a>
 <a class="chip nf" href="/new#import" title="从 JSON 文件导入会话">导入</a>
 <a class="chip nf" href="{{ latest_href }}" title="重新拉取会话列表">刷新</a>
 <label class="f nf"><span>工程目录</span>
