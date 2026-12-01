@@ -704,7 +704,25 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页有 TUI 命令', session.raw.includes('opencode --session ses_a1') && session.raw.includes('/proj/a') && session.raw.includes('在 TUI 打开'));
     ckTrue('会话页有标签栏骨架', session.raw.includes('id="sessionTabs"') && session.raw.includes('id="tabStrip"'));
     ckTrue('首帧标签栏已可见', !/<nav id="sessionTabs"[^>]*\shidden[\s>]/.test(session.raw));
-    ckTrue('首帧标签栏含当前会话', session.raw.includes('<div class="tab active" data-id="ses_a1"><span class="tabmain" title="Alpha 会话"') && session.raw.includes('<span class="tabtitle">Alpha 会话</span>'));
+    ckTrue('首帧标签栏含当前会话', session.raw.includes('<div class="tab active" data-id="ses_a1"><button type="button" class="tabmain" title="Alpha 会话" aria-current="page">') && session.raw.includes('<span class="tabtitle">Alpha 会话</span>'));
+    ckTrue('标签项与 WASM 同构', session.raw.includes('<button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button>'));
+    // 标签列表在浏览器本地，SSR 靠 cookie 拿到同一份列表，整页导航后标签栏
+    // 首帧就是完整的一排，不会再等 WASM 补出其余标签。
+    const tabsCookie = 'ocs_tabs=' + encodeURIComponent('ses_b\t乙 会话\nses_a1\tAlpha 会话');
+    const tabbed = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: tabsCookie } });
+    ckTrue('首帧按 cookie 渲染全部标签', tabbed.raw.includes('data-id="ses_b"') && tabbed.raw.includes('data-id="ses_a1"'));
+    ckTrue('cookie 里的标签顺序保留', tabbed.raw.indexOf('<div class="tab" data-id="ses_b"') < tabbed.raw.indexOf('<div class="tab active" data-id="ses_a1"'));
+    ckTrue('当前会话标为 active', /<div class="tab active" data-id="ses_a1">/.test(tabbed.raw) && !/<div class="tab active" data-id="ses_b">/.test(tabbed.raw));
+    ckTrue('标签名进 title', tabbed.raw.includes('title="乙 会话"'));
+    ckTrue('响应回写标签 cookie', String(tabbed.headers['set-cookie']).includes('ocs_tabs=' + encodeURIComponent('ses_b\t乙 会话')));
+    const badTabs = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_tabs=' + encodeURIComponent('bad id\t坏标签') } });
+    ckTrue('cookie 里的坏 id 被丢掉', !badTabs.raw.includes('坏标签') && badTabs.raw.includes('data-id="ses_a1"'));
+    const appended = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_tabs=' + encodeURIComponent('ses_b\t乙 会话') } });
+    ckTrue('当前会话不在列表时追加到最右边', appended.raw.indexOf('<div class="tab" data-id="ses_b"') < appended.raw.indexOf('<div class="tab active" data-id="ses_a1"') && String(appended.headers['set-cookie']).includes(encodeURIComponent('ses_b\t乙 会话\nses_a1\tAlpha 会话')));
+    const manyTabs = Array.from({ length: 10 }, (_, i) => `ses_n${i}\t标签${i}`).join('\n');
+    const capped = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_tabs=' + encodeURIComponent(manyTabs) } });
+    ck('标签最多 8 个', (capped.raw.match(/data-id="ses_n/g) || []).length, 7);
+    ckTrue('丢掉最左边的标签', !capped.raw.includes('data-id="ses_n0"') && capped.raw.includes('data-id="ses_n9"'));
     ckTrue('会话页有标签数据节点', session.raw.includes('id="ocsSession" data-id="ses_a1" data-title="Alpha 会话"'));
     ckTrue('输入区收起按钮默认隐藏', session.raw.includes('id="btnComposer"') && session.raw.includes('hidden'));
     ckTrue('会话页有更新条位置', session.raw.includes('id="updateBar"'));

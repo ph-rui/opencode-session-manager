@@ -61,6 +61,12 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 会话页把待回答的表单与权限请求直接画在输入区上方;两套卡片与 `/form`、`/permission`
 页面共用 `form_card.html`、`perm_card.html`。
 
+会话标签栏的列表既写 `localStorage`(原有存储),也同步一份 `ocs_tabs` cookie。整页导航时
+服务端读不到 `localStorage`,只看 cookie 会把标签栏画成只剩当前一个标签,等 WASM 就位后
+再补出其余标签,看起来就是闪一下。服务端按 cookie 渲染首帧,标签项与 WASM 用同一份列表、
+同一段 HTML,导航前后标签栏一致。cookie 只存 id 与标题,标题截到 30 个字符;会话 id 与
+标题都经过校验和转义,不做链接拼接之外的使用。
+
 跨机访问时浏览器按 `Referrer-Policy` 生成 `Origin`;响应头因此固定为 `same-origin`,
 若退回 `no-referrer`,`Origin` 会变成 `null`,写操作会被同源校验挡成 403。
 
@@ -120,6 +126,7 @@ systemctl --user restart opencode-session-manager.service
 | `wasm/src/logic.rs` | 上述交互的纯计算与宿主单测(含标签栏存取与移动) |
 | `src/web/list_query.rs` | 列表页参数与上游查询 |
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
+| `src/web/tabs.rs` | 会话标签栏列表：cookie 编解码、上限与首帧渲染数据 |
 | `src/web/markdown.rs` | Markdown 渲染与链接协议过滤 |
 | `src/web/messages.rs` | 消息与工具块提取、探索并组、截断 |
 | `src/web/diff.rs` | unified patch 解析、行号、并排行配对 |

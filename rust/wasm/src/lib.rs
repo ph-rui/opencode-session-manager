@@ -16,9 +16,9 @@ use web_sys::{
 };
 
 use logic::{
-    anchor_scroll_top, at_bottom_exact, clamp_side, escape_html, format_memo, format_tabs, move_tab,
-    near_bottom, neighbor_after_close, parse_memo, parse_tabs, scroll_to_bottom, touch_tab,
-    ScrollMemo,
+    anchor_scroll_top, at_bottom_exact, clamp_side, escape_html, format_memo, format_tabs,
+    format_tabs_cookie, move_tab, near_bottom, neighbor_after_close, parse_memo, parse_tabs,
+    scroll_to_bottom, touch_tab, ScrollMemo,
 };
 
 thread_local! {
@@ -241,15 +241,18 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         .get_element_by_id("ocsSession")
         .and_then(|el| el.get_attribute("data-title"))
         .unwrap_or_default();
-    let tabs = Rc::new(RefCell::new(
-        local_get(win, "ocs.tabs")
-            .map(|text| parse_tabs(&text))
-            .unwrap_or_default(),
-    ));
+    let stored = local_get(win, "ocs.tabs")
+        .map(|text| parse_tabs(&text))
+        .unwrap_or_default();
+    let tabs = Rc::new(RefCell::new(if stored.is_empty() {
+        cookie_tabs(doc)
+    } else {
+        stored
+    }));
     {
         let mut list = tabs.borrow_mut();
         touch_tab(&mut list, &active, &title);
-        local_set(win, "ocs.tabs", &format_tabs(&list));
+        save_tabs(win, doc, &list);
     }
     // 标签栏从隐藏变为可见会占掉 36px，消息区随之变矮。跟随中补一次贴底；
     // 用户正在看旧消息时按锚点还原，不能让这一下把画面顶走。
@@ -298,7 +301,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 let next = {
                     let mut list = tabs.borrow_mut();
                     list.remove(index);
-                    local_set(&win, "ocs.tabs", &format_tabs(&list));
+                    save_tabs(&win, &doc, &list);
                     if id == active {
                         neighbor_after_close(&list, index).map(str::to_string)
                     } else {
@@ -467,6 +470,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
 
     let up = {
         let win = win.clone();
+        let doc = doc.clone();
         let strip = strip.clone();
         let tabs = tabs.clone();
         let drag = drag.clone();
@@ -497,7 +501,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 let mut list = tabs.borrow_mut();
                 let changed = move_tab(&mut list, &state.id, index);
                 if changed {
-                    local_set(&win, "ocs.tabs", &format_tabs(&list));
+                    save_tabs(&win, &doc, &list);
                 }
                 changed
             };
@@ -3431,6 +3435,55 @@ fn local_set(win: &Window, key: &str, value: &str) {
     if let Ok(Some(storage)) = win.local_storage() {
         let _ = storage.set_item(key, value);
     }
+}
+
+/* 标签列表同时写一份 cookie：整页导航时服务端读不到 localStorage，只能按
+ * cookie 渲染首帧标签栏。两边写同一份列表，导航前后标签栏才不会先少后多。 */
+fn write_cookie(doc: &Document, value: &str) {
+    let _ = js_sys::Reflect::set(
+        doc.as_ref(),
+        &JsValue::from_str("cookie"),
+        &JsValue::from_str(value),
+    );
+}
+
+fn read_cookie(doc: &Document, name: &str) -> Option<String> {
+    let value = js_sys::Reflect::get(doc.as_ref(), &JsValue::from_str("cookie")).ok()?;
+    let raw = value.as_string()?;
+    for part in raw.split(';') {
+        let Some((key, value)) = part.trim().split_once('=') else {
+            continue;
+        };
+        if key.trim() == name {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+/// 写 localStorage 并同步 cookie。cookie 值用 `encodeURIComponent` 编码，
+/// 与服务端 `web::tabs` 的百分号编码一致。
+fn save_tabs(win: &Window, doc: &Document, list: &[logic::Tab]) {
+    local_set(win, "ocs.tabs", &format_tabs(list));
+    let encoded = js_sys::encode_uri_component(&format_tabs_cookie(list));
+    write_cookie(
+        doc,
+        &format!(
+            "ocs_tabs={}; Path=/; SameSite=Lax; Max-Age=31536000",
+            String::from(encoded)
+        ),
+    );
+}
+
+/// localStorage 里没有时（比如之前一直无脚本浏览，只有服务端写的 cookie），
+/// 用 cookie 里的列表兜底，别把用户已有的标签丢掉。
+fn cookie_tabs(doc: &Document) -> Vec<logic::Tab> {
+    let Some(raw) = read_cookie(doc, "ocs_tabs") else {
+        return Vec::new();
+    };
+    js_sys::decode_uri_component(&raw)
+        .map(|text| parse_tabs(&String::from(text)))
+        .unwrap_or_default()
 }
 
 fn local_remove(win: &Window, key: &str) {

@@ -172,6 +172,9 @@ pub struct Tab {
 }
 
 pub const TABS_MAX: usize = 8;
+/// cookie 里标题的字符上限，与服务端 `web::tabs::TITLE_MAX` 对齐。
+/// 标签最宽 220px，更长的部分本来也只显示省略号。
+pub const TITLE_MAX: usize = 30;
 
 /// 存储格式：每行 `id \t 标题`。标题里的制表符/换行折成空格，避免串行。
 pub fn parse_tabs(text: &str) -> Vec<Tab> {
@@ -196,6 +199,17 @@ pub fn parse_tabs(text: &str) -> Vec<Tab> {
 pub fn format_tabs(tabs: &[Tab]) -> String {
     tabs.iter()
         .map(|tab| format!("{}\t{}", one_line(&tab.id), one_line(&tab.title)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// cookie 版本：标题截到 `TITLE_MAX`，整份列表稳定放进 4KB。
+pub fn format_tabs_cookie(tabs: &[Tab]) -> String {
+    tabs.iter()
+        .map(|tab| {
+            let title: String = one_line(&tab.title).chars().take(TITLE_MAX).collect();
+            format!("{}\t{}", one_line(&tab.id), title)
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

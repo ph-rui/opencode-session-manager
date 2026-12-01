@@ -115,7 +115,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 </aside>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><span class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></span><span class="tabx" aria-hidden="true"></span></div></div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><button type="button" class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></button><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
@@ -634,7 +634,7 @@ async function startChrome() {
       return {
         h: nav ? Math.round(nav.getBoundingClientRect().height) : -1,
         tabs: document.querySelectorAll('#tabStrip .tab').length,
-        text: tab ? tab.textContent.trim() : '',
+        text: tab ? tab.querySelector('.tabtitle').textContent.trim() : '',
         head: Math.round(document.querySelector('#messages').getBoundingClientRect().top
           - document.querySelector('#chatpane').getBoundingClientRect().top),
       };
@@ -683,6 +683,19 @@ async function startChrome() {
     await open(base + '/');
     ck('标签最多 8 个', await evalv(`document.querySelectorAll('.tab').length`), 8);
     ck('超出后丢最左边的', await evalv(`document.querySelectorAll('.tab')[0].dataset.id`), 'ses_2');
+
+    // 标签列表同时写 cookie：整页导航后 SSR 靠它渲染首帧，标签栏不会先少后多。
+    const cookieTabs = 'ses_c\t丙\nses_test\t会话页交互夹具';
+    await evalv(`localStorage.removeItem('ocs.tabs');
+      document.cookie = 'ocs_tabs=' + encodeURIComponent(${JSON.stringify(cookieTabs)});`);
+    await open(base + '/');
+    ck('localStorage 为空时按 cookie 恢复标签',
+      await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`),
+      'ses_c,ses_test');
+    ck('恢复后仍把当前会话标为 active',
+      await evalv(`document.querySelector('.tab.active').dataset.id`), 'ses_test');
+    ck('标签列表同步写 cookie',
+      await evalv(`decodeURIComponent(document.cookie).includes(${JSON.stringify(cookieTabs)})`), true);
 
     /* 9. 输入区收起 */
     await evalv(`localStorage.removeItem('ocs.composerHidden')`);
@@ -785,7 +798,9 @@ async function startChrome() {
         }, 30);
       }, 0);
     })()`);
-    await sleep(300);
+    // 定时器在负载高时可能晚于固定等待才跑，等到快照真的落下再断言；
+    // 否则后面的 open() 会和这发 window.stop() 撞在一起。
+    ckTrue('标签切换反馈已采样', await waitFor(`!!window.__tabSnap`, 3000));
     ck('切换标签先高亮目标', await evalv(`window.__tabSnap && window.__tabSnap.active`), 'ses_1');
     ck('切换标签先清空旧会话', await evalv(`!!(window.__tabSnap && window.__tabSnap.text.includes('正在打开会话'))`), true);
     ck('切换标签不改变滚动位置', await evalv(`window.__tabSnap && window.__tabSnap.top`), tabTopBefore);
@@ -853,23 +868,25 @@ async function startChrome() {
 
     /* 11c. 工具参数流式行：上游建出 tool part 之前也要先显示「Writing command…」 */
     await open(base + '/?live=1');
-    ckTrue('工具参数开始流式时出现临时行',
-      await waitFor(`!!document.querySelector('#msg_tool [data-tool-live="call_t1"]')`));
-    ck('临时行显示 Writing command…',
-      await evalv(`(document.querySelector('#msg_tool [data-tool-live="call_t1"] .tdesc') || {}).textContent`),
-      'Writing command…');
-    ck('临时行使用旋转标记',
-      await evalv(`document.querySelector('#msg_tool [data-tool-live="call_t1"] .tmark').classList.contains('spin')`),
-      true);
-    // 旋转标记靠 CSS 逐帧轮播：先把真实标记克隆到固定位置，等这轮工具事件
-    // 全部断言完再回来采样，避免采样耗时挤掉后面的时序窗口。
+    // 临时行只在「参数开始流式」到「called」之间这么写；出现、文案、旋转标记
+    // 放在同一次查询里判断，免得两次 round-trip 之间被下一个事件追上。
+    ckTrue('临时行显示 Writing command… 并使用旋转标记',
+      await waitFor(`(() => {
+        const r = document.querySelector('#msg_tool [data-tool-live="call_t1"]');
+        if (!r) return false;
+        const mark = r.querySelector('.tmark.spin');
+        if (!mark || (r.querySelector('.tdesc') || {}).textContent !== 'Writing command…') return false;
+        window.__t1mark = mark.cloneNode(true);
+        return true;
+      })()`));
+    // 旋转标记靠 CSS 逐帧轮播：用出现时抓下的那一份放到固定位置采样，
+    // 后面的工具事件怎么推进都不影响。
     await evalv(`(() => {
-      const src = document.querySelector('#msg_tool [data-tool-live="call_t1"] .tmark.spin');
       const probe = document.createElement('div');
       probe.id = 'spinProbe';
       probe.className = 'toolrow';
       probe.style.cssText = 'position:fixed;left:-9999px;top:0';
-      probe.appendChild(src.cloneNode(true));
+      probe.appendChild(window.__t1mark.cloneNode(true));
       document.body.appendChild(probe);
     })()`);
     ckTrue('参数流完后临时行换成命令',

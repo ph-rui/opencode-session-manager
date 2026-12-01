@@ -18,6 +18,7 @@ use crate::web::pages::interactions::{asks_hash, forms_from, permissions_from, F
 use crate::web::render;
 use crate::web::sessions::{dir_options, rel_time, rows_from, valid_session_id, DirOption};
 use crate::web::status;
+use crate::web::tabs::{self, TabView};
 use crate::web::{csrf_cookie, csrf_token, forms};
 use crate::AppState;
 
@@ -55,6 +56,7 @@ pub struct SessionPage {
     pub running: bool,
     pub pinned: bool,
     pub csrf: String,
+    pub tabs: Vec<TabView>,
     pub flash_ok: String,
     pub flash_err: String,
     pub model_groups: Vec<ModelGroup>,
@@ -530,6 +532,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         format!("{short_dir}:{branch}")
     };
     let token = csrf_token(headers);
+    // 标签栏按浏览器上次的列表渲染首帧，WASM 就位后不会再补出其余标签。
+    let mut tabs = tabs::from_headers(headers);
+    tabs::touch(&mut tabs, &row.id, &row.title);
+    let tab_cookie = tabs::cookie_line(&tabs);
+    let tab_views = tabs::views(&tabs, &row.id);
     let at_root = row.archived;
     let model_key = row.model.clone();
     let model_groups = group_models(&models);
@@ -613,6 +620,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         running,
         pinned: row.pinned,
         csrf: token.value.clone(),
+        tabs: tab_views,
         flash_ok,
         flash_err,
         model_groups,
@@ -668,6 +676,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             if let Some(cookie) = side_cookie {
                 cookies.push(cookie);
             }
+            cookies.push(tab_cookie);
             render::page_with_cookies(StatusCode::OK, html, &cookies)
         }
         Err(e) => render::error(

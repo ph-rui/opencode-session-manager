@@ -17,6 +17,7 @@ pub mod pages;
 pub mod render;
 pub mod sessions;
 pub mod status;
+pub mod tabs;
 pub mod transcript;
 
 use axum::body::Body;

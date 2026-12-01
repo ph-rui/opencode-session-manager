@@ -97,6 +97,7 @@
 - [x] 标签栏渲染、点击切换、× 关闭（右邻优先）、8 个上限、指针拖拽 4px 起拖、触摸长按 300ms、落点前后指示。
 - [x] CSS：36px 横条、横向滚动、当前项、`.drop-before/.drop-after/.dragging`。
 - [x] `node test/wasm-ui-run.js` 扩展标签用例；重新生成 wasm。
+- [x] 标签列表同步写 `ocs_tabs` cookie，SSR 读它渲染首帧标签栏（`src/web/tabs.rs`）。整页导航时服务端读不到 `localStorage`，只靠 WASM 补标签会让标签栏先少后多；首帧与 WASM 用同一份列表、同一段 HTML，导航前后一致。标题截到 30 个字符，会话 id 经校验，坏行丢弃。
 
 ### Task 4: 在 TUI 打开与输入区收起
 
