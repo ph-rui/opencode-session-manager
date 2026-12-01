@@ -6,7 +6,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
+<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -130,6 +130,7 @@
 <div id="latest"></div>
 </div>
 <div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
+{% include "inbox.html" %}
 <div class="chat-composer" id="composer">
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/s/{{ id }}/agent" class="ctl agentctl">

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::config;
 use crate::health;
 use crate::web::client::{self, UpstreamError};
+use crate::web::inbox::{self, InboxItem};
 use crate::web::list_query::{list_href, ListParams};
 use crate::web::messages::{
     context_usage, last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
@@ -40,6 +41,10 @@ pub struct SessionPage {
     pub perms: Vec<PermissionView>,
     pub asks_hash: String,
     pub asks_hidden: bool,
+    pub inbox_items: Vec<InboxItem>,
+    pub inbox_count: usize,
+    pub inbox_next: String,
+    pub inbox_hash: String,
     pub older_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
@@ -239,7 +244,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let loc_query: [(&str, &str); 1] = [("location[directory]", dir.as_str())];
     let forms_path = format!("/api/session/{id}/form");
     let perms_path = format!("/api/session/{id}/permission");
-    let (models_value, agents_value, skills_value, list_value, vcs_value, active_value, forms_value, perms_value) =
+    let inbox_path = format!("/api/session/{id}/inbox");
+    let (models_value, agents_value, skills_value, list_value, vcs_value, active_value, forms_value, perms_value, inbox_value) =
         tokio::join!(
             client::get_json(state, "/api/model", &loc_query),
             client::get_json(state, "/api/agent", &loc_query),
@@ -249,10 +255,14 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             client::get_json(state, "/api/session/active", &[]),
             client::get_json(state, &forms_path, &[]),
             client::get_json(state, &perms_path, &[]),
+            client::get_json(state, &inbox_path, &[]),
         );
     let empty_asks = json!({ "data": [] });
     let forms_raw = forms_value.as_ref().unwrap_or(&empty_asks);
     let perms_raw = perms_value.as_ref().unwrap_or(&empty_asks);
+    let inbox_raw = inbox_value.as_ref().unwrap_or(&empty_asks);
+    let inbox_view = inbox::view(inbox::items_from(inbox_raw));
+    let inbox_hash = inbox::hash_of(&inbox_view.inbox_items);
     let forms = forms_from(forms_raw);
     let perms = permissions_from(perms_raw);
     let asks_hash = asks_hash(forms_raw, perms_raw);
@@ -589,6 +599,10 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         perms,
         asks_hash,
         asks_hidden,
+        inbox_items: inbox_view.inbox_items,
+        inbox_count: inbox_view.inbox_count,
+        inbox_next: inbox_view.inbox_next,
+        inbox_hash,
         older_href,
         latest_href,
         has_cursor: cursor.is_some(),

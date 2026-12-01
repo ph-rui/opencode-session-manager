@@ -1,0 +1,8 @@
+<div id="inbox"{% if inbox_items.is_empty() %} hidden{% endif %}>{% if !inbox_items.is_empty() %}<details class="ibdock" data-def="0">
+<summary><span class="ibCount">{{ inbox_count }} queued</span>{% if !inbox_next.is_empty() %}<span class="ibNext"> · {{ inbox_next }}</span>{% endif %}</summary>
+<div class="iblist">
+{% for it in inbox_items %}<div class="inbox-item" data-inbox-id="{{ it.id }}" data-delivery="{{ it.delivery }}">
+<span class="ib-mark">↳</span><span class="ib-kind">{{ it.kind }}</span><span class="ib-delivery {{ it.delivery }}">{{ it.delivery_text }}</span><span class="ib-text" title="{{ it.text }}">{{ it.display }}</span><span class="ib-acts"><button type="button" data-inbox-op="toggle">{{ it.toggle_text }}</button><button type="button" data-inbox-op="cancel" class="danger">取消</button></span>
+</div>
+{% endfor %}</div>
+</details>{% endif %}</div>

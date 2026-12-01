@@ -8,6 +8,7 @@
   --accent: #2f6fed;
   --ok: #1f7a4d;
   --bad: #b3261e;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
   --syn-com: #6b7280;
   --syn-str: #9a5b13;
   --syn-num: #1d5fbf;
@@ -2597,6 +2598,146 @@ form.stack textarea {
   color: var(--fg);
   font-size: 13px;
   line-height: 1.55;
+}
+
+/* ---------- 待发送队列（inbox） ---------- */
+
+#inbox {
+  flex: none;
+  max-height: 26vh;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: #f7f9ff;
+}
+
+#inbox[hidden] {
+  display: none;
+}
+
+/* 行头照 TUI 的 QueuedPromptDock：一条 `N queued · 下一条` 的档，
+   点开才是逐条那一列。计数用正文色加粗，正文灰掉并省略号截断。 */
+.ibdock > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  padding: 5px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+.ibdock > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ibdock > summary::before {
+  content: '▸ ';
+}
+
+.ibdock[open] > summary::before {
+  content: '▾ ';
+}
+
+.ibCount {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.ibNext {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iblist {
+  border-top: 1px solid #e6ecf7;
+}
+
+.inbox-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #e6ecf7;
+  font-family: var(--mono);
+  font-size: 0.96em;
+}
+
+.inbox-item:last-child {
+  border-bottom: none;
+}
+
+.ib-mark {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ib-kind {
+  color: var(--muted);
+  font-size: 0.88em;
+}
+
+.ib-delivery {
+  padding: 0 6px;
+  border: 1px solid #cfd8e6;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 0.84em;
+  white-space: nowrap;
+}
+
+.ib-delivery.steer {
+  border-color: #d9a520;
+  background: #fff8e6;
+  color: #8a6a00;
+}
+
+.ib-delivery.queue {
+  border-color: #9cc0e0;
+  background: #eef6ff;
+  color: #0a5c9c;
+}
+
+.ib-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ib-acts {
+  display: flex;
+  gap: 4px;
+}
+
+.ib-acts button {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.88em;
+  cursor: pointer;
+}
+
+.ib-acts button:hover {
+  border-color: var(--accent);
+}
+
+.ib-acts button.danger:hover {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+/* 没有脚本时按钮点了不会生效，直接收起，别留着假入口。 */
+html:not(.js) .ib-acts {
+  display: none;
 }
 
 /* ---------- 语法着色 ---------- */

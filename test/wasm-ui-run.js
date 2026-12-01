@@ -41,7 +41,13 @@ const PBAR_CSS = (() => {
   const to = SSR_CSS.indexOf('/* ---------- 提示', from);
   return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
 })();
+const INBOX_CSS = (() => {
+  const from = SSR_CSS.indexOf('/* ---------- 待发送队列');
+  const to = SSR_CSS.indexOf('/* ---------- 语法着色', from);
+  return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
+})();
 const FIXTURE_CSS = `
+:root { --bg: #fff; --fg: #333; --muted: #6f6f6f; --card: #fff; --line: #dcdcdc; --accent: #007acc; --bad: #b3261e; --mono: monospace; }
 body { margin: 0; font: 14px/1.5 sans-serif; }
 .chat-shell { display: grid; grid-template-columns: 560px 16px minmax(0, 1fr); height: 600px; }
 .chat-shell.side-open,
@@ -75,6 +81,7 @@ html.js .apply { display: none; }
 .ctl.interrupt[hidden] { display: none; }
 .attach-list { display: flex; gap: 4px; }
 #attachList:empty { display: none; }
+${INBOX_CSS}
 ${PBAR_CSS}
 `;
 
@@ -94,7 +101,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="hint" id="count">共 3 个会话</span>
 <span class="status ok" id="status">已连接</span>
 </form></header>
-<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-fp="${live ? 'stale' : 'fixture-fp'}" data-thinking="hide" data-diff="unified" hidden></div>
+<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -104,6 +111,13 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><span class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></span><span class="tabx" aria-hidden="true"></span></div></div></nav>
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
+<div id="inbox"><details class="ibdock" data-def="0">
+<summary><span class="ibCount">2 queued</span><span class="ibNext"> · 第一条</span></summary>
+<div class="iblist">
+<div class="inbox-item" data-inbox-id="msg_q1" data-delivery="queue"><span class="ib-mark">↳</span><span class="ib-kind">待发送</span><span class="ib-delivery queue">排队</span><span class="ib-text" title="第一条">第一条</span><span class="ib-acts"><button type="button" data-inbox-op="toggle">改为插话</button><button type="button" data-inbox-op="cancel" class="danger">取消</button></span></div>
+<div class="inbox-item" data-inbox-id="msg_q2" data-delivery="steer"><span class="ib-mark">↳</span><span class="ib-kind">待发送</span><span class="ib-delivery steer">插话</span><span class="ib-text" title="第二条">第二条</span><span class="ib-acts"><button type="button" data-inbox-op="toggle">改为排队</button><button type="button" data-inbox-op="cancel" class="danger">取消</button></span></div>
+</div>
+</details></div>
 <div id="composer" class="chat-composer">
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/agent" class="ctl agentctl">
@@ -150,6 +164,29 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 function serveFixture() {
   const wasmJs = fs.readFileSync(path.join(STATIC, 'ocs_wasm.js'));
   const wasmBin = fs.readFileSync(path.join(STATIC, 'ocs_wasm_bg.wasm'));
+  // 待发送队列的夹具状态：改投递 / 取消后重新拼片段，模拟服务端 `/s/{id}/live`。
+  let inboxItems = [
+    { id: 'msg_q1', kind: '待发送', delivery: 'queue', text: '第一条' },
+    { id: 'msg_q2', kind: '待发送', delivery: 'steer', text: '第二条' },
+  ];
+  let inboxVersion = 'v1';
+  let inboxSeq = 1;
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const inboxHtml = () => {
+    if (!inboxItems.length) return '<div id="inbox" hidden></div>';
+    const rows = inboxItems.map((it) => {
+      const steer = it.delivery === 'steer';
+      return '<div class="inbox-item" data-inbox-id="' + it.id + '" data-delivery="' + it.delivery + '">' +
+        '<span class="ib-mark">↳</span><span class="ib-kind">' + it.kind + '</span>' +
+        '<span class="ib-delivery ' + it.delivery + '">' + (steer ? '插话' : '排队') + '</span>' +
+        '<span class="ib-text" title="' + esc(it.text) + '">' + esc(it.text) + '</span>' +
+        '<span class="ib-acts"><button type="button" data-inbox-op="toggle">' + (steer ? '改为排队' : '改为插话') + '</button>' +
+        '<button type="button" data-inbox-op="cancel" class="danger">取消</button></span></div>';
+    }).join('');
+    return '<div id="inbox"><details class="ibdock" data-def="0"><summary><span class="ibCount">' +
+      inboxItems.length + ' queued</span><span class="ibNext"> · ' + esc(inboxItems[0].text) +
+      '</span></summary><div class="iblist">' + rows + '</div></details></div>';
+  };
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -203,9 +240,34 @@ function serveFixture() {
       if (url.pathname === '/s/ses_1') {
         return setTimeout(() => ok('text/html; charset=utf-8', FIXTURE_HTML(false, false)), 700);
       }
+      if (url.pathname.startsWith('/api/session/ses_test/inbox')) {
+        const id = url.pathname.split('/').pop();
+        if (req.method === 'PATCH' || req.method === 'DELETE') {
+          let body = '';
+          req.on('data', (c) => (body += c));
+          req.on('end', () => {
+            if (req.method === 'DELETE') {
+              inboxItems = inboxItems.filter((it) => it.id !== id);
+            } else {
+              const index = inboxItems.findIndex((it) => it.id === id);
+              if (index >= 0) {
+                try {
+                  const next = JSON.parse(body);
+                  if (next.delivery) inboxItems[index].delivery = next.delivery;
+                } catch (_) { /* 保持原样 */ }
+              }
+            }
+            inboxVersion = 'v' + (++inboxSeq);
+            res.writeHead(204, { 'cache-control': 'no-store' });
+            res.end();
+          });
+          return;
+        }
+      }
       if (url.pathname === '/s/ses_test/live') {
         const since = url.searchParams.get('since') || '';
-        if (since !== 'stale') {
+        const ib = url.searchParams.get('ib') || '';
+        if (since !== 'stale' && ib === inboxVersion) {
           res.writeHead(204, { 'cache-control': 'no-store' });
           return res.end();
         }
@@ -217,8 +279,10 @@ function serveFixture() {
           running: true,
           retrying: false,
           updated: '刚刚',
-          drop: ['msg_old'],
-          html: '<article class="msg assistant" id="msg_live" data-h="live">实时更新</article>',
+          drop: since === 'stale' ? ['msg_old'] : [],
+          html: since === 'stale' ? '<article class="msg assistant" id="msg_live" data-h="live">实时更新</article>' : '',
+          ib: inboxVersion,
+          inbox: ib === inboxVersion ? '' : inboxHtml(),
         }));
       }
       if (url.pathname === '/') {
@@ -692,6 +756,28 @@ async function startChrome() {
     ckTrue('运行中显示中断按钮', !(await evalv(`document.querySelector('#interruptForm').hasAttribute('hidden')`)));
     ckTrue('运行中显示投递方式', !(await evalv(`document.querySelector('#delivery').hasAttribute('hidden')`)));
     ckTrue('轮询响应不回退滚动', await atBottom());
+
+    /* 11b. 待发送队列 */
+    await open(base + '/');
+    ck('待发送队列行头', await evalv(`document.querySelector('#inbox .ibCount').textContent`), '2 queued');
+    ck('待发送队列底色', await evalv(`getComputedStyle(document.querySelector('#inbox')).backgroundColor`), 'rgb(247, 249, 255)');
+    ck('行头计数加粗', await evalv(`getComputedStyle(document.querySelector('#inbox .ibCount')).fontWeight`), '700');
+    ck('排队徽章配色', await evalv(`(() => { const s = getComputedStyle(document.querySelector('.ib-delivery.queue')); return s.backgroundColor + ' / ' + s.color; })()`), 'rgb(238, 246, 255) / rgb(10, 92, 156)');
+    ck('插话徽章配色', await evalv(`(() => { const s = getComputedStyle(document.querySelector('.ib-delivery.steer')); return s.backgroundColor + ' / ' + s.color; })()`), 'rgb(255, 248, 230) / rgb(138, 106, 0)');
+    ck('展开后能看到逐条', await evalv(`(() => { const d = document.querySelector('#inbox .ibdock'); d.open = true; return document.querySelectorAll('.inbox-item').length; })()`), 2);
+    await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q1"] [data-inbox-op="cancel"]').click()`);
+    await sleep(600);
+    ck('取消后队列计数更新', await evalv(`document.querySelector('#inbox .ibCount').textContent`), '1 queued');
+    ck('取消后条目消失', await evalv(`!!document.querySelector('.inbox-item[data-inbox-id="msg_q1"]')`), false);
+    ck('取消提示', await evalv(`document.querySelector('#toast').textContent`), '已取消该条待发送消息');
+    ckTrue('重绘后保持展开', await evalv(`document.querySelector('#inbox .ibdock').open`));
+    await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q2"] [data-inbox-op="toggle"]').click()`);
+    await sleep(600);
+    ck('改投递后徽章变排队', await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q2"] .ib-delivery').textContent`), '排队');
+    ck('改投递提示', await evalv(`document.querySelector('#toast').textContent`), '投递方式已改为:排队');
+    await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q2"] [data-inbox-op="cancel"]').click()`);
+    await sleep(600);
+    ck('清空后隐藏队列', await evalv(`document.querySelector('#inbox').hasAttribute('hidden')`), true);
 
     /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'

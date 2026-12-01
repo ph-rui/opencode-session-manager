@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::config;
 use crate::web::client;
+use crate::web::inbox;
 use crate::web::messages::{
     last_is_retry, messages_with_hidden, MessageView, ModelInfo, RenderCtx,
 };
@@ -92,6 +93,9 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
     }
     let pairs = forms::parse_urlencoded(query.as_bytes());
     let since = forms::field(&pairs, "since").unwrap_or("");
+    // 待发送队列单独一个指纹：队列变化（排队/插话/取消）不一定会改会话更新时间，
+    // 只靠消息指纹会让 `N queued` 一直停在上一次渲染的样子。
+    let since_ib = forms::field(&pairs, "ib").unwrap_or("");
     // 必须与首屏用同一个窗口：窗口不同会改变 legacy 判断与回合信息，整页 hashes 都对不上。
     let limit = forms::field(&pairs, "n")
         .and_then(|v| v.parse::<usize>().ok())
@@ -129,9 +133,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
     let loc: [(&str, &str); 1] = [("location[directory]", directory.as_str())];
     let one: [(&str, &str); 1] = [("limit", "1")];
     let messages_path = format!("/api/session/{id}/message");
-    let (active_value, latest_value) = tokio::join!(
+    let inbox_path = format!("/api/session/{id}/inbox");
+    let (active_value, latest_value, inbox_value) = tokio::join!(
         client::get_json(state, "/api/session/active", &[]),
         client::get_json(state, &messages_path, &one),
+        client::get_json(state, &inbox_path, &[]),
     );
     let active_type = active_value
         .as_ref()
@@ -150,9 +156,21 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         .and_then(|v| v.as_array())
         .and_then(|list| list.first());
     let fp = fingerprint(updated, active_type, newest);
-    if fp == since {
+    let empty_list = json!({ "data": [] });
+    let inbox_items = inbox::items_from(inbox_value.as_ref().unwrap_or(&empty_list));
+    let inbox_hash = inbox::hash_of(&inbox_items);
+    if fp == since && inbox_hash == since_ib {
         return no_content();
     }
+    // 队列没变就不重传片段，避免每 2.5 秒重建一次展开中的 details。
+    let inbox_html = if inbox_hash == since_ib {
+        String::new()
+    } else {
+        match inbox::view(inbox_items).render() {
+            Ok(html) => html,
+            Err(_) => return no_content(),
+        }
+    };
 
     let limit_text = limit.to_string();
     let hundred: [(&str, &str); 1] = [("limit", limit_text.as_str())];
@@ -199,6 +217,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         "updated": rel_time(now, updated.unwrap_or(0)),
         "drop": dropped,
         "html": html,
+        "ib": inbox_hash,
+        "inbox": inbox_html,
     })
     .to_string();
     Response::builder()

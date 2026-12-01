@@ -222,7 +222,10 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null };
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, inbox: [
+      { id: 'msg_q1', sessionID: 'ses_a1', type: 'user', delivery: 'queue', payload: { text: '接着看下\n内存占用' } },
+      { id: 'msg_q2', sessionID: 'ses_a1', type: 'user', delivery: 'steer', payload: { text: '先跑一遍测试' } },
+    ] };
     const server = http.createServer((req, res) => {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
@@ -392,6 +395,29 @@ function startUpstream() {
           const item = SESSIONS.find((x) => x.id === 'ses_a1');
           send(200, { data: { info: item, messages: [MSG_OLD, MSG_USER, MSG_ASSISTANT, MSG_EDIT] } });
           return;
+        }
+        if (u.pathname === '/api/session/ses_a1/inbox') {
+          send(200, { data: state.inbox });
+          return;
+        }
+        if (u.pathname.startsWith('/api/session/ses_a1/inbox/')) {
+          const itemID = u.pathname.split('/').pop();
+          if (req.method === 'PATCH') {
+            const index = state.inbox.findIndex((x) => x.id === itemID);
+            if (index >= 0) {
+              try {
+                const body = JSON.parse(bodyText);
+                if (body.delivery) state.inbox[index].delivery = body.delivery;
+              } catch (_) { /* 保持原样 */ }
+            }
+            send(204);
+            return;
+          }
+          if (req.method === 'DELETE') {
+            state.inbox = state.inbox.filter((x) => x.id !== itemID);
+            send(204);
+            return;
+          }
         }
         if (u.pathname === '/api/session/ses_a1/message') {
           const body = p.get('cursor') === 'older'
@@ -629,6 +655,39 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('问询片段回同会话地址', JSON.parse(asksNext.raw).html.includes('name="next" value="/s/ses_a1?side=0"'));
     const asksEvil = await request(port, 'GET', '/s/ses_a1/asks?h=stale&next=' + encodeURIComponent('https://evil.example/'));
     ckTrue('问询片段拒绝外部地址', JSON.parse(asksEvil.raw).html.includes('name="next" value="/s/ses_a1"'));
+
+    /* 9b. 待发送队列（inbox） */
+    ckTrue('会话页显示待发送队列行', session.raw.includes('id="inbox"') && session.raw.includes('2 queued') && session.raw.includes('class="ibCount"'));
+    ckTrue('待发送行头压掉换行', session.raw.includes('<span class="ibNext"> · 接着看下 内存占用</span>'));
+    ckTrue('待发送行带待发送种类与正文', session.raw.includes('class="ib-kind">待发送') && session.raw.includes('title="接着看下\n内存占用"') && session.raw.includes('>接着看下\n内存占用</span>'));
+    ckTrue('待发送行标出排队与插话', session.raw.includes('class="ib-delivery queue">排队') && session.raw.includes('class="ib-delivery steer">插话'));
+    ckTrue('待发送行有改投递与取消', session.raw.includes('data-inbox-op="toggle"') && session.raw.includes('data-inbox-op="cancel"'));
+    ckTrue('会话页带队列指纹', /id="ocsSession"[^>]*data-ib="[0-9a-f]{16}"/.test(session.raw));
+    const inboxHash = (session.raw.match(/data-ib="([0-9a-f]{16})"/) || [])[1];
+    const liveInbox = await request(port, 'GET', '/s/ses_a1/live?since=stale');
+    ck('队列变化时轮询 200', liveInbox.status, 200);
+    const liveInboxBody = JSON.parse(liveInbox.raw);
+    ck('轮询带新队列指纹', /^[0-9a-f]{16}$/.test(liveInboxBody.ib || ''), true);
+    ckTrue('轮询片段含队列行', liveInboxBody.inbox.includes('2 queued') && liveInboxBody.inbox.includes('id="inbox"'));
+    const liveInboxSame = await request(port, 'GET', '/s/ses_a1/live?since=stale&ib=' + inboxHash);
+    ckTrue('队列未变不重传片段', JSON.parse(liveInboxSame.raw).inbox === '');
+    upstream.state.inbox = upstream.state.inbox.slice(1);
+    const liveInboxOne = await request(port, 'GET', '/s/ses_a1/live?since=stale&ib=' + inboxHash);
+    ckTrue('队列变化后重传一条', JSON.parse(liveInboxOne.raw).inbox.includes('1 queued') && !JSON.parse(liveInboxOne.raw).inbox.includes('msg_q1'));
+    const inboxPatch = await request(port, 'PATCH', '/api/session/ses_a1/inbox/msg_q2', {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ delivery: 'queue' }),
+    });
+    ck('改投递返回 204', inboxPatch.status, 204);
+    const inboxDelete = await request(port, 'DELETE', '/api/session/ses_a1/inbox/msg_q2');
+    ck('取消待发送返回 204', inboxDelete.status, 204);
+    upstream.state.inbox = [];
+    const emptyInbox = await request(port, 'GET', '/s/ses_a1');
+    ckTrue('队列为空时整块隐藏', emptyInbox.raw.includes('<div id="inbox" hidden>'));
+    upstream.state.inbox = [
+      { id: 'msg_q1', sessionID: 'ses_a1', type: 'user', delivery: 'queue', payload: { text: '接着看下\n内存占用' } },
+      { id: 'msg_q2', sessionID: 'ses_a1', type: 'user', delivery: 'steer', payload: { text: '先跑一遍测试' } },
+    ];
     ckTrue('CSP 放行同源 wasm', String(session.headers['content-security-policy']).includes("'wasm-unsafe-eval'") && String(session.headers['content-security-policy']).includes("connect-src 'self'"));
     const wasmJs = await request(port, 'GET', '/ocs_wasm.js');
     ck('wasm 胶水 200', wasmJs.status, 200);

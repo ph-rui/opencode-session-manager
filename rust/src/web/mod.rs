@@ -8,6 +8,7 @@ pub mod csrf;
 pub mod diff;
 pub mod forms;
 pub mod highlight;
+pub mod inbox;
 pub mod list_query;
 pub mod markdown;
 pub mod messages;

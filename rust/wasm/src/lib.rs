@@ -147,8 +147,9 @@ pub fn start() -> Result<(), JsValue> {
     setup_images(&win, &doc)?;
     setup_attach(&win, &doc)?;
     let live = setup_live(&win, &doc, &session)?;
-    setup_events(&win, &doc, &session, live)?;
+    setup_events(&win, &doc, &session, live.clone())?;
     setup_asks(&win, &doc, &session)?;
+    setup_inbox(&win, &doc, &session, live)?;
     Ok(())
 }
 
@@ -1373,6 +1374,9 @@ fn setup_live(
     let fp = Rc::new(RefCell::new(
         meta.get_attribute("data-fp").unwrap_or_default(),
     ));
+    let ib = Rc::new(RefCell::new(
+        meta.get_attribute("data-ib").unwrap_or_default(),
+    ));
     let n = meta
         .get_attribute("data-n")
         .unwrap_or_else(|| "50".to_string());
@@ -1394,6 +1398,7 @@ fn setup_live(
         let win = win.clone();
         let doc = doc.clone();
         let fp = fp.clone();
+        let ib = ib.clone();
         let busy = busy.clone();
         let dirty = dirty.clone();
         let last = last.clone();
@@ -1439,6 +1444,7 @@ fn setup_live(
             let win = win.clone();
             let doc = doc.clone();
             let fp = fp.clone();
+            let ib = ib.clone();
             let busy = busy.clone();
             let dirty = dirty.clone();
             let holder = holder.clone();
@@ -1449,12 +1455,15 @@ fn setup_live(
             let since = js_sys::encode_uri_component(&fp.borrow())
                 .as_string()
                 .unwrap_or_default();
+            let since_ib = js_sys::encode_uri_component(&ib.borrow())
+                .as_string()
+                .unwrap_or_default();
             let hashes = js_sys::encode_uri_component(&hashes_param(&doc))
                 .as_string()
                 .unwrap_or_default();
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!(
-                    "/s/{session}/live?since={since}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}"
+                    "/s/{session}/live?since={since}&ib={since_ib}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}"
                 );
                 if let Some((status, body)) = fetch_get(&win, &url).await {
                     if status == 200 {
@@ -1462,6 +1471,9 @@ fn setup_live(
                             if apply_live(&win, &doc, &session, &value) {
                                 if let Some(next) = value.get("fp").and_then(|v| v.as_str()) {
                                     *fp.borrow_mut() = next.to_string();
+                                }
+                                if let Some(next) = value.get("ib").and_then(|v| v.as_str()) {
+                                    *ib.borrow_mut() = next.to_string();
                                 }
                             }
                         }
@@ -1792,7 +1804,6 @@ fn setup_events(
                         | "session.moved"
                         | "session.agent.selected"
                         | "session.model.selected"
-                        | "session.inbox.updated"
                         | "session.tool.progress"
                         | "session.tool.input.delta"
                         | "session.compaction.delta"
@@ -1824,8 +1835,66 @@ async fn fetch_get(win: &Window, url: &str) -> Option<(u16, String)> {
     Some((status, text))
 }
 
+/// 待发送队列的 PATCH / DELETE：只关心是否成功，失败时页面保留原条目。
+async fn send_json(win: &Window, method: &str, url: &str, body: Option<&str>) -> Option<bool> {
+    let init = web_sys::RequestInit::new();
+    init.set_method(method);
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    if let Some(body) = body {
+        init.set_body(&JsValue::from_str(body));
+        let headers = web_sys::Headers::new().ok()?;
+        headers.set("content-type", "application/json").ok()?;
+        init.set_headers(&headers);
+    }
+    let req = web_sys::Request::new_with_str_and_init(url, &init).ok()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    let resp: web_sys::Response = value.dyn_into().ok()?;
+    Some(resp.ok())
+}
+
+/// 用轮询返回的片段替换待发送队列；`details` 的展开状态按旧节点还原，
+/// 否则条目一动（改投递 / 取消一条）整块就折回去。
+fn apply_inbox(doc: &Document, value: &serde_json::Value) {
+    let Some(html) = value.get("inbox").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if html.is_empty() {
+        return;
+    }
+    let Some(old) = doc.get_element_by_id("inbox") else {
+        return;
+    };
+    let was_open = old
+        .query_selector(".ibdock")
+        .ok()
+        .flatten()
+        .map(|dock| dock.has_attribute("open"))
+        .unwrap_or(false);
+    let Ok(holder) = doc.create_element("div") else {
+        return;
+    };
+    holder.set_inner_html(html);
+    let Some(fresh) = holder
+        .children()
+        .item(0)
+        .and_then(|node| node.dyn_into::<Element>().ok())
+    else {
+        return;
+    };
+    if was_open {
+        if let Ok(Some(dock)) = fresh.query_selector(".ibdock") {
+            let _ = dock.set_attribute("open", "");
+        }
+    }
+    let node: &web_sys::Node = fresh.unchecked_ref();
+    let _ = old.replace_with_with_node_1(node);
+}
+
 /// 返回 false 表示这一轮没重绘消息（用户选中了文字），指纹保持不变，下一轮再试。
 fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::Value) -> bool {
+    apply_inbox(doc, value);
     let running = value
         .get("running")
         .and_then(|v| v.as_bool())
@@ -2347,6 +2416,73 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         ASKS_MS,
     )?;
     tick.forget();
+    Ok(())
+}
+
+/// 待发送队列：改投递方式 / 取消。按钮由服务端片段渲染，监听挂在稳定的聊天栏上，
+/// 片段被轮询替换后不会丢。
+fn setup_inbox(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    live: Option<Rc<dyn Fn()>>,
+) -> Result<(), JsValue> {
+    let Some(chat) = doc.get_element_by_id("chatpane") else {
+        return Ok(());
+    };
+    let win = win.clone();
+    let doc = doc.clone();
+    let session = session.to_string();
+    let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        let Ok(Some(button)) = target.closest("button[data-inbox-op]") else {
+            return;
+        };
+        let Some(item) = button.closest(".inbox-item").ok().flatten() else {
+            return;
+        };
+        let id = item.get_attribute("data-inbox-id").unwrap_or_default();
+        if id.is_empty() {
+            return;
+        }
+        ev.prevent_default();
+        let op = button.get_attribute("data-inbox-op").unwrap_or_default();
+        let delivery = item.get_attribute("data-delivery").unwrap_or_default();
+        let url = format!("/api/session/{session}/inbox/{id}");
+        let win = win.clone();
+        let doc = doc.clone();
+        let live = live.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let ok = if op == "cancel" {
+                send_json(&win, "DELETE", &url, None).await
+            } else {
+                let next = if delivery == "steer" { "queue" } else { "steer" };
+                let body = format!("{{\"delivery\":\"{next}\"}}");
+                send_json(&win, "PATCH", &url, Some(&body)).await
+            };
+            match (ok, op.as_str()) {
+                (Some(true), "cancel") => show_toast(&win, &doc, "已取消该条待发送消息", "ok"),
+                (Some(true), _) => {
+                    let text = if delivery == "steer" {
+                        "投递方式已改为:排队"
+                    } else {
+                        "投递方式已改为:插话"
+                    };
+                    show_toast(&win, &doc, text, "ok");
+                }
+                (_, "cancel") => show_toast(&win, &doc, "取消失败", "bad"),
+                _ => show_toast(&win, &doc, "修改投递方式失败", "bad"),
+            }
+            // 直接拉一次增量对账：队列指纹没变也不用重建片段。
+            if let Some(live) = live {
+                live();
+            }
+        });
+    });
+    chat.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
     Ok(())
 }
 
