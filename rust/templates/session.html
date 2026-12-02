@@ -256,5 +256,6 @@
 <div id="toast" class="{% if !flash_err.is_empty() %}bad{% else %}ok{% endif %}" role="{% if !flash_err.is_empty() %}alert{% else %}status{% endif %}"{% if flash_err.is_empty() && flash_ok.is_empty() %} hidden{% endif %}>{% if !flash_err.is_empty() %}{{ flash_err }}{% else if !flash_ok.is_empty() %}{{ flash_ok }}{% endif %}</div>
 </section>
 </div>
+{% include "new_dialogs.html" %}
 {% endblock %}
 {% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}

@@ -4004,3 +4004,365 @@ body.chat-page .chat-shell {
     display: block;
   }
 }
+
+/* ---------- 新建 / 导入 / 选择目录对话框 ---------- */
+
+dialog.dlg {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  min-width: 420px;
+  max-width: min(92vw, 660px);
+}
+
+dialog.dlg::backdrop {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.dlgform {
+  padding: 16px 18px 14px;
+}
+
+.dlgform h3 {
+  margin: 0 0 14px;
+  font-size: 14px;
+}
+
+.dlg [hidden] {
+  display: none !important;
+}
+
+.fld {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fld > span {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.fld input,
+.fld select {
+  width: 100%;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.fld input:focus,
+.fld select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.fldrow {
+  display: flex;
+  gap: 10px;
+}
+
+.fldrow .fld {
+  flex: 1;
+  min-width: 0;
+}
+
+.chkfld {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chkfld input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.wtname {
+  display: flex;
+  gap: 6px;
+}
+
+.wtname input {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+}
+
+.wtname .chip {
+  flex: none;
+}
+
+.dlghint {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.dlghint code {
+  font-family: var(--mono);
+  background: var(--panel);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.dlgerr {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--bad);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.dlgacts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dirrow {
+  display: flex;
+  gap: 8px;
+}
+
+.dirrow input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.dirrow .chip {
+  flex: none;
+}
+
+.dlgbrowse {
+  width: 640px;
+}
+
+.browsebar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.browsebar .chip {
+  flex: none;
+  min-width: 40px;
+}
+
+.browsepath {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-family: var(--mono);
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.browsepath:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.browsequick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.browsequick .chip {
+  max-width: 22em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.browsequick:empty {
+  display: none;
+}
+
+.pickfilter {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-family: var(--mono);
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.pickfilter:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.browselist {
+  max-height: min(46vh, 340px);
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.browselist:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.browse-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.browse-item + .browse-item {
+  border-top: 1px solid var(--line);
+}
+
+.browse-item.active {
+  background: #eef6ff;
+}
+
+.browse-item .bi-ico {
+  flex: none;
+  width: 1.3em;
+  text-align: center;
+  color: var(--muted);
+}
+
+.browse-item .bi-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browse-item .bi-sub {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.browse-empty {
+  padding: 10px;
+  color: var(--muted);
+}
+
+.browsnew {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.browsnew input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.browsnew input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.browses {
+  align-items: center;
+}
+
+.browses .bspacer {
+  flex: 1;
+}
+
+@media (max-width: 860px), (max-height: 560px) and (pointer: coarse) {
+  dialog.dlg {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    max-width: none;
+    max-height: calc(100vh - 24px);
+  }
+
+  .dlgform {
+    padding: 14px 14px 12px;
+  }
+
+  .browselist {
+    max-height: max(120px, calc(100vh - 380px));
+  }
+
+  .browse-item {
+    padding: 11px 12px;
+  }
+}
+
+@media (max-width: 860px) and (max-height: 560px), (max-height: 560px) and (pointer: coarse) {
+  dialog.dlgbrowse {
+    height: calc(100vh - 24px);
+    max-height: calc(100vh - 24px);
+  }
+
+  .dlgbrowse .dlgform {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: auto;
+  }
+
+  .dlgbrowse .dlgform > * {
+    flex: none;
+  }
+
+  .dlgbrowse .browselist {
+    flex: 1 1 auto;
+    min-height: 32px;
+    max-height: none;
+  }
+
+  .browsequick {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .browsequick .chip {
+    flex: none;
+  }
+}

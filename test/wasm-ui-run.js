@@ -226,6 +226,58 @@ const FIXTURE_LIST = `<!doctype html>
 <script src="/ocs_wasm.js"></script>
 </body></html>`;
 
+// 新建 / 导入 / 选择目录弹窗的独立夹具：只保留这些流程要用的节点与顶栏入口。
+const FIXTURE_DLG = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>弹窗夹具</title>
+<link rel="stylesheet" href="/fixture.css"></head>
+<body class="list-page">
+<header class="topbar" id="topbar"><form method="get" action="/" class="topbar-form">
+<a class="chip primary" href="/new" id="btnNewOpen">+ 新建</a>
+<a class="chip nf" href="/new#import" id="btnImportOpen">导入</a>
+</form></header>
+<div class="home-shell" data-csrf="list-csrf">
+<aside class="home-side" aria-label="会话列表">
+<div class="side-inner"><div class="side-scroll">
+<table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th></tr></thead><tbody>
+<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td></tr>
+</tbody></table>
+</div></div>
+</aside>
+<section class="home-chat" aria-label="会话区"><p>弹窗夹具</p></section>
+</div>
+<datalist id="dirList"><option value="/tmp/proj"></option><option value="/home/tester/work"></option></datalist>
+<dialog id="dlgNew" class="dlg"><div class="dlgform">
+<h3>新建会话</h3>
+<div class="fld"><span>工程目录</span><div class="dirrow"><input id="newDir" list="dirList" placeholder="/绝对/路径" autocomplete="off"><button type="button" class="chip" id="newBrowse">浏览…</button></div></div>
+<label class="chkfld"><input type="checkbox" id="newWt"><span>在 worktree 中新建</span></label>
+<div class="fldrow" id="newWtRow" hidden><label class="fld"><span>worktree 名字</span><div class="wtname"><input id="newWtName" placeholder="留空 = 随机,如 brave-panda" autocomplete="off"><button type="button" class="chip" id="newWtGen">生成</button></div></label></div>
+<p class="dlghint" id="newWtHint" hidden>工程目录填 git 工程的源目录;会按 OpenCode 的 worktree 配置另建一个工作树,新会话开在那里。</p>
+<label class="fld"><span>标题(可空)</span><input id="newTitle" placeholder="留空则由 OpenCode 命名" autocomplete="off"></label>
+<div class="fldrow"><label class="fld"><span>智能体</span><select id="newAgent"><option value="">默认</option></select></label><label class="fld"><span>模型</span><select id="newModel"><option value="">默认</option></select></label><label class="fld" id="newVariantWrap" hidden><span>变体</span><select id="newVariant"><option value="">默认</option></select></label></div>
+<p class="dlgerr" id="newErr" hidden></p>
+<div class="dlgacts"><button type="button" class="chip" data-close>取消</button><button type="button" class="chip primary" id="newOk">创建</button></div>
+</div></dialog>
+<dialog id="dlgImport" class="dlg"><div class="dlgform">
+<h3>导入会话</h3>
+<label class="fld"><span>JSON 文件</span><input type="file" id="importFile" accept=".json,application/json"></label>
+<div class="fld"><span>目标工程目录</span><div class="dirrow"><input id="importDir" list="dirList" placeholder="留空 = 用文件里记录的目录" autocomplete="off"><button type="button" class="chip" id="importBrowse">浏览…</button></div></div>
+<p class="dlghint">接受本面板「导出」得到的文件(也可交给 <code>opencode session import</code>)。服务端会为新会话分配目录与项目,导入时<b>必须换新 ID</b>,因此文件名冲突时会自动重试。</p>
+<p class="dlgerr" id="importErr" hidden></p>
+<div class="dlgacts"><button type="button" class="chip" data-close>取消</button><button type="button" class="chip primary" id="importOk">导入</button></div>
+</div></dialog>
+<dialog id="dlgBrowse" class="dlg dlgbrowse" aria-label="选择目录"><div class="dlgform">
+<h3>选择目录</h3>
+<div class="browsebar"><button type="button" class="chip" id="browseUp" title="上一级" aria-label="上一级">↑</button><input id="browsePath" class="browsepath" autocomplete="off" spellcheck="false" placeholder="/绝对/路径"></div>
+<div class="browsequick" id="browseQuick" aria-label="快捷入口"></div>
+<input id="browseFilter" class="pickfilter" type="text" autocomplete="off" placeholder="筛选目录…">
+<div id="browseList" class="browselist" role="listbox" aria-label="子目录" tabindex="-1"></div>
+<p class="dlgerr" id="browseErr" hidden></p>
+<div class="browsnew" id="browseNewRow" hidden><input id="browseNewName" placeholder="新文件夹名字" autocomplete="off"><button type="button" class="chip primary" id="browseNewOk">创建</button><button type="button" class="chip" id="browseNewCancel">取消</button></div>
+<div class="dlgacts browses"><button type="button" class="chip" id="browseNewFolder">新建文件夹</button><span class="bspacer"></span><button type="button" class="chip" data-close>取消</button><button type="button" class="chip primary" id="browsePick">选择此目录</button></div>
+</div></dialog>
+<script src="/ocs_wasm.js"></script>
+</body></html>`;
+
 function serveFixture() {
   const wasmJs = fs.readFileSync(path.join(STATIC, 'ocs_wasm.js'));
   const wasmBin = fs.readFileSync(path.join(STATIC, 'ocs_wasm_bg.wasm'));
@@ -239,6 +291,9 @@ function serveFixture() {
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
   let actionRequests = [];
+  // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
+  let dlgFailCreate = false;
+  let dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
   let sentHtml = '';
@@ -514,6 +569,103 @@ function serveFixture() {
           res.end();
         });
         return;
+      }
+      if (url.pathname === '/__health') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ ok: true, home: '/home/tester' }));
+      }
+      if (url.pathname === '/api/agent') {
+        dlgBodies.fs.push({ agent: url.search });
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          data: [
+            { id: 'build', name: 'Build', mode: 'primary' },
+            { id: 'plan', name: 'Plan', mode: 'primary' },
+            { id: 'hidden-one', name: '隐藏', hidden: true },
+            { id: 'sub-one', name: '子智能体', mode: 'subagent' },
+          ],
+        }));
+      }
+      if (url.pathname === '/api/model') {
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          data: [
+            { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', enabled: true, variants: [{ id: 'low' }, { id: 'high' }] },
+            { providerID: 'openai', modelID: 'gpt-x', name: 'GPT X', enabled: true },
+            { providerID: 'openai', modelID: 'embed', name: 'Embed', enabled: true, type: 'embedding' },
+            { providerID: 'openai', modelID: 'off', name: 'Off', enabled: false },
+          ],
+        }));
+      }
+      if (url.pathname === '/api/fs/list') {
+        const dir = url.searchParams.get('location[directory]') || '';
+        dlgBodies.fs.push({ dir });
+        const map = {
+          '/': ['tmp/', 'home/'],
+          '/tmp/proj': ['alpha/', 'beta10/', 'beta2/', '.hidden/', 'file.txt'],
+          '/tmp/proj/alpha': ['child/'],
+        };
+        const data = (map[dir] || []).map((path) => ({
+          path,
+          type: path.endsWith('/') ? 'directory' : 'file',
+        }));
+        return ok('application/json; charset=utf-8', JSON.stringify({ location: { directory: dir }, data }));
+      }
+      if (url.pathname === '/__fs/mkdir' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          dlgBodies.mkdir.push(body);
+          ok('application/json; charset=utf-8', JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      if (url.pathname === '/api/location') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ project: { id: 'proj_1' } }));
+      }
+      if (url.pathname === '/api/worktree' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          dlgBodies.worktree.push(body);
+          let name = '';
+          try { name = JSON.parse(body).name || ''; } catch (_) { /* 保持空 */ }
+          ok('application/json; charset=utf-8', JSON.stringify({ directory: '/tmp/proj/.wt/' + name }));
+        });
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          dlgBodies.session.push(body);
+          if (dlgFailCreate) {
+            res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify({ message: '创建被拒绝' }));
+          }
+          ok('application/json; charset=utf-8', JSON.stringify({ data: { id: 'ses_created', title: '新会话' } }));
+        });
+        return;
+      }
+      if (url.pathname === '/api/experimental/session/import' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          dlgBodies.import.push(body);
+          ok('application/json; charset=utf-8', JSON.stringify({ data: { id: 'ses_imported', title: '导入会话' } }));
+        });
+        return;
+      }
+      if (url.pathname === '/debug/dlg') {
+        if (url.searchParams.has('fail')) dlgFailCreate = url.searchParams.get('fail') === '1';
+        if (url.searchParams.has('reset')) {
+          dlgFailCreate = false;
+          dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify({ fail: dlgFailCreate, ...dlgBodies }));
+      }
+      if (url.pathname === '/dlg') {
+        return ok('text/html; charset=utf-8', FIXTURE_DLG);
+      }
+      if (url.pathname === '/s/ses_created' || url.pathname === '/s/ses_imported') {
+        return ok('text/html; charset=utf-8', '<!doctype html><html><head><meta charset="utf-8"><title>目标会话</title></head><body><p id="target">' + url.pathname + '</p></body></html>');
       }
       if (url.pathname === '/list') {
         return ok('text/html; charset=utf-8', FIXTURE_LIST);
@@ -1729,9 +1881,133 @@ async function startChrome() {
       '补出的思考');
     await evalv(`sessionStorage.removeItem('ocs.reason.ses_test')`);
 
+    /* 11e. 新建 / 导入 / 选择目录弹窗（独立夹具） */
+    const openDlgPage = async (path) => {
+      await send('Page.navigate', { url: base + path });
+      await sleep(300);
+      await waitFor(`document.documentElement.getAttribute('data-newdlg') === '1'`, 5000);
+    };
+
+    await openDlgPage('/dlg');
+    ckTrue('弹窗夹具三个对话框都在', await evalv(`!!(document.getElementById('dlgNew') && document.getElementById('dlgImport') && document.getElementById('dlgBrowse'))`));
+
+    /* 导入：未选文件时给出提示；选好文件后提交新 ID、messages 与目标目录 */
+    await evalv(`document.getElementById('btnImportOpen').click()`);
+    await sleep(120);
+    ck('列表页导入入口不跳页', await evalv(`location.pathname`), '/dlg');
+    ck('导入弹窗打开', await evalv(`document.getElementById('dlgImport').open`), true);
+    await evalv(`document.getElementById('importOk').click()`);
+    await sleep(120);
+    ck('未选文件提示', await evalv(`document.getElementById('importErr').textContent`), '请选择要导入的 JSON 文件');
+    await evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([JSON.stringify({ info: { id: 'ses_old', directory: '/from/file' }, messages: [{ id: 'm1', role: 'user' }] })], 's.json', { type: 'application/json' }));
+      const input = document.getElementById('importFile');
+      input.files = dt.files;
+      document.getElementById('importDir').value = '/tmp/proj';
+      document.getElementById('importOk').click();
+    })()`);
+    ckTrue('导入成功后跳到会话页', await waitFor(`location.pathname === '/s/ses_imported'`, 8000));
+    const imported = await evalv(`fetch('/debug/dlg').then((r) => r.json())`);
+    const importBody = imported.import.length ? JSON.parse(imported.import[0]) : {};
+    ckTrue('导入时换新会话 ID', /^ses_[a-z0-9]{24}$/.test((importBody.info || {}).id || ''), (importBody.info || {}).id);
+    ck('导入保留消息', (importBody.messages || []).length, 1);
+    ck('导入带上目标目录', (importBody.location || {}).directory, '/tmp/proj');
+
+    /* 新建：默认目录、动态智能体/模型、变体、目录浏览与新建文件夹 */
+    await openDlgPage('/dlg');
+    await evalv(`document.getElementById('btnNewOpen').click()`);
+    await sleep(120);
+    ck('列表页新建入口不跳页', await evalv(`location.pathname`), '/dlg');
+    ck('新建弹窗打开', await evalv(`document.getElementById('dlgNew').open`), true);
+    ck('新建默认目录取列表首行', await evalv(`document.getElementById('newDir').value`), '/tmp/proj');
+    ckTrue('智能体与模型异步加载', await waitFor(`document.getElementById('newAgent').options.length > 1 && document.getElementById('newModel').options.length > 1`, 5000));
+    const meta = await evalv(`({
+      agents: [...document.querySelectorAll('#newAgent option')].map((o) => o.value),
+      models: [...document.querySelectorAll('#newModel option')].map((o) => o.value),
+      groups: [...document.querySelectorAll('#newModel optgroup')].map((o) => o.label),
+    })`);
+    ck('智能体排除隐藏与子智能体', meta.agents, ['', 'build', 'plan']);
+    ckTrue('模型排除停用的', !meta.models.includes('openai/off'), meta.models);
+    ckTrue('模型保留非聊天类型（与 JS 版一致）', meta.models.includes('openai/embed'), meta.models);
+    ck('模型按提供方分组', meta.groups, ['anthropic', 'openai']);
+    await evalv(`(() => { const m = document.getElementById('newModel'); m.value = 'anthropic/claude-x'; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(80);
+    ckTrue('选中带变体的模型显示变体', !(await evalv(`document.getElementById('newVariantWrap').hidden`)));
+    ck('变体选项来自模型', await evalv(`[...document.querySelectorAll('#newVariant option')].map((o) => o.value)`), ['', 'low', 'high']);
+    await evalv(`(() => { const m = document.getElementById('newModel'); m.value = 'openai/gpt-x'; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(80);
+    ckTrue('切到无变体模型后收起变体', await evalv(`document.getElementById('newVariantWrap').hidden`));
+
+    await evalv(`document.getElementById('newBrowse').click()`);
+    ckTrue('目录浏览打开并列出子目录', await waitFor(`document.querySelectorAll('#browseList .browse-item').length >= 4`, 5000));
+    ck('浏览起点取输入框目录', await evalv(`document.getElementById('browsePath').value`), '/tmp/proj');
+    const browseNames = await evalv(`[...document.querySelectorAll('#browseList .bi-name')].map((x) => x.textContent)`);
+    ck('目录列表去掉隐藏项与文件并按数字排序', browseNames, ['..', 'alpha', 'beta2', 'beta10']);
+    const quick = await evalv(`[...document.querySelectorAll('#browseQuick button')].map((b) => b.dataset.path)`);
+    ckTrue('快捷入口含主目录与根目录', quick[0] === '/home/tester' && quick[1] === '/', quick);
+
+    await evalv(`(() => { const f = document.getElementById('browseFilter'); f.value = 'beta'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ck('筛选只留匹配目录', await evalv(`[...document.querySelectorAll('#browseList .bi-name')].map((x) => x.textContent)`), ['..', 'beta2', 'beta10']);
+    await evalv(`(() => { const f = document.getElementById('browseFilter'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evalv(`(() => { const row = [...document.querySelectorAll('#browseList .browse-item')].find((r) => r.textContent.includes('alpha')); row.click(); })()`);
+    ckTrue('点目录进入下一级', await waitFor(`document.getElementById('browsePath').value === '/tmp/proj/alpha'`, 5000));
+    await evalv(`document.getElementById('browseUp').click()`);
+    ckTrue('上一级回到父目录', await waitFor(`document.getElementById('browsePath').value === '/tmp/proj'`, 5000));
+    await evalv(`document.getElementById('browseNewFolder').click()`);
+    ckTrue('新建文件夹行展开', !(await evalv(`document.getElementById('browseNewRow').hidden`)));
+    await evalv(`(() => { const n = document.getElementById('browseNewName'); n.value = 'made'; document.getElementById('browseNewOk').click(); })()`);
+    ckTrue('新建文件夹后进入新目录', await waitFor(`document.getElementById('browsePath').value === '/tmp/proj/made'`, 5000));
+    const mkdirBody = await evalv(`fetch('/debug/dlg').then((r) => r.json()).then((j) => j.mkdir[0])`);
+    ck('新建文件夹提交绝对路径', mkdirBody && JSON.parse(mkdirBody).path, '/tmp/proj/made');
+    await evalv(`document.getElementById('browsePick').click()`);
+    await sleep(150);
+    ck('选择此目录回填新建', await evalv(`document.getElementById('newDir').value`), '/tmp/proj/made');
+    ck('选择后关闭浏览弹窗', await evalv(`document.getElementById('dlgBrowse').open`), false);
+
+    await evalv(`(() => { const wt = document.getElementById('newWt'); wt.checked = true; wt.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    ckTrue('勾选 worktree 显示名字行与提示', !(await evalv(`document.getElementById('newWtRow').hidden`)) && !(await evalv(`document.getElementById('newWtHint').hidden`)));
+    ckTrue('勾选 worktree 自动生成名字', /^[a-z]+-[a-z]+$/.test(await evalv(`document.getElementById('newWtName').value`)));
+
+    /* 创建失败留在弹窗；成功后按 worktree 目录建会话 */
+    await evalv(`fetch('/debug/dlg?fail=1').then(() => true)`);
+    await evalv(`(() => { const el = document.getElementById('newDir'); el.value = '/tmp/proj'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(500);
+    await evalv(`document.getElementById('newOk').click()`);
+    ckTrue('创建失败留在弹窗', await waitFor(`!document.getElementById('newErr').hidden`, 5000));
+    ck('创建失败显示上游原因', await evalv(`document.getElementById('newErr').textContent`), '创建失败:创建被拒绝');
+    ck('失败后仍停在列表页', await evalv(`location.pathname`), '/dlg');
+    ck('失败后弹窗仍打开', await evalv(`document.getElementById('dlgNew').open`), true);
+
+    await evalv(`fetch('/debug/dlg?fail=0').then(() => true)`);
+    await evalv(`(() => {
+      const name = document.getElementById('newWtName');
+      name.value = 'Test Tree';
+      document.getElementById('newTitle').value = '弹窗创建';
+      const a = document.getElementById('newAgent'); a.value = 'build';
+      const m = document.getElementById('newModel'); m.value = 'anthropic/claude-x'; m.dispatchEvent(new Event('change', { bubbles: true }));
+      const v = document.getElementById('newVariant'); v.value = 'high';
+      document.getElementById('newOk').click();
+    })()`);
+    ckTrue('创建成功跳到会话页', await waitFor(`location.pathname === '/s/ses_created'`, 10000));
+    const created = await evalv(`fetch('/debug/dlg').then((r) => r.json())`);
+    const wtBody = created.worktree.length ? JSON.parse(created.worktree[created.worktree.length - 1]) : {};
+    ck('worktree 提交工程 ID', wtBody.projectID, 'proj_1');
+    ck('worktree 名字规范化', wtBody.name, 'test-tree');
+    const sessionBodies = created.session.map((b) => JSON.parse(b));
+    const okBody = sessionBodies.find((b) => (b.location || {}).directory === '/tmp/proj/.wt/test-tree') || {};
+    ck('新会话建在 worktree 目录', (okBody.location || {}).directory, '/tmp/proj/.wt/test-tree');
+    ck('新会话带标题', okBody.title, '弹窗创建');
+    ck('新会话带智能体', okBody.agent, 'build');
+    ck('新会话模型提供方', (okBody.model || {}).providerID, 'anthropic');
+    ck('新会话模型 ID', (okBody.model || {}).id, 'claude-x');
+    ck('新会话模型变体', (okBody.model || {}).variant, 'high');
+
     /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
-      || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'));
+      || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'
+        && !(String((e.params.entry || {}).url || '').endsWith('/api/session')
+          && String((e.params.entry || {}).text || '').includes('400'))));
     ck('页面无脚本异常', errors, []);
   } finally {
     if (chrome) chrome.close();

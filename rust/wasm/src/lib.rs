@@ -4,6 +4,7 @@
 //! SSR 模板里的 id 查找；找不到就安静退出，保证无脚本/旧页面不受影响。
 
 mod logic;
+mod newdlg;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -461,6 +462,7 @@ pub fn start() -> Result<(), JsValue> {
         setup_toast(&win, &doc)?;
         setup_tabs(&win, &doc, "")?;
         setup_row_menu(&win, &doc)?;
+        newdlg::setup(&win, &doc)?;
         return Ok(());
     }
     mount_session(&win, &doc)?;
@@ -506,6 +508,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_inbox(win, doc, &session, live.clone())?;
     setup_interrupt_keys(win, doc, &session, live)?;
     setup_details_url(win, doc);
+    newdlg::setup(win, doc)?;
     // 首帧由服务端按参数画出布局；对话框与图片预览在挂载后按地址栏补开。
     sync_url_state(win, doc);
     Ok(())

@@ -581,6 +581,17 @@ async function waitReady(port, proc, timeoutMs) {
     // 新建在窄屏也常驻，不进「筛选」抽屉，所以不带 nf。
     ckTrue('顶栏有新建入口', home.raw.includes('class="chip primary" href="/new"'));
     ckTrue('顶栏有导入与刷新', home.raw.includes('href="/new#import"') && home.raw.includes('title="重新拉取会话列表"'));
+    ckTrue('顶栏新建与导入可被脚本接管', home.raw.includes('id="btnNewOpen"') && home.raw.includes('id="btnImportOpen"'));
+    ckTrue('列表页内嵌新建与导入弹窗',
+      home.raw.includes('<dialog id="dlgNew"') && home.raw.includes('<dialog id="dlgImport"') && home.raw.includes('<dialog id="dlgBrowse"'));
+    ckTrue('新建弹窗字段齐全',
+      ['id="newDir"', 'id="newBrowse"', 'id="newWt"', 'id="newWtName"', 'id="newWtGen"', 'id="newTitle"', 'id="newAgent"', 'id="newModel"', 'id="newVariant"', 'id="newOk"']
+        .every((needle) => home.raw.includes(needle)));
+    ckTrue('目录弹窗字段齐全',
+      ['id="browseUp"', 'id="browsePath"', 'id="browseQuick"', 'id="browseFilter"', 'id="browseList"', 'id="browseNewFolder"', 'id="browseNewName"', 'id="browsePick"']
+        .every((needle) => home.raw.includes(needle)));
+    ckTrue('导入弹窗字段齐全',
+      ['id="importFile"', 'id="importDir"', 'id="importBrowse"', 'id="importOk"'].every((needle) => home.raw.includes(needle)));
     ckTrue('顶栏目录下拉含 Alpha 目录', home.raw.includes('<option value="/proj/a"'));
     ckTrue('顶栏计数文案', home.raw.includes('共') && home.raw.includes('个会话'));
     ckTrue('顶栏有连接状态', home.raw.includes('id="status"') && /class="status (ok|bad)"/.test(home.raw));
@@ -747,6 +758,8 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 10. 消息渲染 */
     const convo = await request(port, 'GET', '/s/ses_a1');
+    ckTrue('会话页同样内嵌新建与导入弹窗', convo.raw.includes('<dialog id="dlgNew"') && convo.raw.includes('<dialog id="dlgImport"') && convo.raw.includes('<dialog id="dlgBrowse"'));
+    ckTrue('会话页顶栏入口可被脚本接管', convo.raw.includes('id="btnNewOpen"') && convo.raw.includes('id="btnImportOpen"'));
     ck('带消息的会话页 200', convo.status, 200);
     ckTrue('按时间顺序:用户在前', convo.raw.indexOf('class="msg user"') < convo.raw.indexOf('class="msg assistant"'));
     ckTrue('用户正文按纯文本转义', convo.raw.includes('帮我看看 **这个** 目录'));

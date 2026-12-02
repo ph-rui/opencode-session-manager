@@ -1,0 +1,85 @@
+<datalist id="dirList">
+{% for d in filter_dirs %}<option value="{{ d.name }}"></option>
+{% endfor %}
+</datalist>
+
+<dialog id="dlgNew" class="dlg">
+<div class="dlgform">
+<h3>新建会话</h3>
+<div class="fld"><span>工程目录</span>
+<div class="dirrow">
+<input id="newDir" list="dirList" placeholder="/绝对/路径" autocomplete="off">
+<button type="button" class="chip" id="newBrowse" title="浏览文件系统">浏览…</button>
+</div>
+</div>
+<label class="chkfld"><input type="checkbox" id="newWt"><span>在 worktree 中新建</span></label>
+<div class="fldrow" id="newWtRow" hidden>
+<label class="fld"><span>worktree 名字</span>
+<div class="wtname">
+<input id="newWtName" placeholder="留空 = 随机,如 brave-panda" autocomplete="off">
+<button type="button" class="chip" id="newWtGen">生成</button>
+</div>
+</label>
+</div>
+<p class="dlghint" id="newWtHint" hidden>工程目录填 git 工程的源目录;会按 OpenCode 的 worktree 配置另建一个工作树,新会话开在那里。</p>
+<label class="fld"><span>标题(可空)</span>
+<input id="newTitle" placeholder="留空则由 OpenCode 命名" autocomplete="off">
+</label>
+<div class="fldrow">
+<label class="fld"><span>智能体</span><select id="newAgent"><option value="">默认</option></select></label>
+<label class="fld"><span>模型</span><select id="newModel"><option value="">默认</option></select></label>
+<label class="fld" id="newVariantWrap" hidden><span>变体</span><select id="newVariant"><option value="">默认</option></select></label>
+</div>
+<p class="dlgerr" id="newErr" hidden></p>
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="button" class="chip primary" id="newOk">创建</button>
+</div>
+</div>
+</dialog>
+
+<dialog id="dlgImport" class="dlg">
+<div class="dlgform">
+<h3>导入会话</h3>
+<label class="fld"><span>JSON 文件</span>
+<input type="file" id="importFile" accept=".json,application/json">
+</label>
+<div class="fld"><span>目标工程目录</span>
+<div class="dirrow">
+<input id="importDir" list="dirList" placeholder="留空 = 用文件里记录的目录" autocomplete="off">
+<button type="button" class="chip" id="importBrowse" title="浏览文件系统">浏览…</button>
+</div>
+</div>
+<p class="dlghint">接受本面板「导出」得到的文件(也可交给 <code>opencode session import</code>)。服务端会为新会话分配目录与项目,导入时<b>必须换新 ID</b>,因此文件名冲突时会自动重试。</p>
+<p class="dlgerr" id="importErr" hidden></p>
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="button" class="chip primary" id="importOk">导入</button>
+</div>
+</div>
+</dialog>
+
+<dialog id="dlgBrowse" class="dlg dlgbrowse" aria-label="选择目录">
+<div class="dlgform">
+<h3>选择目录</h3>
+<div class="browsebar">
+<button type="button" class="chip" id="browseUp" title="上一级" aria-label="上一级">↑</button>
+<input id="browsePath" class="browsepath" autocomplete="off" spellcheck="false" placeholder="/绝对/路径">
+</div>
+<div class="browsequick" id="browseQuick" aria-label="快捷入口"></div>
+<input id="browseFilter" class="pickfilter" type="text" autocomplete="off" placeholder="筛选目录…">
+<div id="browseList" class="browselist" role="listbox" aria-label="子目录" tabindex="-1"></div>
+<p class="dlgerr" id="browseErr" hidden></p>
+<div class="browsnew" id="browseNewRow" hidden>
+<input id="browseNewName" placeholder="新文件夹名字" autocomplete="off">
+<button type="button" class="chip primary" id="browseNewOk">创建</button>
+<button type="button" class="chip" id="browseNewCancel">取消</button>
+</div>
+<div class="dlgacts browses">
+<button type="button" class="chip" id="browseNewFolder">新建文件夹</button>
+<span class="bspacer"></span>
+<button type="button" class="chip" data-close>取消</button>
+<button type="button" class="chip primary" id="browsePick">选择此目录</button>
+</div>
+</div>
+</dialog>

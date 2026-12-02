@@ -49,6 +49,12 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 - 导出:`/s/{id}/export.md`、`.json`
 - 应答:`GET/POST /s/{id}/form`、`/permission`
 - 管理:`/new`、`/worktrees`、`/status`、`/mcps`、`/skills`、`/commands`、`/settings`
+- 列表页与会话页顶栏的「+ 新建」「导入」打开同页 `<dialog>`,不再离开当前页面;
+  `/new` 保留为无脚本与直链访问的回退页面。新建弹窗按目录加载智能体与模型
+  (`/api/agent`、`/api/model`,都带 `location[directory]`),可勾选 worktree
+  (先 `/api/location` 取工程,再 `POST /api/worktree`,会话建在返回的目录);
+  目录浏览走同源代理 `/api/fs/list`,新建文件夹走 `/__fs/mkdir`;导入直接调
+  `/api/experimental/session/import`,ID 冲突返回 409 时换新 ID 最多重试三次。
 - 更新:`POST /update`(后台执行,完成后刷新本页)、`POST /update/later`(记住跳过的版本)
 - 偏好:`POST /prefs/thinking`
 
