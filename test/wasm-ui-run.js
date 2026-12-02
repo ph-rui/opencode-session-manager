@@ -176,7 +176,7 @@ ${SIDE_ROWS}
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
 <label class="attach" hidden>📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
-<button type="submit">发送</button>
+<button type="submit" class="send-btn">发送</button>
 <div class="attach-list" id="attachList" aria-live="polite"></div>
 </form>
 <div class="progress" id="progress"><span class="pbar"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
@@ -239,6 +239,9 @@ function serveFixture() {
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
   let actionRequests = [];
+  // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
+  let sendCount = 0;
+  let sentHtml = '';
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -333,6 +336,32 @@ function serveFixture() {
         res.on('close', () => timers.forEach(clearTimeout));
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/send') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          const text = body.toString('utf8');
+          const match = /name="text"\r?\n\r?\n([\s\S]*?)\r?\n--/.exec(text);
+          const sent = match ? match[1].trim() : '发送内容';
+          sendCount += 1;
+          if (sent.includes('fail-me')) {
+            return setTimeout(() => {
+              res.writeHead(303, { location: '/s/ses_test?err=' + encodeURIComponent('发送失败：测试原因'), 'cache-control': 'no-store' });
+              res.end();
+            }, 300);
+          }
+          const escape = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          sentHtml = '<article class="msg user" id="msg_sent" data-h="sent"><div class="turn-head"><span class="marker">❯</span><span class="who">你</span></div><div class="content">' + escape(sent) + '</div></article>';
+          setTimeout(() => {
+            res.writeHead(303, { location: '/?ok=' + encodeURIComponent('已发送'), 'cache-control': 'no-store' });
+            res.end();
+          }, 400);
+        });
+        return;
+      }
+      if (url.pathname === '/debug/sends' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount }));
+      }
       if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move)$/.test(url.pathname)) {
         let body = '';
         req.on('data', (c) => (body += c));
@@ -398,6 +427,22 @@ function serveFixture() {
         const since = url.searchParams.get('since') || '';
         const ib = url.searchParams.get('ib') || '';
         const hashes = url.searchParams.get('hashes') || '';
+        // 发送成功后第一次轮询：把刚发的用户消息补进来，待发送气泡据此退场。
+        if (sentHtml && since === 'fixture-fp') {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({
+            fp: 'sent-fp',
+            state_text: '空闲',
+            state_class: '',
+            running: false,
+            retrying: false,
+            updated: '刚刚',
+            drop: [],
+            html: sentHtml,
+            ib: inboxVersion,
+            inbox: '',
+          }));
+        }
         // 工具正式 part 在这时落盘：用它替换临时行，并检查不会同时留下两行。
         if (toolReady && ib === inboxVersion && hashes.includes('msg_tool.live')) {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -473,8 +518,13 @@ function serveFixture() {
         return ok('text/html; charset=utf-8', FIXTURE_LIST);
       }
       if (url.pathname === '/') {
-        resetInbox();
-        cmdRequests = [];
+        // 发送后的 303 会带 ?ok=/?err= 回到这里，不能把那一次请求的记录清掉。
+        if (!url.searchParams.has('ok') && !url.searchParams.has('err')) {
+          resetInbox();
+          cmdRequests = [];
+          sendCount = 0;
+          sentHtml = '';
+        }
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
@@ -717,6 +767,62 @@ async function startChrome() {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', modifiers: 8, windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
     await sleep(300);
     ck('Shift+Enter 不提交', await evalv(`window.__submitted`), 0);
+
+    /* 5b. 发送：按下即清空并先显示消息 */
+    await open(base + '/');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.focus();
+      i.value = '即时发送';
+      i.setSelectionRange(4, 4);
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(80);
+    ck('按下发送后输入框立即清空', await evalv(`document.querySelector('#input').value`), '');
+    ckTrue('发送中气泡立即出现', await evalv(`!!document.querySelector('article.msg.user.pending-send')`));
+    ck('气泡先显示正文', await evalv(`document.querySelector('article.msg.user.pending-send .content').textContent`), '即时发送');
+    ck('发送中按钮不可点', await evalv(`document.querySelector('.send-btn').disabled`), true);
+    ck('发送中按钮文案', await evalv(`document.querySelector('.send-btn').textContent.trim()`), '发送中…');
+    ckTrue('真实消息随后到达', await waitFor(`!!document.querySelector('#msg_sent')`, 5000));
+    ck('真实消息替换气泡', await evalv(`document.querySelectorAll('article.pending-send').length`), 0);
+    ck('发送成功提示', await evalv(`document.querySelector('#toast').textContent`), '已发送');
+    ck('发送按钮恢复', await evalv(`document.querySelector('.send-btn').disabled`), false);
+    ck('发送按钮文案恢复', await evalv(`document.querySelector('.send-btn').textContent.trim()`), '发送');
+    ck('只提交一次', await evalv(`fetch('/debug/sends').then((r) => r.json()).then((v) => v.count)`), 1);
+
+    // 连点两下 Enter 也只提交一次。
+    await open(base + '/');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.focus();
+      i.value = '连点';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      i.dispatchEvent(enter);
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(1200);
+    ck('连点只提交一次', await evalv(`fetch('/debug/sends').then((r) => r.json()).then((v) => v.count)`), 1);
+
+    // 失败：气泡退场，正文与草稿回到输入框。
+    await open(base + '/');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.focus();
+      i.value = 'fail-me';
+      i.setSelectionRange(7, 7);
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(80);
+    ckTrue('失败前也先显示气泡', await evalv(`!!document.querySelector('article.msg.user.pending-send')`));
+    await waitFor(`document.querySelector('#input').value === 'fail-me'`, 5000);
+    ck('失败后正文恢复', await evalv(`document.querySelector('#input').value`), 'fail-me');
+    ck('失败后气泡移除', await evalv(`document.querySelectorAll('article.pending-send').length`), 0);
+    ckTrue('失败提示带服务端原因', await evalv(`document.querySelector('#toast').textContent.includes('测试原因')`));
+    ck('失败后草稿保留', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}')).ses_test || ''`), 'fail-me');
+    ck('失败后按钮恢复', await evalv(`document.querySelector('.send-btn').disabled`), false);
 
     /* 6. 提示条 */
     await open(base + '/?ok=' + encodeURIComponent('已发送'));
@@ -1181,6 +1287,26 @@ async function startChrome() {
     await open(base + '/s/ses_test?ok=' + encodeURIComponent('已发送'));
     ck('发送成功后草稿被清掉', await evalv(`document.querySelector('#input').value`), '');
     ck('发送成功后存储里也没了', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}')).ses_test || ''`), '');
+    // 成功参数只能消费一次：留在地址里会让之后每次回到本页都清掉新草稿。
+    ck('成功参数已从地址栏移除', await evalv(`location.search.includes('ok=')`), false);
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.value = '成功之后的新草稿';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(80);
+    await evalv(`document.querySelector('.tab[data-id="ses_1"] .tabmain').click()`);
+    ckTrue('带成功参数切走', await waitFor(`location.pathname === '/s/ses_1'`, 5000));
+    await evalv(`window.__mark = 4`);
+    await evalv(`document.querySelector('.row-link[href="/s/ses_test"]').click()`);
+    ckTrue('切回带成功参数的会话', await waitFor(`location.pathname === '/s/ses_test' && window.__mark === 4`, 5000));
+    ck('成功之后的新草稿切回来仍在', await evalv(`document.querySelector('#input').value`), '成功之后的新草稿');
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.focus();
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
+    })()`);
+    ck('清理测试草稿', await evalv(`(JSON.parse(sessionStorage.getItem('ocs.drafts') || '{}')).ses_test || ''`), '');
     // 发送失败（?err=）时正文必须留着，别让用户重打一遍。
     await open(base + '/');
     await evalv(`(() => {

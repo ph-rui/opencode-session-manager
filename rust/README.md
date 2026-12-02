@@ -61,9 +61,13 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 流程切换,并保留左栏自身的滚动位置。
 
 输入框正文按会话存进 sessionStorage(`ocs.drafts`,最多 20 条,不含附件),切标签、
-点左栏、刷新都会填回来;发送成功(`?ok=已发送/已排队`)后清掉,发送失败(`?err=`)
-则保留。Esc 连按两下中断当前回合:第一下上膛(5 秒内有效),第二下调用中断接口,
-再把队列里 `delivery=queue` 的正文改成插话接着发。
+点左栏、刷新都会填回来。发送走脚本接管的 fetch 通道:按下 Enter 或「发送」后立刻清空
+输入框、贴底插入一条带「发送中」标记的用户气泡,发送按钮置灰;请求成功提示「已发送 /
+已排队」并触发一次 `/live` 刷新,真实消息到达后按正文替换气泡,失败则移除气泡、把正文
+与草稿放回输入框并提示服务端原因。同一时间只允许一笔发送,连按不会重复提交。成功提示
+参数(`?ok=已发送/已排队`)只在整页渲染时消费一次并从地址栏移除,避免之后回到同一地址
+把新写的草稿又清掉;发送失败(`?err=`)保留正文。Esc 连按两下中断当前回合:第一下上膛
+(5 秒内有效),第二下调用中断接口,再把队列里 `delivery=queue` 的正文改成插话接着发。
 
 命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;列表合并工程命令
 (`/api/command`,按目录缓存)与内置面板命令,同名以服务端为准,最多 12 条,↑↓ 移动、
@@ -95,7 +99,9 @@ Enter/Tab 选中、Esc 只关面板不中断。服务端命令走 `/api/session/
 桌面 / 手机各记一份（`ocs.composerHidden` / `ocs.composerHiddenNarrow`），
 没设过时手机默认收起成细边、桌面默认展开。
 
-所有写操作走表单 POST + CSRF + 同源校验;样式集中在 `/ssr.css`。列表与会话页只加载
+所有写操作走表单 POST + CSRF + 同源校验;样式集中在 `/ssr.css`,配色、字体与字号基准
+沿用 JS 版 `public/styles.css`(白底、`#007acc` 强调色、`#f3f3f3` 面板、会话区
+14px/1.6 等宽字体),两版并排查看时观感一致;当前只提供浅色主题。列表与会话页只加载
 一个同源脚本 `/ocs_wasm.js`,负责顶栏即时筛选、分栏拖拽、Enter 发送、粘贴/拖放附件、
 滚动位置记忆、会话标签栏、输入区收起、图片放大预览、运行状态刷新与右上角提示条。
 运行状态刷新以 `EventSource('/api/event')` 的文本/推理增量直接追加到消息区,结构变化再拉
@@ -204,11 +210,11 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 117 项纯逻辑单测
-(cd wasm && cargo test)                             # 9 项交互逻辑单测
+cargo test                                          # 135 项纯逻辑单测
+(cd wasm && cargo test)                             # 11 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 33 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 382 / 0
-node ../test/wasm-ui-run.js                         # 71 / 0(无头 Chromium)
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 425 / 0
+node ../test/wasm-ui-run.js                         # 296 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -227,7 +233,9 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 SSE 文本/思考增量写入、对账替换后保留已流出的正文,以及轮询换消息。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
 与「关闭其他标签」。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
-的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。
+的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:
+按下后输入框立即清空、待发送气泡与按钮状态、成功提示与按钮恢复、失败后正文与草稿回填、
+连按只提交一次;草稿用例还覆盖「成功参数消费一次后切走再回来仍保留新草稿」。
 
 `/ocs_wasm.js` 与 `/ocs_wasm_bg.wasm` 已生成并提交在 `static/` 下,`cargo build` 不依赖
 `wasm-pack`。改动 `wasm/src/` 后重新生成:

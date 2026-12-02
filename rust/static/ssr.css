@@ -1,35 +1,20 @@
 :root {
-  color-scheme: light dark;
-  --bg: #f6f7f9;
-  --fg: #1c1f24;
-  --muted: #5b6472;
+  /* 与 JS 版 public/styles.css 同一套配色与字号基准。 */
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #333333;
+  --muted: #6f6f6f;
   --card: #ffffff;
-  --line: #dfe3e9;
-  --accent: #2f6fed;
-  --ok: #1f7a4d;
-  --bad: #b3261e;
+  --panel: #f3f3f3;
+  --line: #dcdcdc;
+  --accent: #007acc;
+  --ok: #388a34;
+  --bad: #e51400;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
-  --syn-com: #6b7280;
-  --syn-str: #9a5b13;
-  --syn-num: #1d5fbf;
-  --syn-kw: #8b2fa8;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #16181d;
-    --fg: #e6e8ec;
-    --muted: #9aa3b2;
-    --card: #1e2128;
-    --line: #2f3440;
-    --accent: #6f9cff;
-    --ok: #57c48c;
-    --bad: #ff8a80;
-    --syn-com: #8b93a3;
-    --syn-str: #d6a45f;
-    --syn-num: #7fb0ff;
-    --syn-kw: #d79ae8;
-  }
+  --syn-com: #6e7781;
+  --syn-str: #0a3069;
+  --syn-num: #0550ae;
+  --syn-kw: #cf222e;
 }
 
 * {
@@ -54,9 +39,9 @@ a {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  padding: 7px 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line);
-  background: var(--card);
+  background: var(--panel);
 }
 
 .brand {
@@ -191,9 +176,9 @@ a {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--line);
-  background: var(--card);
+  background: var(--panel);
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
@@ -201,7 +186,7 @@ a {
 }
 
 .side-table td {
-  padding: 6px 10px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
   vertical-align: top;
@@ -234,11 +219,11 @@ a {
 }
 
 .side-table tbody tr:hover {
-  background: color-mix(in srgb, var(--line) 35%, transparent);
+  background: var(--panel);
 }
 
 .side-table tbody tr.current {
-  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+  background: #d6ebff;
 }
 
 .tmain {
@@ -349,12 +334,14 @@ body.resizing * {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* 与 JS 版 #chatpane 的 --chat-fs 一致：会话区以 14px 为基准。 */
+  font-size: 14px;
 }
 
 .chat-head {
-  padding: 10px 16px 8px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
-  background: var(--card);
+  background: var(--panel);
 }
 
 .chat-titleline {
@@ -377,7 +364,7 @@ body.resizing * {
 .chat-meta {
   margin: 3px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.88em;
 }
 
 .chat-ops {
@@ -413,13 +400,13 @@ body.resizing * {
   align-items: center;
   justify-content: center;
   min-height: 26px;
-  padding: 0 9px;
+  padding: 2px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--card);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: 0.92em;
   text-decoration: none;
   cursor: pointer;
 }
@@ -523,10 +510,10 @@ body.resizing * {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 12px 18px 24px;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.65;
+  padding: 14px 16px;
+  font-family: var(--mono);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 /* 先藏住消息区，等 WASM 把滚动位置还原后再显示。SSR 首帧永远在顶部，
@@ -574,7 +561,7 @@ html:not(.js-ready) .chat-body {
   flex-direction: column;
   padding: 0;
   border-top: 1px solid var(--line);
-  background: var(--card);
+  background: var(--panel);
 }
 
 /* 命令面板：贴着输入区上沿展开，不改变文档流，长会话里也不触发重排。 */
@@ -657,7 +644,7 @@ html:not(.js-ready) .chat-body {
   gap: 5px;
   align-items: center;
   margin: 0;
-  font-size: 12px;
+  font-size: 0.88em;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -667,7 +654,7 @@ html:not(.js-ready) .chat-body {
   gap: 5px;
   align-items: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.88em;
   white-space: nowrap;
 }
 
@@ -680,7 +667,7 @@ html:not(.js-ready) .chat-body {
   max-width: 240px;
   padding: 2px 4px;
   font: inherit;
-  font-size: 12px;
+  font-size: 0.92em;
   font-family: var(--mono, ui-monospace, monospace);
   color: var(--fg);
   background: var(--bg);
@@ -715,7 +702,7 @@ html.js .apply {
 .seg label {
   position: relative;
   padding: 2px 10px;
-  font-size: 12px;
+  font-size: 0.92em;
   color: var(--muted);
   background: var(--bg);
   cursor: pointer;
@@ -1100,7 +1087,7 @@ table.sessions {
 
 table.sessions th,
 table.sessions td {
-  padding: 7px 10px;
+  padding: 8px 10px;
   text-align: left;
   vertical-align: middle;
 }
@@ -1109,7 +1096,7 @@ table.sessions thead th {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--card);
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: 12px;
@@ -1125,7 +1112,7 @@ table.sessions tbody tr:last-child {
 }
 
 table.sessions tbody tr:hover td {
-  background: color-mix(in srgb, var(--line) 28%, transparent);
+  background: var(--panel);
 }
 
 table.sessions tr.archived {
@@ -1145,7 +1132,7 @@ table.sessions td .path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .c-title {
@@ -1269,19 +1256,19 @@ td.ops form {
 /* ---------- 消息 ---------- */
 
 .msg {
-  margin: 0 0 18px;
-  padding: 0 0 0 12px;
-  border-left: 3px solid transparent;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.65;
+  border-left: 3px solid var(--line);
+  padding: 1px 0 1px 12px;
+  margin: 0 0 22px;
+  font-family: var(--mono);
+  font-size: inherit;
+  line-height: inherit;
 }
 
 .msg.user {
   padding: 6px 10px 6px 12px;
   border-left-color: #007acc;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+  background: var(--panel);
 }
 
 .msg.assistant {
@@ -1301,10 +1288,10 @@ td.ops form {
 }
 
 .msg.minor {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   border-left-color: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.88em;
 }
 
 .turn-head {
@@ -1333,20 +1320,25 @@ td.ops form {
 
 .turn-head .who {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.88em;
 }
 
 .turn-head .model {
-  color: var(--muted);
-  font-size: 12px;
+  color: #a9a9a9;
+  font-size: 0.88em;
 }
 
 .live-tag {
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--muted);
-  font-size: 11px;
+  flex: none;
+  align-self: center;
+  margin-left: 2px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--accent);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  opacity: 0.85;
 }
 
 .msg.user .content {
@@ -1356,8 +1348,8 @@ td.ops form {
 
 .msg-meta {
   margin-top: 4px;
-  color: var(--muted);
-  font-size: 11px;
+  color: #b9b9b9;
+  font-size: 0.8em;
   text-align: right;
 }
 
@@ -1369,10 +1361,10 @@ td.ops form {
 .msg pre {
   margin: 8px 0;
   padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-left: 3px solid color-mix(in srgb, var(--fg) 12%, var(--line));
+  border: 1px solid #e3e3e3;
+  border-left: 3px solid var(--line);
   border-radius: 5px;
-  background: color-mix(in srgb, var(--fg) 4%, var(--card));
+  background: #f7f7f7;
   overflow-x: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1382,7 +1374,7 @@ td.ops form {
   padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--fg) 5%, var(--card));
+  background: #f0f0f0;
   font-size: 0.92em;
 }
 
@@ -1402,9 +1394,9 @@ td.ops form {
 
 /* 助手脚注：智能体 · 模型 · 时长 · tok/s · interrupted */
 .afoot {
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 0.82em;
 }
 
 .afAgent {
@@ -1615,6 +1607,12 @@ details.reasoning > summary::-webkit-details-marker {
 .reasoning .rDur {
   color: var(--muted);
   font-size: 12px;
+}
+
+.reasoning .content {
+  color: var(--muted);
+  font-size: 0.92em;
+  margin-top: 4px;
 }
 
 .reasoning .content p {
@@ -1920,7 +1918,8 @@ pre.error {
   gap: 12px;
   padding: 4px 14px 7px;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  background: var(--panel);
+  font-size: 0.9em;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -2249,22 +2248,6 @@ dialog.dlgimage::backdrop {
   border-color: #444;
   background: #2a2a2a;
   color: #eee;
-}
-
-@media (prefers-color-scheme: dark) {
-  .ask {
-    border-color: #6b5a24;
-    background: #2a2618;
-  }
-
-  .ask.ask-perm {
-    border-color: #2f4a63;
-    background: #16202a;
-  }
-
-  .opt:hover {
-    background: var(--line);
-  }
 }
 
 /* ---------- 提示 ---------- */

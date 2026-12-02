@@ -48,6 +48,8 @@ thread_local! {
     static CMD_SERVER: RefCell<HashMap<String, Vec<CmdItem>>> = RefCell::new(HashMap::new());
     /// 输入历史按会话存在内存里（旧版同档：刷新即清）。
     static HISTORY: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+    /// 待发送气泡的 id 序号：同一毫秒连发两条也不能撞 id。
+    static PENDING_SEQ: Cell<u32> = Cell::new(0);
     static HIST_AT: Cell<i32> = Cell::new(-1);
     static HIST_DRAFT: RefCell<String> = RefCell::new(String::new());
     /// 当前这代页面的增量对账入口；命令执行后用它刷新状态。
@@ -2371,18 +2373,26 @@ fn paint_controls_footer(doc: &Document) {
     }
 }
 
-async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys::Response> {
-    let data = web_sys::FormData::new_with_form(form).ok()?;
+async fn post_form_data(
+    win: &Window,
+    action: &str,
+    data: web_sys::FormData,
+) -> Option<web_sys::Response> {
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_body(&JsValue::from(data));
     init.set_mode(web_sys::RequestMode::SameOrigin);
     let req = web_sys::Request::new_with_str_and_init(action, &init).ok()?;
-    let win = web_sys::window()?;
     let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
         .await
         .ok()?;
     value.dyn_into::<web_sys::Response>().ok()
+}
+
+async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys::Response> {
+    let data = web_sys::FormData::new_with_form(form).ok()?;
+    let win = web_sys::window()?;
+    post_form_data(&win, action, data).await
 }
 
 /// 每会话输入草稿：与旧版 `ocs.drafts` 同一个 sessionStorage 键与格式，
@@ -2455,6 +2465,9 @@ fn restore_draft(win: &Window, doc: &Document, session: &str) {
     let ok = query_ok(&search);
     if ok.starts_with("已发送") || ok.starts_with("已排队") {
         save_draft(win, session, "");
+        // 成功提示只消费一次：把 ok 从地址里去掉，否则以后每次带着这个旧参数
+        // 回到本页（切走再切回、刷新、书签）都会把新写的草稿清掉。
+        url_set(win, "ok", None, false);
         return;
     }
     let Some(input) = doc
@@ -3397,6 +3410,194 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
     Ok(())
 }
 
+/// 待发送气泡：按下发送后先画出来，等真实消息到达再退场。
+fn append_pending(doc: &Document, text: &str, files: usize) -> Option<Element> {
+    let list = doc.get_element_by_id("msgList")?;
+    if let Ok(Some(empty)) = list.query_selector(".muted.empty") {
+        empty.remove();
+    }
+    let el = doc.create_element("article").ok()?;
+    let seq = PENDING_SEQ.with(|n| {
+        let next = n.get() + 1;
+        n.set(next);
+        next
+    });
+    let _ = el.set_id(&format!("msg_pending_{seq}"));
+    let _ = el.set_class_name("msg user pending-send");
+    let _ = el.set_attribute("data-h", "pending");
+    let mut html = String::from(
+        "<div class=\"turn-head\"><span class=\"marker\">❯</span><span class=\"who\">你</span><span class=\"live-tag\">发送中</span></div>",
+    );
+    if !text.is_empty() {
+        html.push_str(&format!("<div class=\"content\">{}</div>", escape_html(text)));
+    }
+    if files > 0 {
+        html.push_str(&format!(
+            "<div class=\"atts\"><span class=\"muted\">{files} 个附件发送中…</span></div>"
+        ));
+    }
+    let _ = el.set_inner_html(&html);
+    let node: &web_sys::Node = el.unchecked_ref();
+    list.append_child(node).ok()?;
+    Some(el)
+}
+
+fn remove_pending(el: &Element) {
+    if el.parent_node().is_some() {
+        el.remove();
+    }
+}
+
+/// 成功响应后留一点时间给 live 刷新；真实消息到了由 apply_live 摘掉气泡。
+fn schedule_pending_cleanup(win: &Window, el: Element) {
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        if el.parent_node().is_some() {
+            el.remove();
+        }
+    });
+    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+        cb.as_ref().unchecked_ref(),
+        6000,
+    );
+    cb.forget();
+}
+
+fn paint_send_busy(button: Option<&Element>, busy: bool) {
+    let Some(button) = button else {
+        return;
+    };
+    if !button.has_attribute("data-label") {
+        let label = button.text_content().unwrap_or_else(|| "发送".to_string());
+        let _ = button.set_attribute("data-label", &label);
+    }
+    let node: &web_sys::Node = button.unchecked_ref();
+    if busy {
+        let _ = button.set_attribute("disabled", "");
+        node.set_text_content(Some("发送中…"));
+    } else {
+        let _ = button.remove_attribute("disabled");
+        let label = button
+            .get_attribute("data-label")
+            .unwrap_or_else(|| "发送".to_string());
+        node.set_text_content(Some(&label));
+    }
+}
+
+fn restore_send(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    raw: &str,
+    pending: Option<&Element>,
+) {
+    if let Some(el) = pending {
+        remove_pending(el);
+    }
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        return;
+    };
+    // 请求期间用户又敲了新内容就保留新内容，旧正文还能从输入历史取回。
+    if !input.value().is_empty() {
+        return;
+    }
+    input.set_value(raw);
+    resize_input(&input);
+    let end = utf16_len(raw);
+    let _ = input.set_selection_range(end, end);
+    let _ = input.focus();
+    save_draft(win, session, raw);
+}
+
+/// 发送正文：先清输入框、画待发送气泡，再在后台提交整份表单。
+/// 不再整页跳转，提交期间页面、滚动位置和附件状态都留着。
+fn send_message(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    form: &HtmlFormElement,
+    input: &HtmlTextAreaElement,
+    busy: &Rc<Cell<bool>>,
+) {
+    if busy.get() {
+        return;
+    }
+    let raw = input.value();
+    let file_input = form
+        .query_selector("input[type=file]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok());
+    let file_count = file_input
+        .as_ref()
+        .map(|el| collect_files(el).len())
+        .unwrap_or(0);
+    if raw.trim().is_empty() && file_count == 0 {
+        return;
+    }
+    let action = form.get_attribute("action").unwrap_or_default();
+    let Ok(data) = web_sys::FormData::new_with_form(form) else {
+        return;
+    };
+    busy.set(true);
+    let pending = append_pending(doc, &raw, file_count);
+    clear_input(win, doc, session);
+    jump_to_latest(doc);
+    let button = form.query_selector(".send-btn").ok().flatten();
+    paint_send_busy(button.as_ref(), true);
+
+    let win = win.clone();
+    let doc = doc.clone();
+    let session = session.to_string();
+    let busy = busy.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let resp = post_form_data(&win, &action, data).await;
+        busy.set(false);
+        paint_send_busy(button.as_ref(), false);
+        let Some(resp) = resp else {
+            restore_send(&win, &doc, &session, &raw, pending.as_ref());
+            show_toast(&win, &doc, "发送失败：网络错误", "bad");
+            return;
+        };
+        let url = web_sys::Url::new(&resp.url()).ok();
+        let err = url
+            .as_ref()
+            .and_then(|u| u.search_params().get("err"))
+            .filter(|text| !text.is_empty());
+        let ok = url
+            .as_ref()
+            .and_then(|u| u.search_params().get("ok"))
+            .filter(|text| !text.is_empty());
+        if !resp.ok() || err.is_some() {
+            restore_send(&win, &doc, &session, &raw, pending.as_ref());
+            show_toast(
+                &win,
+                &doc,
+                err.as_deref().unwrap_or("发送失败，请重试"),
+                "bad",
+            );
+            return;
+        }
+        clear_attachments(&doc);
+        let queued = ok
+            .as_deref()
+            .map(|text| text.starts_with("已排队"))
+            .unwrap_or(false);
+        // 排队消息会出现在待发送队列里，气泡立刻退场；普通发送等真实消息到达。
+        if queued {
+            if let Some(el) = pending {
+                remove_pending(&el);
+            }
+        } else if let Some(el) = pending {
+            schedule_pending_cleanup(&win, el);
+        }
+        show_toast(&win, &doc, ok.as_deref().unwrap_or("已发送"), "ok");
+        trigger_live();
+    });
+}
+
 fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(input) = doc.get_element_by_id("input") else {
         return Ok(());
@@ -3493,10 +3694,14 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
         let doc = doc.clone();
         let input = input.clone();
         let session = session.to_string();
+        let form_el = form.clone();
+        let send_busy = Rc::new(Cell::new(false));
         let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             let text = input.value();
             record_history(&session, &text);
             let Some((name, args)) = parse_command(&text) else {
+                ev.prevent_default();
+                send_message(&win, &doc, &session, &form_el, &input, &send_busy);
                 return;
             };
             let items = merged_commands(&doc);
@@ -3505,6 +3710,8 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 .find(|c| c.name.eq_ignore_ascii_case(&name))
             else {
                 // 未命中命令表：当普通消息发出去。
+                ev.prevent_default();
+                send_message(&win, &doc, &session, &form_el, &input, &send_busy);
                 return;
             };
             let has_files = doc
@@ -4957,6 +5164,8 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
         }
     }
 
+    // 这一轮真正到达的用户消息正文，用来摘掉对应的待发送气泡。
+    let mut arrived: Vec<String> = Vec::new();
     // html 只含变化的条目。解析后逐条替换；整段重设 innerHTML 会把上百条消息
     // 全部重新布局，运行中每 2.5 秒来一次，动画和滚动都会卡。
     if !html.is_empty() {
@@ -4972,6 +5181,13 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
             }
         }
         for el in fresh {
+            if el.class_list().contains("user") {
+                if let Ok(Some(content)) = el.query_selector(".content") {
+                    if let Some(text) = content.text_content() {
+                        arrived.push(text);
+                    }
+                }
+            }
             let id = el.id();
             if id.is_empty() {
                 continue;
@@ -5000,6 +5216,32 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
                 None => {
                     let node: &web_sys::Node = el.unchecked_ref();
                     let _ = list.append_child(node);
+                }
+            }
+        }
+    }
+
+    // 按正文摘掉对应的待发送气泡：同一时间只比这一轮新到的消息，连发两条时
+    // 先到的回包不会把后一条的气泡也带走，也不会拿旧消息误伤新气泡。
+    if !arrived.is_empty() {
+        if let Ok(nodes) = list.query_selector_all("article.pending-send") {
+            for i in (0..nodes.length()).rev() {
+                let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                    continue;
+                };
+                let text = el
+                    .query_selector(".content")
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.text_content());
+                match text {
+                    Some(text) => {
+                        if arrived.iter().any(|seen| *seen == text) {
+                            el.remove();
+                        }
+                    }
+                    // 只有附件的待发送气泡没有正文，真实消息一到就让它退场。
+                    None => el.remove(),
                 }
             }
         }
