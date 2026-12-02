@@ -22,6 +22,17 @@ pub fn rows_from(value: &Value) -> Vec<SessionRow> {
         .unwrap_or_default()
 }
 
+/// 与 JS 的真值判断一致：`archived` 存成时间戳、布尔或字符串都算已归档。
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(v)) => *v,
+        Some(Value::Number(v)) => v.as_u64().map(|n| n > 0).unwrap_or(false),
+        Some(Value::String(v)) => !v.is_empty() && v != "0" && v != "false",
+        Some(Value::Null) | None => false,
+        Some(_) => true,
+    }
+}
+
 fn row_from(value: &Value) -> Option<SessionRow> {
     let id = value.get("id")?.as_str()?.to_string();
     let title = value
@@ -79,11 +90,15 @@ fn row_from(value: &Value) -> Option<SessionRow> {
         .and_then(|t| t.get("idle"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let archived = match time.and_then(|t| t.get("archived")) {
-        Some(Value::Bool(v)) => *v,
-        Some(Value::Number(v)) => v.as_u64().map(|n| n > 0).unwrap_or(false),
-        _ => false,
-    };
+    // 两版归档存放位置不同：JS 版写 metadata.ocs.archived，Rust 版写顶层 archived
+    // （上游会落到 time.archived）。读取时两处都认，才能看到对方归档过的会话。
+    let archived = truthy(time.and_then(|t| t.get("archived")))
+        || truthy(
+            value
+                .get("metadata")
+                .and_then(|m| m.get("ocs"))
+                .and_then(|o| o.get("archived")),
+        );
     Some(SessionRow {
         id,
         title,
@@ -206,11 +221,13 @@ mod tests {
                 },
                 {"id": "ses_b"},
                 {"title": "缺少 id"},
-                {"id": "ses_c", "title": "", "time": {"updated": 5}}
+                {"id": "ses_c", "title": "", "time": {"updated": 5}},
+                {"id": "ses_d", "title": "JS 归档", "metadata": {"ocs": {"archived": 123}}}
             ]
         });
         let rows = rows_from(&value);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[3].archived);
         assert_eq!(rows[0].id, "ses_a");
         assert_eq!(rows[0].title, "会话 A");
         assert_eq!(rows[0].model, "p/m");

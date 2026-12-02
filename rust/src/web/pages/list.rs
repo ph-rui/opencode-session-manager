@@ -114,6 +114,11 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             }
         })
         .collect();
+    // 上游只按 time.archived 过滤；JS 版归档只写 metadata.ocs.archived，仍会出现在
+    // 结果里。这里再按显示层字段过滤一次，默认列表才和 JS 一致。
+    if !params.archived {
+        rows.retain(|row| !row.archived);
+    }
     rows.sort_by_key(|row| !row.pinned);
     let dirs = dir_options(rows.iter().map(|row| row.directory.as_str()), &params.dir);
     let count = rows.len();

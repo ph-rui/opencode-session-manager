@@ -65,7 +65,8 @@
 <a href="/s/{{ id }}/form">待应答表单</a>
 <a href="/s/{{ id }}/permission">权限应答</a>
 <a href="/s/{{ id }}/export.md">导出 Markdown</a>
-<a href="/s/{{ id }}/export.json">导出 JSON</a>
+<a href="/s/{{ id }}/export.json">导出 JSON（脱敏）</a>
+<a href="/s/{{ id }}/export.json?raw=1">导出 JSON（含目录与 metadata）</a>
 <form method="post" action="/s/{{ id }}/compact">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit">压缩上下文</button>

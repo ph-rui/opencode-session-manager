@@ -29,10 +29,16 @@ pub async fn handle(
             Some("/"),
         );
     }
+    let pairs = forms::parse_urlencoded(query.as_bytes());
+    // 与 JS 版默认一致：JSON 导出脱敏（隐藏标题、目录与 metadata）。
+    // 需要保留原值时显式加 `?raw=1` 或 `?sanitize=false`。Markdown 不受影响。
+    let sanitize = format == "json"
+        && forms::field(&pairs, "raw").is_none()
+        && forms::field(&pairs, "sanitize") != Some("false");
     let value = match client::get_json(
         state,
         &format!("/api/experimental/session/{session_id}/export"),
-        &[("sanitize", "false")],
+        &[("sanitize", if sanitize { "true" } else { "false" })],
     )
     .await
     {
@@ -78,7 +84,6 @@ pub async fn handle(
         return download("application/json; charset=utf-8", &filename, bytes);
     }
 
-    let pairs = forms::parse_urlencoded(query.as_bytes());
     let thinking = forms::field(&pairs, "thinking") == Some("show");
     let tools = forms::field(&pairs, "tools") != Some("hide");
     let info = data.get("info").unwrap_or(data);

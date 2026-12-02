@@ -173,6 +173,8 @@ ${SIDE_ROWS}
 <p class="chat-meta"><span class="state" id="stateBadge">● 运行中</span> · 更新 <span id="updatedText">刚刚</span> · 夹具</p>
 <div class="chat-ops" id="chatOps"><details class="info"><summary>会话信息</summary><dl class="meta"><dt>目录</dt><dd>/tmp/proj</dd></dl></details><input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作"><details class="more"><summary class="chip">更多</summary><div class="more-menu">
 <form method="post" action="/s/ses_test/compact" id="compactForm"><button type="submit">压缩上下文</button></form>
+<form method="post" action="/s/ses_test/undo" id="undoForm"><button type="submit">撤销</button></form>
+<form method="post" action="/s/ses_test/redo" id="redoForm"><button type="submit">重做</button></form>
 <div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form></div>
 </div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
@@ -420,7 +422,7 @@ function serveFixture() {
       if (url.pathname === '/debug/sends' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount }));
       }
-      if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move)$/.test(url.pathname)) {
+      if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move|undo|redo)$/.test(url.pathname)) {
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
@@ -1081,6 +1083,12 @@ async function startChrome() {
     ck('标签栏就位后高度不变', [earlyBar.h, readyBar.h], [32, 32]);
     ck('标签栏就位后聊天区不位移', earlyBar.head, readyBar.head);
 
+    // JS 版把标签存成 JSON 数组；同一端口切到 Rust 后要能读出来并改写为 TSV。
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('[{"id":"ses_a","title":"甲"},{"id":"ses_b","title":"乙"}]')})`);
+    await open(base + '/');
+    ck('JS 数组格式标签可读', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_a,ses_b,ses_test');
+    ck('JS 数组格式读后改写 TSV', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_a\t甲\nses_b\t乙\nses_test\t会话页交互夹具');
+
     const seededTabs = JSON.stringify('ses_a\t甲\nses_b\t乙');
     await evalv(`localStorage.setItem('ocs.tabs', ${seededTabs})`);
     await open(base + '/');
@@ -1503,6 +1511,40 @@ async function startChrome() {
     ckTrue('第二下 Esc 触发中断', await waitFor(`document.querySelector('#toast').textContent.includes('已中断当前回合')`, 3000));
     ck('中断后提示条复位', await evalv(`document.querySelector('#progress .phint').textContent.includes('interrupt')`), true);
     ckTrue('中断后排队项改成插话', await waitFor(`(document.querySelector('.inbox-item[data-inbox-id="msg_q1"]') || {dataset:{}}).dataset.delivery === 'steer'`, 6000));
+
+    // 工具栏「中断」也走 resume=true，不整页 POST。
+    await open(base + '/');
+    const toolbarPath = await evalv(`location.pathname`);
+    await evalv(`document.querySelector('#interruptForm button').click()`);
+    ckTrue('工具栏中断给出提示', await waitFor(`document.querySelector('#toast').textContent.includes('已中断当前回合')`, 3000));
+    ck('工具栏中断不离开当前页', await evalv(`location.pathname`), toolbarPath);
+    ckTrue('工具栏中断唤醒排队项', await waitFor(`(document.querySelector('.inbox-item[data-inbox-id="msg_q1"]') || {dataset:{}}).dataset.delivery === 'steer'`, 6000));
+
+    // 上膛后继续打字应撤销上膛，第二次 Esc 只重新上膛，不中断。
+    await open(base + '/');
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await evalv(`(() => { const i = document.querySelector('#input'); i.value = '继续输入'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evalv(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await sleep(120);
+    ckTrue('打字后 Esc 只重新上膛', await evalv(`document.querySelector('#progress .phint').textContent.includes('再按一次')`));
+    ck('打字后 Esc 不中断', await evalv(`(document.querySelector('.inbox-item[data-inbox-id="msg_q1"]') || {dataset:{}}).dataset.delivery`), 'queue');
+
+    // 撤销：运行中拒绝；取消确认不提交；确认后才提交。
+    await open(base + '/');
+    await evalv(`document.querySelector('#undoForm button').click()`);
+    await sleep(120);
+    ckTrue('运行中撤销被拒绝', await evalv(`document.querySelector('#toast').textContent.includes('会话正在运行')`));
+    ck('运行中撤销不发请求', (await evalv(`fetch('/debug/actions').then((r) => r.json())`)).filter((a) => a.path.endsWith('/undo')).length, 0);
+
+    await evalv(`document.querySelector('#progress').setAttribute('hidden', '')`);
+    await evalv(`window.__submitted = false; window.confirm = () => false; document.querySelector('#undoForm').submit = () => { window.__submitted = true; }`);
+    await evalv(`document.querySelector('#undoForm button').click()`);
+    await sleep(80);
+    ck('取消撤销不提交', await evalv(`window.__submitted`), false);
+    await evalv(`window.confirm = () => true`);
+    await evalv(`document.querySelector('#undoForm button').click()`);
+    await sleep(80);
+    ck('确认后提交撤销', await evalv(`window.__submitted`), true);
 
     /* 10g. 命令面板 */
     await open(base + '/');

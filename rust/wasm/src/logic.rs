@@ -178,6 +178,38 @@ pub const TITLE_MAX: usize = 30;
 
 /// 存储格式：每行 `id \t 标题`。标题里的制表符/换行折成空格，避免串行。
 pub fn parse_tabs(text: &str) -> Vec<Tab> {
+    // 同一端口从 JS 版切到 Rust 版时，localStorage 里是 `[{id,title}]`。
+    // 先按 JSON 读出来，下一次 save_tabs 会改写成 TSV，标签栏不会丢。
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('[') {
+        if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
+            let mut out: Vec<Tab> = Vec::new();
+            for entry in list {
+                let (id, title) = if let Some(id) = entry.as_str() {
+                    (id, "")
+                } else {
+                    (
+                        entry.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                        entry.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    )
+                };
+                let id = id.trim();
+                if id.is_empty() || out.iter().any(|tab| tab.id == id) {
+                    continue;
+                }
+                out.push(Tab {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                });
+            }
+            if !out.is_empty() {
+                if out.len() > TABS_MAX {
+                    out.drain(0..out.len() - TABS_MAX);
+                }
+                return out;
+            }
+        }
+    }
     let mut out: Vec<Tab> = Vec::new();
     for line in text.lines() {
         let (id, title) = line.split_once('\t').unwrap_or((line, ""));
@@ -294,6 +326,19 @@ mod tab_tests {
         assert_eq!(tabs, vec![t("ses_a", "A2")]);
         touch_tab(&mut tabs, "ses_a", "");
         assert_eq!(tabs, vec![t("ses_a", "A2")]);
+    }
+
+    #[test]
+    fn tabs_read_js_json_and_migrate() {
+        let text = r#"[{"id":"ses_a","title":"A"},{"id":"ses_b"},{"id":"ses_a","title":"重复"}]"#;
+        assert_eq!(parse_tabs(text), vec![t("ses_a", "A"), t("ses_b", "")]);
+        // 读出来后按 TSV 写回，JS 的数组格式不会原样保留。
+        assert_eq!(
+            format_tabs(&parse_tabs(r#"[{"id":"ses_c","title":"C"}]"#)),
+            "ses_c\tC"
+        );
+        // 非数组的普通文本仍按 TSV 解析。
+        assert_eq!(parse_tabs("ses_d\tD"), vec![t("ses_d", "D")]);
     }
 
     #[test]

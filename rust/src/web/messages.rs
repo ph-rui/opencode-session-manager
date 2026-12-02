@@ -1020,8 +1020,15 @@ fn diff_badge(status: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn render_diff(files: &[Value], split: bool, truncate: bool, dir: &str, home: &str) -> String {
+fn render_diff(
+    files: &[Value],
+    split: bool,
+    truncate: bool,
+    dir: &str,
+    home: &str,
+) -> (String, bool) {
     let view = diff::from_files(files, truncate);
+    let omitted = view.files.iter().any(|file| file.omitted);
     let mut html = String::new();
     for file in &view.files {
         let (badge, class) = diff_badge(file.status);
@@ -1085,7 +1092,7 @@ fn render_diff(files: &[Value], split: bool, truncate: bool, dir: &str, home: &s
             html.push_str("</tbody></table>");
         }
     }
-    html
+    (html, omitted)
 }
 
 fn render_code(text: &str, path: &str, truncate: bool) -> (String, bool) {
@@ -1183,9 +1190,10 @@ fn tool_body(part: &Value, ctx: &RenderCtx<'_>) -> (String, bool) {
             if files.is_empty() {
                 return (String::new(), false);
             }
-            let mut html = render_diff(&files, ctx.split, true, ctx.directory, ctx.home);
+            let (mut html, omitted) =
+                render_diff(&files, ctx.split, true, ctx.directory, ctx.home);
             html.push_str(&render_diagnostics(&metadata, &path));
-            (html, false)
+            (html, omitted)
         }
         "write" => {
             let content = json_str(&input, "content");
@@ -1236,28 +1244,34 @@ fn tool_body(part: &Value, ctx: &RenderCtx<'_>) -> (String, bool) {
         }
         _ => {
             let mut html = String::new();
+            let mut cut_any = false;
             if !input.is_null() {
                 let pretty = match &input {
                     Value::String(text) => text.clone(),
                     other => serde_json::to_string_pretty(other).unwrap_or_default(),
                 };
                 if !pretty.is_empty() && pretty != "{}" {
-                    let (pretty, _) = truncate_chars(&pretty, TRUNCATE_CHARS);
+                    let (pretty, cut) = truncate_chars(&pretty, TRUNCATE_CHARS);
+                    cut_any = cut_any || cut;
                     html.push_str(&format!("<pre>{}</pre>", esc(&pretty)));
                 }
             }
             let output = tool_output(&state);
             if !output.is_empty() {
                 let (output, cut) = truncate_chars(&output, TRUNCATE_CHARS);
+                cut_any = cut_any || cut;
                 html.push_str(&format!("<pre>{}</pre>", esc(&output)));
-                return (html, cut);
             }
-            (html, false)
+            (html, cut_any)
         }
     }
 }
 
-fn tool_html(part: &Value, ctx: &RenderCtx<'_>) -> String {
+fn tool_html(
+    part: &Value,
+    ctx: &RenderCtx<'_>,
+    link: Option<(&str, usize)>,
+) -> String {
     let (head, tail) = tool_line(part, ctx);
     let state = tool_state(part);
     let metadata = state.get("metadata").cloned().unwrap_or(Value::Null);
@@ -1309,8 +1323,21 @@ fn tool_html(part: &Value, ctx: &RenderCtx<'_>) -> String {
         if open { " open" } else { "" },
         tool_head(part, &head, &tail, additions, deletions, icon)
     );
-    if truncated && kind != "edit" && kind != "patch" {
-        html.push_str("<p class=\"muted small\">内容已截断。</p>");
+    if truncated {
+        let label = if kind == "edit" || kind == "patch" {
+            "差异过长，只显示前一部分"
+        } else {
+            "内容已截断"
+        };
+        match link {
+            Some((message_id, index)) => html.push_str(&format!(
+                "<p class=\"muted small\">{label}，<a href=\"/s/{}/part/{}/{}\">查看全文</a></p>",
+                ctx.session_id,
+                esc(message_id),
+                index
+            )),
+            None => html.push_str(&format!("<p class=\"muted small\">{label}。</p>")),
+        }
     }
     html.push_str("</div></details>");
     html
@@ -1349,7 +1376,11 @@ fn explore_label(parts: &[&Value]) -> String {
         .join(", ")
 }
 
-fn explore_group_html(parts: &[&Value], ctx: &RenderCtx<'_>) -> String {
+fn explore_group_html(
+    entries: &[(&Value, Option<(&str, usize)>)],
+    ctx: &RenderCtx<'_>,
+) -> String {
+    let parts: Vec<&Value> = entries.iter().map(|(part, _)| *part).collect();
     let done = !parts.iter().any(|p| tool_running(p));
     let mark = if done {
         "<span class=\"tmark\">→</span>".to_string()
@@ -1359,10 +1390,10 @@ fn explore_group_html(parts: &[&Value], ctx: &RenderCtx<'_>) -> String {
     let mut html = format!(
         "<details class=\"explore\"><summary>{mark}<span class=\"tname\">{}:</span><span class=\"tdesc\">{}</span></summary><div class=\"gbody\">",
         if done { "Explored" } else { "Exploring" },
-        esc(&explore_label(parts))
+        esc(&explore_label(&parts))
     );
-    for part in parts {
-        html.push_str(&tool_html(part, ctx));
+    for (part, link) in entries {
+        html.push_str(&tool_html(part, ctx, *link));
     }
     html.push_str("</div></details>");
     html
@@ -1507,7 +1538,14 @@ fn reasoning_title(text: &str) -> String {
     }
 }
 
-fn reasoning_group_html(run: &[&Value], live: bool, expanded: bool) -> String {
+fn reasoning_group_html(
+    run: &[&Value],
+    live: bool,
+    expanded: bool,
+    session_id: &str,
+    message_id: &str,
+    start: usize,
+) -> String {
     let mut chars = 0usize;
     let mut duration = 0u64;
     for part in run {
@@ -1552,7 +1590,7 @@ fn reasoning_group_html(run: &[&Value], live: bool, expanded: bool) -> String {
         }
     }
     html.push_str("</summary>");
-    for part in run {
+    for (offset, part) in run.iter().enumerate() {
         let text = field(part, "text");
         if text.trim().is_empty() {
             continue;
@@ -1560,7 +1598,12 @@ fn reasoning_group_html(run: &[&Value], live: bool, expanded: bool) -> String {
         let (text, cut) = truncate_chars(text, TRUNCATE_TEXT_CHARS);
         html.push_str(&format!("<div class=\"content\">{}</div>", markdown::render(&text)));
         if cut {
-            html.push_str("<p class=\"muted small\">思考内容已截断。</p>");
+            html.push_str(&format!(
+                "<p class=\"muted small\">思考内容已截断，<a href=\"/s/{}/part/{}/{}\">查看全文</a></p>",
+                session_id,
+                esc(message_id),
+                start + offset
+            ));
         }
     }
     html.push_str("</details>");
@@ -1638,7 +1681,7 @@ fn render_assistant(
     raw: &[&Value],
     legacy: bool,
     info: &TurnInfo,
-    absorbed: &[Value],
+    absorbed: &[(Value, String, usize)],
     ctx: &RenderCtx<'_>,
 ) -> String {
     let times = Times::parse(message);
@@ -1648,6 +1691,7 @@ fn render_assistant(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let message_id = field(message, "id");
     let mut html = turn_head("⏺", "助手", if live { Some("输出中") } else { None });
 
     let mut i = 0;
@@ -1665,7 +1709,7 @@ fn render_assistant(
                 html.push_str(&format!(
                     "<p class=\"muted small\">内容已截断，<a href=\"/s/{}/part/{}/{}\">查看全文</a></p>",
                     ctx.session_id,
-                    esc(field(message, "id")),
+                    esc(message_id),
                     i
                 ));
             }
@@ -1679,13 +1723,20 @@ fn render_assistant(
                 i += 1;
                 run.push(&content[i]);
             }
-            html.push_str(&reasoning_group_html(&run, live, ctx.thinking_open));
-            let _ = start;
+            html.push_str(&reasoning_group_html(
+                &run,
+                live,
+                ctx.thinking_open,
+                ctx.session_id,
+                message_id,
+                start,
+            ));
             i += 1;
             continue;
         }
         if field(part, "type") == "tool" {
             if is_explore_tool(part) {
+                let start = i;
                 let mut run: Vec<&Value> = vec![part];
                 while i + 1 < content.len()
                     && field(&content[i + 1], "type") == "tool"
@@ -1695,16 +1746,23 @@ fn render_assistant(
                     run.push(&content[i]);
                 }
                 let at_end = i + 1 >= content.len();
-                if at_end && !absorbed.is_empty() {
-                    for extra in absorbed {
-                        run.push(extra);
+                let mut entries: Vec<(&Value, Option<(&str, usize)>)> = run
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, part)| (*part, Some((message_id, start + offset))))
+                    .collect();
+                if at_end {
+                    // 被跨消息并进来的探索工具属于它自己那条消息，链接要指向原消息的
+                    // part 页，否则「查看全文」会打开错误的条目。
+                    for (part, id, index) in absorbed {
+                        entries.push((part, Some((id.as_str(), *index))));
                     }
                 }
-                html.push_str(&explore_group_html(&run, ctx));
+                html.push_str(&explore_group_html(&entries, ctx));
                 i += 1;
                 continue;
             }
-            html.push_str(&tool_html(part, ctx));
+            html.push_str(&tool_html(part, ctx, Some((message_id, i))));
             i += 1;
             continue;
         }
@@ -1739,7 +1797,7 @@ fn render_assistant(
     html
 }
 
-fn render_compaction(message: &Value) -> String {
+fn render_compaction(message: &Value, ctx: &RenderCtx<'_>) -> String {
     let status = field(message, "status");
     let running = status == "running";
     let aborted = message
@@ -1785,7 +1843,11 @@ fn render_compaction(message: &Value) -> String {
         html.push_str(&markdown::render(&summary));
         html.push_str("</div></details>");
         if cut {
-            html.push_str("<p class=\"muted small\">摘要已截断。</p>");
+            html.push_str(&format!(
+                "<p class=\"muted small\">摘要已截断，<a href=\"/s/{}/part/{}/0\">查看全文</a></p>",
+                ctx.session_id,
+                esc(field(message, "id"))
+            ));
         }
     }
     if (failed || aborted) && !error_message(message).is_empty() {
@@ -1919,7 +1981,7 @@ fn render_message(
     raw: &[&Value],
     legacy: bool,
     info: &TurnInfo,
-    absorbed: &[Value],
+    absorbed: &[(Value, String, usize)],
     ctx: &RenderCtx<'_>,
 ) -> Option<MessageView> {
     let id = field(message, "id").to_string();
@@ -1937,7 +1999,7 @@ fn render_message(
                 ("assistant", body)
             }
         }
-        "compaction" => ("compaction", render_compaction(message)),
+        "compaction" => ("compaction", render_compaction(message, ctx)),
         "location-switched" | "agent-switched" | "model-switched" => {
             ("minor", render_switch(message, ctx.models))
         }
@@ -1982,7 +2044,7 @@ pub fn messages_with_hidden(value: &Value, ctx: &RenderCtx<'_>) -> (Vec<MessageV
 
     // 跨消息探索并组：只吸收「纯探索的非终步」到上一段最后一个探索组。
     let mut hidden: HashSet<usize> = HashSet::new();
-    let mut absorbed_by_owner: HashMap<usize, Vec<Value>> = HashMap::new();
+    let mut absorbed_by_owner: HashMap<usize, Vec<(Value, String, usize)>> = HashMap::new();
     let mut owner: Option<usize> = None;
     for (i, message) in raw.iter().enumerate() {
         if message_type(message) == "idle" || msg_hidden(message) {
@@ -2001,9 +2063,10 @@ pub fn messages_with_hidden(value: &Value, ctx: &RenderCtx<'_>) -> (Vec<MessageV
                     .cloned()
                     .unwrap_or_default();
                 let entry = absorbed_by_owner.entry(owner_index).or_default();
-                for part in content {
-                    if field(&part, "type") == "tool" && is_explore_tool(&part) {
-                        entry.push(part);
+                let message_id = field(message, "id").to_string();
+                for (index, part) in content.iter().enumerate() {
+                    if field(part, "type") == "tool" && is_explore_tool(part) {
+                        entry.push((part.clone(), message_id.clone(), index));
                     }
                 }
                 continue;
@@ -2107,6 +2170,13 @@ pub fn part_from(
         }
         let text = message.get("text").and_then(|v| v.as_str()).unwrap_or("");
         return text_block(text, "", false);
+    }
+    if message_type(message) == "compaction" {
+        if index != 0 {
+            return None;
+        }
+        let summary = message.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+        return text_block(summary, "", false);
     }
     let content = message.get("content").and_then(|v| v.as_array())?;
     block_from(content.get(index)?, message_id, session_id, index, truncate)
@@ -2397,6 +2467,85 @@ mod tests {
     }
 
     #[test]
+    fn truncated_parts_link_to_full_text() {
+        let long_text = "x".repeat(TRUNCATE_TEXT_CHARS + 10);
+        let long_output = "y".repeat(TRUNCATE_CHARS + 10);
+        let value = json!({
+            "data": [{
+                "id": "msg_a",
+                "type": "assistant",
+                "finish": "stop",
+                "time": {"created": 1, "completed": 2},
+                "content": [
+                    {"type": "reasoning", "text": long_text},
+                    {"type": "text", "text": "完成"},
+                    {"type": "tool", "id": "t1", "name": "bash", "state": {
+                        "status": "completed",
+                        "input": {"command": "ls"},
+                        "content": [{"type": "text", "text": long_output}]
+                    }}
+                ]
+            }]
+        });
+        let views = messages_from(&value, &ctx());
+        let body = &views[0].body;
+        assert!(body.contains("思考内容已截断"));
+        assert!(body.contains("/s/ses_s/part/msg_a/0"));
+        assert!(body.contains("内容已截断"));
+        assert!(body.contains("/s/ses_s/part/msg_a/2"));
+    }
+
+    #[test]
+    fn omitted_diff_says_so_and_links() {
+        let mut patch = String::from("@@ -1 +1 @@\n");
+        for i in 0..400 {
+            patch.push_str(&format!("+line {i}\n"));
+        }
+        let value = json!({
+            "data": [{
+                "id": "msg_e",
+                "type": "assistant",
+                "finish": "stop",
+                "time": {"created": 1, "completed": 2},
+                "content": [{"type": "tool", "id": "t1", "name": "edit", "state": {
+                    "status": "completed",
+                    "input": {"path": "/proj/a/x"},
+                    "metadata": {"files": [{
+                        "file": "/proj/a/x", "status": "modified",
+                        "additions": 400, "deletions": 0, "patch": patch
+                    }]}
+                }}]
+            }]
+        });
+        let views = messages_from(&value, &ctx());
+        let body = &views[0].body;
+        assert!(body.contains("差异过长，只显示前一部分"));
+        assert!(body.contains("/s/ses_s/part/msg_e/0"));
+    }
+
+    #[test]
+    fn compaction_summary_has_full_text_page() {
+        let long_summary = "摘要".repeat(TRUNCATE_TEXT_CHARS);
+        let value = json!({
+            "data": [{
+                "id": "msg_c",
+                "type": "compaction",
+                "summary": long_summary,
+                "time": {"created": 1, "completed": 2}
+            }]
+        });
+        let views = messages_from(&value, &ctx());
+        let body = &views[0].body;
+        assert!(body.contains("摘要已截断"));
+        assert!(body.contains("/s/ses_s/part/msg_c/0"));
+
+        let message = &value["data"][0];
+        let block = part_from(message, "ses_s", "msg_c", 0, false).unwrap();
+        assert_eq!(block.kind, "text");
+        assert!(block.html.contains(&"摘要".repeat(100)));
+    }
+
+    #[test]
     fn hidden_and_notice_messages() {
         let value = json!({
             "data": [
@@ -2444,6 +2593,32 @@ mod tests {
         let hashes: Vec<&str> = views.iter().map(|v| v.hash.as_str()).collect();
         let twice: Vec<&str> = again.iter().map(|v| v.hash.as_str()).collect();
         assert_eq!(hashes, twice);
+    }
+
+    #[test]
+    fn absorbed_explore_tools_link_to_their_own_part_page() {
+        let long_output = "z".repeat(TRUNCATE_CHARS + 10);
+        let value = json!({
+            "data": [
+                {"id": "m3", "type": "assistant", "finish": "stop",
+                 "time": {"created": 3, "completed": 4},
+                 "content": [{"type": "text", "text": "完成"}]},
+                {"id": "m2", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 2, "completed": 3},
+                 "content": [{"type": "tool", "name": "read",
+                              "state": {"status": "completed", "input": {"filePath": "/p/x"},
+                                        "content": [{"type": "text", "text": long_output}]}}]},
+                {"id": "m1", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 1, "completed": 2},
+                 "content": [{"type": "tool", "name": "read",
+                              "state": {"status": "completed", "input": {"filePath": "/p/a"}, "content": []}}]},
+            ]
+        });
+        let (views, _) = messages_with_hidden(&value, &ctx());
+        let body = &views.iter().find(|v| v.id == "m1").unwrap().body;
+        // 并进 m1 的探索组后，截断提示仍应打开 m2 自己的 part 页。
+        assert!(body.contains("内容已截断"));
+        assert!(body.contains("/s/ses_s/part/m2/0"));
     }
 
     #[test]

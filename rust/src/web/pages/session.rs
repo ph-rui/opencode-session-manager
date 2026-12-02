@@ -346,6 +346,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             },
         );
     }
+    // 与 JS 版一致：左栏默认不列已归档会话，当前会话始终保留。
+    list_rows.retain(|row| row.current || !row.archived);
     let models = model_options(models_value.as_ref().ok());
     let agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
         .into_iter()

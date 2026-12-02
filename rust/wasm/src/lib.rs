@@ -485,6 +485,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_topbar(win, doc)?;
     setup_side(win, doc, &shell)?;
     setup_composer(win, doc, &session)?;
+    setup_action_guards(win, doc, &session)?;
     setup_palette(win, doc, &session)?;
     // 草稿要在输入区挂好之后再回填，才能触发自动增高。
     restore_draft(win, doc, &session);
@@ -3793,6 +3794,59 @@ fn send_message(
     });
 }
 
+/// 会话页的撤销/重做表单：运行中拒绝，撤销前确认。
+/// 命令面板的同名动作也走 `request_submit()`，同样会经过这里。
+fn setup_action_guards(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
+    let base = format!("/s/{session}");
+    let running = |doc: &Document| {
+        doc.get_element_by_id("progress")
+            .map(|el| !el.has_attribute("hidden"))
+            .unwrap_or(false)
+    };
+    for (action, confirm_text, busy_text) in [
+        (
+            "undo",
+            "撤销到最后一条用户消息？这会回退对话边界并还原该轮的文件改动。",
+            "会话正在运行，先中断或等它结束再撤销",
+        ),
+        (
+            "redo",
+            "",
+            "会话正在运行，先中断或等它结束再重做",
+        ),
+    ] {
+        let selector = format!("form[action=\"{base}/{action}\"]");
+        let Some(form_el) = doc.query_selector(&selector).ok().flatten() else {
+            continue;
+        };
+        let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+            continue;
+        };
+        let win = win.clone();
+        let doc = doc.clone();
+        let form_for_submit = form.clone();
+        let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            if running(&doc) {
+                ev.prevent_default();
+                show_toast(&win, &doc, busy_text, "warn");
+                return;
+            }
+            if !confirm_text.is_empty()
+                && !win.confirm_with_message(confirm_text).unwrap_or(false)
+            {
+                ev.prevent_default();
+                return;
+            }
+            ev.prevent_default();
+            // submit() 不再触发 submit 事件，避免和上面的拦截递归。
+            let _ = form_for_submit.submit();
+        });
+        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+        submit.forget();
+    }
+    Ok(())
+}
+
 fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(input) = doc.get_element_by_id("input") else {
         return Ok(());
@@ -3817,6 +3871,10 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 save_draft(&win, &session, &draft);
             } else {
                 save_draft(&win, &session, &input.value());
+            }
+            // 与 JS 版一致：继续打字就撤掉 Esc 中断的上膛，避免误触。
+            if let Ok(ev) = Event::new("ocs-disarm") {
+                let _ = win.dispatch_event(&ev);
             }
             open_commands(&win, &doc, false);
         })
@@ -6154,6 +6212,22 @@ fn setup_interrupt_keys(
         });
         win.add_event_listener_with_callback("ocs-disarm", on_disarm.as_ref().unchecked_ref())?;
         on_disarm.forget();
+    }
+    // 工具栏「中断」也走这条路径：带 resume=true 并唤醒排队消息，避免整页 POST
+    // 丢掉地址里的 cursor/side/composer 等参数。
+    if let Some(form) = doc.get_element_by_id("interruptForm") {
+        let run = run.clone();
+        let disarm = disarm.clone();
+        let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            if epoch() != gen {
+                return;
+            }
+            ev.prevent_default();
+            disarm();
+            run();
+        });
+        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+        submit.forget();
     }
 
     let bind = win.clone();

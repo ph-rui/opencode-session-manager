@@ -221,7 +221,16 @@ async fn run(
         }
         "archive" | "unarchive" => {
             let archived = action == "archive";
-            patch(state, id, json!({ "archived": archived }))
+            // 两版归档字段不同：JS 只认 metadata.ocs.archived，Rust 与上游过滤认顶层
+            // archived（落到 time.archived）。两边都写，才能互相看到。
+            let value = client::get_json(state, &format!("/api/session/{id}"), &[])
+                .await
+                .map_err(|e| format!("归档失败：{e}"))?;
+            let data = value
+                .get("data")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| "归档失败：上游没有返回会话".to_string())?;
+            patch(state, id, archive_body(data, archived, crate::now_ms()))
                 .await
                 .map_err(|e| format!("归档失败：{e}"))?;
             let message = if archived {
@@ -351,6 +360,32 @@ async fn patch(state: &AppState, id: &str, body: Value) -> Result<Value, Upstrea
     .await
 }
 
+/// 归档 PATCH 的请求体：同时写顶层 `archived`（上游过滤用）和
+/// `metadata.ocs.archived`（JS 版读取用）。metadata 是整体替换，先读再改。
+fn archive_body(data: &Value, archived: bool, now: u64) -> Value {
+    let mut metadata = data
+        .get("metadata")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut ocs = metadata
+        .get("ocs")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    if archived {
+        ocs.insert("archived".to_string(), json!(now));
+    } else {
+        ocs.remove("archived");
+    }
+    if ocs.is_empty() {
+        metadata.remove("ocs");
+    } else {
+        metadata.insert("ocs".to_string(), Value::Object(ocs));
+    }
+    json!({ "archived": archived, "metadata": metadata })
+}
+
 async fn last_user_message(state: &AppState, id: &str) -> Result<String, String> {
     let value = client::get_json(
         state,
@@ -465,6 +500,24 @@ mod tests {
             assert!(ACTIONS.contains(&action), "{action}");
         }
         assert!(!ACTIONS.contains(&"drop"));
+    }
+
+    #[test]
+    fn archive_body_writes_both_sides() {
+        let data = json!({"metadata": {"keep": "x", "ocs": {"archived": 1, "note": "n"}}});
+        let body = archive_body(&data, true, 99);
+        assert_eq!(body["archived"], true);
+        assert_eq!(body["metadata"]["keep"], "x");
+        assert_eq!(body["metadata"]["ocs"]["archived"], 99);
+        assert_eq!(body["metadata"]["ocs"]["note"], "n");
+
+        let body = archive_body(&data, false, 99);
+        assert_eq!(body["archived"], false);
+        assert_eq!(body["metadata"]["keep"], "x");
+        assert_eq!(body["metadata"]["ocs"], json!({"note": "n"}));
+
+        let body = archive_body(&json!({}), false, 99);
+        assert_eq!(body["metadata"], json!({}));
     }
 
     #[test]
