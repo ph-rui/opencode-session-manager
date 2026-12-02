@@ -58,7 +58,11 @@ HTML 与静态资源按 `Accept-Encoding` 压缩(Brotli 优先,回退 gzip);CSS/
 Brotli 后约 12.2 KB、7.6 KB、133 KB。标签切换是同文档换 body:点标签后先取目标页
 HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑定;旧会话内容一直显示
 到新内容就绪。前进/后退走同一条路径,退回列表页才整页加载。左栏的会话行同样按这套
-流程切换,并保留左栏自身的滚动位置。
+流程切换,并保留左栏自身的滚动位置。标签在指针进入或键盘聚焦时先取一份目标页正文
+(10 秒内有效),点击命中就不再发请求;滚动标签栏只改 `#tabStrip` 自己的 `scrollLeft`,
+不再用 `scrollIntoView`。流式增量的贴底合并到下一帧,一帧最多读一次 `scrollHeight`。
+会话页与列表页的 `<title>` 固定为「OpenCode 会话管理器」,不随当前会话名变化;辅助页
+仍保留各自的描述性标题。
 
 输入框正文按会话存进 sessionStorage(`ocs.drafts`,最多 20 条,不含附件),切标签、
 点左栏、刷新都会填回来。发送走脚本接管的 fetch 通道:按下 Enter 或「发送」后立刻清空
@@ -213,7 +217,7 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 135 项纯逻辑单测
 (cd wasm && cargo test)                             # 11 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 33 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 425 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 427 / 0
 node ../test/wasm-ui-run.js                         # 296 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0

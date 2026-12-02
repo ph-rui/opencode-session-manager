@@ -377,7 +377,7 @@ function serveFixture() {
         req.on('end', () => ok('text/html; charset=utf-8', '<p>ok</p>'));
         return;
       }
-      if (/^\/s\/ses_(test|1|2)$/.test(url.pathname)) {
+      if (/^\/s\/ses_(test|1|2|a|b)$/.test(url.pathname)) {
         // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
         resetInbox();
@@ -390,7 +390,8 @@ function serveFixture() {
             .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
             .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
         }
-        return setTimeout(() => ok('text/html; charset=utf-8', html), 700);
+        // ses_a / ses_b 只用于标签悬停预取与拖拽，不参与「切换加载态」用例，直接返回。
+        return setTimeout(() => ok('text/html; charset=utf-8', html), /^ses_(a|b)$/.test(sid) ? 0 : 700);
       }
       if (url.pathname === '/api/session/ses_test/interrupt' && req.method === 'POST') {
         req.resume();

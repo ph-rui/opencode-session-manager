@@ -32,6 +32,13 @@ thread_local! {
     static EPOCH: Cell<u32> = Cell::new(0);
     /// 切标签的请求代次：连点两个标签时只让最后一次的结果落地。
     static NAV_SEQ: Cell<u32> = Cell::new(0);
+    /// 鼠标移到标签上时预取的整页 HTML（地址、取回时间、正文）。切标签时命中就跳过
+    /// 一次「请求 + 服务端渲染」，只做解析与挂载；正文有效期很短，过期就重新取。
+    static PREFETCH: RefCell<Option<(String, f64, String)>> = RefCell::new(None);
+    static PREFETCH_INFLIGHT: RefCell<Option<String>> = RefCell::new(None);
+    /// 流式增量期间把「贴底」合并到下一帧：每个 token 都读一次 scrollHeight 会让整篇
+    /// 长文档反复强制排版，主线程被切成碎片（与 JS 版 rAF 合并绘制的做法一致）。
+    static PIN_RAF: Cell<bool> = Cell::new(false);
     /// 这一代要清的 interval 句柄（换会话后旧会话不该继续轮询）。
     static TIMERS: RefCell<Vec<i32>> = RefCell::new(Vec::new());
     /// 这一代打开的 SSE；换会话必须关掉，否则旧会话的事件会写进新页面。
@@ -340,6 +347,40 @@ fn pin_bottom(box_el: &Element) {
     set_following(true);
 }
 
+/// 流式增量用的贴底：同一帧里的多次调用只读一次 scrollHeight。
+///
+/// 每个 token 都 `scrollTop = scrollHeight` 会把刚变长的长文档整篇强制重排一次；
+/// 一次生成上百条增量时，主线程就只剩排版。合并到下一帧后，一帧最多排一次。
+fn pin_bottom_soon(doc: &Document) {
+    if !following() || PIN_RAF.get() {
+        return;
+    }
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    PIN_RAF.set(true);
+    let gen = epoch();
+    let doc = doc.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        PIN_RAF.set(false);
+        // 已经换到别的会话：这一帧属于旧页面，不能再碰新页面的滚动位置。
+        if epoch() != gen || !following() {
+            return;
+        }
+        if let Some(box_el) = doc.get_element_by_id("messages") {
+            pin_bottom(&box_el);
+        }
+    });
+    if win
+        .request_animation_frame(cb.as_ref().unchecked_ref())
+        .is_err()
+    {
+        PIN_RAF.set(false);
+        return;
+    }
+    cb.forget();
+}
+
 /// 滚动事件里更新「是否跟随」：上滑先判，小幅上滑不能被 80px 的贴底余量吃掉。
 fn track_scroll(box_el: &Element) {
     let top = box_el.scroll_top() as f64;
@@ -470,83 +511,142 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+const PREFETCH_TTL_MS: f64 = 10_000.0;
+
+/// 取走命中的预取正文；过期条目顺手清掉。
+fn take_prefetch(href: &str) -> Option<String> {
+    PREFETCH.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let hit = slot.as_ref().is_some_and(|(cached, at, _)| {
+            cached == href && js_sys::Date::now() - *at < PREFETCH_TTL_MS
+        });
+        if hit {
+            return slot.take().map(|(_, _, text)| text);
+        }
+        if slot
+            .as_ref()
+            .is_some_and(|(_, at, _)| js_sys::Date::now() - *at >= PREFETCH_TTL_MS)
+        {
+            *slot = None;
+        }
+        None
+    })
+}
+
+/// 标签上的指针进入/按下或键盘聚焦时先取整页，点下去就不用再等服务端渲染。
+fn prefetch_page(win: &Window, href: String) {
+    let now = js_sys::Date::now();
+    if PREFETCH.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|(cached, at, _)| {
+            cached == &href && now - *at < PREFETCH_TTL_MS
+        })
+    }) {
+        return;
+    }
+    if PREFETCH_INFLIGHT.with(|slot| slot.borrow().as_deref() == Some(href.as_str())) {
+        return;
+    }
+    PREFETCH_INFLIGHT.with(|slot| *slot.borrow_mut() = Some(href.clone()));
+    let w = win.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let fetched = fetch_get(&w, &href).await;
+        PREFETCH_INFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        if let Some((200, text)) = fetched {
+            PREFETCH.with(|slot| *slot.borrow_mut() = Some((href, js_sys::Date::now(), text)));
+        }
+    });
+}
+
+/// 把取回/预取的整页换进当前文档。`seq` 用来丢弃连点标签时已经过期的结果。
+fn apply_page(win: &Window, doc: &Document, href: &str, text: &str, push: bool, seq: u32) {
+    if NAV_SEQ.with(|s| s.get()) != seq {
+        return;
+    }
+    let fallback = |w: &Window| {
+        let _ = w.location().set_href(href);
+    };
+    let Ok(parser) = web_sys::DomParser::new() else {
+        fallback(win);
+        return;
+    };
+    let Ok(next) =
+        web_sys::DomParser::parse_from_string(&parser, text, web_sys::SupportedType::TextHtml)
+    else {
+        fallback(win);
+        return;
+    };
+    let (Some(next_body), Some(_)) = (next.body(), next.get_element_by_id("chat-shell")) else {
+        // 目标不是会话页（登录/错误页）：退回整页导航，别把半截内容塞进来。
+        fallback(win);
+        return;
+    };
+    let title = next.title();
+    // 直接把解析好的 body 收养进当前文档：比 innerHTML 重解析一遍省一次整页
+    // 解析和一次 400 KB 级别的序列化。脚本元素先摘掉，避免插回文档时被重放。
+    let Ok(adopted) = doc.adopt_node(&next_body) else {
+        fallback(win);
+        return;
+    };
+    let Some(adopted_body) = adopted.dyn_into::<Element>().ok() else {
+        fallback(win);
+        return;
+    };
+    if let Ok(scripts) = adopted_body.query_selector_all("script") {
+        for i in (0..scripts.length()).rev() {
+            if let Some(node) = scripts.item(i) {
+                if let Some(parent) = node.parent_node() {
+                    let _ = parent.remove_child(&node);
+                }
+            }
+        }
+    }
+    // 旧页先把滚动位置写进 sessionStorage，再让位。
+    let _ = win.dispatch_event(&Event::new("pagehide").unwrap());
+    unmount(win);
+    let (Some(root), Some(old_body)) = (doc.document_element(), doc.body()) else {
+        fallback(win);
+        return;
+    };
+    let _ = root.replace_child(&adopted_body, &old_body);
+    if !title.is_empty() {
+        let _ = doc.set_title(&title);
+    }
+    if push {
+        if let Ok(history) = win.history() {
+            let _ = history.push_state_with_url(&JsValue::NULL, "", Some(href));
+        }
+    }
+    set_following(true);
+    set_last_top(0.0);
+    let _ = mount_session(win, doc);
+    // window 的 load 只在首次加载时发过，补一次让「图片加载完再贴底」
+    // 的逻辑照常跑；旧一代的处理器已按代次退出。
+    let _ = win.dispatch_event(&Event::new("load").unwrap());
+}
+
 /// 同文档切到另一个会话：取整页 HTML，只换 body，旧内容一直留到新内容解析完。
+/// 地址在鼠标悬停时已经取过就直接用，省掉一次请求与服务端渲染。
 fn go(win: Window, doc: Document, href: String, push: bool) {
     let seq = NAV_SEQ.with(|s| {
         let next = s.get() + 1;
         s.set(next);
         next
     });
+    if let Some(text) = take_prefetch(&href) {
+        apply_page(&win, &doc, &href, &text, push, seq);
+        return;
+    }
     let w = win.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let fetched = fetch_get(&w, &href).await;
         if NAV_SEQ.with(|s| s.get()) != seq {
             return;
         }
-        let fallback = |w: &Window| {
-            let _ = w.location().set_href(&href);
-        };
         let Some((200, text)) = fetched else {
-            fallback(&w);
+            let _ = w.location().set_href(&href);
             return;
         };
-        let Ok(parser) = web_sys::DomParser::new() else {
-            fallback(&w);
-            return;
-        };
-        let Ok(next) =
-            web_sys::DomParser::parse_from_string(&parser, &text, web_sys::SupportedType::TextHtml)
-        else {
-            fallback(&w);
-            return;
-        };
-        let (Some(next_body), Some(_)) = (next.body(), next.get_element_by_id("chat-shell")) else {
-            // 目标不是会话页（登录/错误页）：退回整页导航，别把半截内容塞进来。
-            fallback(&w);
-            return;
-        };
-        let title = next.title();
-        // 直接把解析好的 body 收养进当前文档：比 innerHTML 重解析一遍省一次整页
-        // 解析和一次 400 KB 级别的序列化。脚本元素先摘掉，避免插回文档时被重放。
-        let Ok(adopted) = doc.adopt_node(&next_body) else {
-            fallback(&w);
-            return;
-        };
-        let Some(adopted_body) = adopted.dyn_into::<Element>().ok() else {
-            fallback(&w);
-            return;
-        };
-        if let Ok(scripts) = adopted_body.query_selector_all("script") {
-            for i in (0..scripts.length()).rev() {
-                if let Some(node) = scripts.item(i) {
-                    if let Some(parent) = node.parent_node() {
-                        let _ = parent.remove_child(&node);
-                    }
-                }
-            }
-        }
-        // 旧页先把滚动位置写进 sessionStorage，再让位。
-        let _ = w.dispatch_event(&Event::new("pagehide").unwrap());
-        unmount(&w);
-        let (Some(root), Some(old_body)) = (doc.document_element(), doc.body()) else {
-            fallback(&w);
-            return;
-        };
-        let _ = root.replace_child(&adopted_body, &old_body);
-        if !title.is_empty() {
-            let _ = doc.set_title(&title);
-        }
-        if push {
-            if let Ok(history) = w.history() {
-                let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&href));
-            }
-        }
-        set_following(true);
-        set_last_top(0.0);
-        let _ = mount_session(&w, &doc);
-        // window 的 load 只在首次加载时发过，补一次让「图片加载完再贴底」
-        // 的逻辑照常跑；旧一代的处理器已按代次退出。
-        let _ = w.dispatch_event(&Event::new("load").unwrap());
+        apply_page(&w, &doc, &href, &text, push, seq);
     });
 }
 
@@ -1280,6 +1380,36 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     strip.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
     click.forget();
 
+    // 鼠标移到标签上（或键盘聚焦）就先取目标页。点击时 go() 命中这份正文，
+    // 省掉一次请求 + 服务端渲染；没命中也不影响原流程。
+    let prefetch = {
+        let win = win.clone();
+        let active = active.clone();
+        Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            if target.closest(".tabx").ok().flatten().is_some() {
+                return;
+            }
+            let Some(tab_el) = target.closest(".tab").ok().flatten() else {
+                return;
+            };
+            let Some(id) = tab_el.get_attribute("data-id") else {
+                return;
+            };
+            if id == active {
+                return;
+            }
+            let href = merge_layout(&win, &format!("/s/{id}"));
+            prefetch_page(&win, href);
+        })
+    };
+    for event in ["pointerover", "pointerdown", "focusin"] {
+        strip.add_event_listener_with_callback(event, prefetch.as_ref().unchecked_ref())?;
+    }
+    prefetch.forget();
+
     let drag: Rc<RefCell<Option<TabDrag>>> = Rc::new(RefCell::new(None));
 
     let down = {
@@ -1626,6 +1756,26 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     Ok(())
 }
 
+/// 把当前标签滚进横向标签栏的视野。用 strip 自己的 scrollLeft 而不是
+/// `scrollIntoView`：后者会连带滚动外层页面，并在每次换会话时强制整页重排
+/// （实测约 37ms）；这里只动标签栏，和 JS 版 revealActiveTab 一致。
+fn reveal_active_tab(strip: &Element) {
+    let Some(el) = strip.query_selector(".tab.active").ok().flatten() else {
+        return;
+    };
+    let er = el.get_bounding_client_rect();
+    let sr = strip.get_bounding_client_rect();
+    if er.width() == 0.0 || sr.width() == 0.0 {
+        return;
+    }
+    let left = strip.scroll_left();
+    if er.left() < sr.left() {
+        strip.set_scroll_left(left - (sr.left() - er.left()).round() as i32);
+    } else if er.right() > sr.right() {
+        strip.set_scroll_left(left + (er.right() - sr.right()).round() as i32);
+    }
+}
+
 fn render_tabs(win: &Window, nav: &Element, strip: &Element, tabs: &[logic::Tab], active: &str) {
     if tabs.is_empty() {
         let _ = nav.set_attribute("hidden", "");
@@ -1654,9 +1804,7 @@ fn render_tabs(win: &Window, nav: &Element, strip: &Element, tabs: &[logic::Tab]
         ));
     }
     let _ = strip.set_inner_html(&html);
-    if let Some(el) = strip.query_selector(".tab.active").ok().flatten() {
-        el.scroll_into_view_with_bool(false);
-    }
+    reveal_active_tab(strip);
 }
 
 /// 从当前地址取出列表筛选，拼成 `?q=...`；其余参数不带。
@@ -4357,12 +4505,8 @@ fn apply_stream(doc: &Document, kind: &str, payload: Option<&serde_json::Value>)
             }
         }
     }
-    if let Some(box_el) = doc.get_element_by_id("messages") {
-        if following() {
-            pin_bottom(&box_el);
-        }
-        update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
-    }
+    pin_bottom_soon(doc);
+    update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
     true
 }
 
@@ -4785,11 +4929,7 @@ fn apply_tool(doc: &Document, kind: &str, payload: Option<&serde_json::Value>) -
             let input = payload.get("input");
             let (head, tail) = tool_line_text(&name, input);
             upsert_tool_live(doc, &article, call_id, &head, &tail);
-            if let Some(box_el) = doc.get_element_by_id("messages") {
-                if following() {
-                    pin_bottom(&box_el);
-                }
-            }
+            pin_bottom_soon(doc);
             return false;
         }
         "session.tool.success" | "session.tool.failed" => {
@@ -4801,12 +4941,8 @@ fn apply_tool(doc: &Document, kind: &str, payload: Option<&serde_json::Value>) -
         }
         _ => return false,
     }
-    if let Some(box_el) = doc.get_element_by_id("messages") {
-        if following() {
-            pin_bottom(&box_el);
-        }
-        update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
-    }
+    pin_bottom_soon(doc);
+    update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
     true
 }
 

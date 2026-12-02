@@ -559,6 +559,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('首页是两栏（左列表 + 右会话区）', home.raw.includes('class="home-shell"') && home.raw.includes('class="home-side"') && home.raw.includes('class="home-chat"'));
     ckTrue('首页右栏是未选择会话空态', home.raw.includes('>未选择会话</h1>') && home.raw.includes('从左侧选择一个会话'));
     ckTrue('首页列表只有三列', home.raw.includes('>标题</th>') && home.raw.includes('>更新</th>') && home.raw.includes('>Tokens</th>') && !home.raw.includes('>模型</th>') && !home.raw.includes('>操作</th>'));
+    ckTrue('首页标题固定为面板名', home.raw.includes('<title>OpenCode 会话管理器</title>'));
     ckTrue('首页列表不含行内操作（进会话页处理）', !home.raw.includes('action="/s/ses_a1/archive"') && !home.raw.includes('action="/s/ses_a1/pin"') && !home.raw.includes('href="/s/ses_a1/delete"'));
     ckTrue('列表显示置顶徽标', home.raw.includes('badge pin') && home.raw.includes('置顶'));
     ckTrue('置顶会话排在前面', home.raw.indexOf('Beta 会话') < home.raw.indexOf('Alpha 会话'));
@@ -631,6 +632,7 @@ async function waitReady(port, proc, timeoutMs) {
     const session = await request(port, 'GET', '/s/ses_a1');
     ck('会话页 200', session.status, 200);
     ckTrue('会话页含标题', session.raw.includes('Alpha 会话'));
+    ckTrue('会话页 title 不随会话名变化', session.raw.includes('<title>OpenCode 会话管理器</title>'));
     ckTrue('会话页含模型', session.raw.includes('p/m1'));
     ckTrue('会话页含目录', session.raw.includes('/proj/a'));
     ckTrue('会话页含状态', session.raw.includes('运行中'));
