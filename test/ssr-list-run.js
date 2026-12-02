@@ -884,11 +884,15 @@ async function waitReady(port, proc, timeoutMs) {
 
     const archivedFromList = await act('/s/ses_a1/archive', { back: 'list' });
     ckTrue('列表归档回列表', archivedFromList.headers.location.startsWith('/?ok='));
-    ck('列表归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, true);
+    const archiveBody = JSON.parse(upstream.state.lastRequest.body);
+    ckTrue('归档写入 metadata', !!archiveBody.metadata.ocs.archived);
+    ckTrue('归档不写顶层 archived', !('archived' in archiveBody));
     await act('/s/ses_a1/archive');
-    ck('归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, true);
+    ckTrue('归档请求体仍只写 metadata', !!JSON.parse(upstream.state.lastRequest.body).metadata.ocs.archived);
     await act('/s/ses_a1/unarchive');
     ck('取消归档请求体', JSON.parse(upstream.state.lastRequest.body).archived, false);
+    ckTrue('取消归档同时清 metadata',
+      !JSON.parse(upstream.state.lastRequest.body).metadata.ocs);
 
     const fork = await act('/s/ses_a1/fork');
     ck('分叉 303', fork.status, 303);

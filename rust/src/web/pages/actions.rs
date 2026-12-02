@@ -360,8 +360,10 @@ async fn patch(state: &AppState, id: &str, body: Value) -> Result<Value, Upstrea
     .await
 }
 
-/// 归档 PATCH 的请求体：同时写顶层 `archived`（上游过滤用）和
-/// `metadata.ocs.archived`（JS 版读取用）。metadata 是整体替换，先读再改。
+/// 归档 PATCH 的请求体。归档状态以 `metadata.ocs.archived` 为准，与 JS 版一致；
+/// 不再写顶层 `archived`，否则在 JS 版取消归档后，上游仍会按 `time.archived`
+/// 把会话从默认列表滤掉。取消归档时顺带写 `archived: false`，清掉旧版本或 TUI
+/// 留下的顶层标记。metadata 是整体替换，先读再改。
 fn archive_body(data: &Value, archived: bool, now: u64) -> Value {
     let mut metadata = data
         .get("metadata")
@@ -383,7 +385,11 @@ fn archive_body(data: &Value, archived: bool, now: u64) -> Value {
     } else {
         metadata.insert("ocs".to_string(), Value::Object(ocs));
     }
-    json!({ "archived": archived, "metadata": metadata })
+    if archived {
+        json!({ "metadata": metadata })
+    } else {
+        json!({ "archived": false, "metadata": metadata })
+    }
 }
 
 async fn last_user_message(state: &AppState, id: &str) -> Result<String, String> {
@@ -503,10 +509,11 @@ mod tests {
     }
 
     #[test]
-    fn archive_body_writes_both_sides() {
+    fn archive_body_prefers_metadata() {
         let data = json!({"metadata": {"keep": "x", "ocs": {"archived": 1, "note": "n"}}});
         let body = archive_body(&data, true, 99);
-        assert_eq!(body["archived"], true);
+        // 归档只写 metadata，避免上游按 time.archived 过滤，挡住 JS 版的取消归档。
+        assert!(body.get("archived").is_none());
         assert_eq!(body["metadata"]["keep"], "x");
         assert_eq!(body["metadata"]["ocs"]["archived"], 99);
         assert_eq!(body["metadata"]["ocs"]["note"], "n");
@@ -517,6 +524,7 @@ mod tests {
         assert_eq!(body["metadata"]["ocs"], json!({"note": "n"}));
 
         let body = archive_body(&json!({}), false, 99);
+        assert_eq!(body["archived"], false);
         assert_eq!(body["metadata"], json!({}));
     }
 
