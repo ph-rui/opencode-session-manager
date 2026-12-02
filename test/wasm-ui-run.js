@@ -104,7 +104,12 @@ const SIDE_ROWS = (() => {
   for (let i = 0; i < 40; i++) {
     const k = i % 3;
     out +=
-      '<tr' + (i === 0 ? ' class="current"' : '') + '><td class="title">' +
+      '<tr' + (i === 0 ? ' class="current"' : '') +
+      ' data-id="' + links[k].slice(3) + '"' +
+      ' data-title="' + names[k] + ' ' + i + '"' +
+      ' data-dir="/tmp/proj' + k + '"' +
+      ' data-pinned="' + (i === 0 ? '1' : '0') + '"' +
+      ' data-archived="' + (i === 1 ? '1' : '0') + '"><td class="title">' +
       '<a class="row-link" href="' + links[k] + '">' + names[k] + ' ' + i + '</a></td>' +
       '<td class="upd">刚刚</td><td class="tok">1</td></tr>';
   }
@@ -129,7 +134,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="hint" id="count">共 3 个会话</span>
 <span class="status ok" id="status">已连接</span>
 </form></header>
-<div id="ocsSession" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -200,6 +205,27 @@ ${SIDE_ROWS}
 </html>
 `;
 
+const FIXTURE_LIST = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>列表夹具</title>
+<link rel="stylesheet" href="/fixture.css"></head>
+<body class="list-page">
+<div id="toast" role="status" hidden></div>
+<div class="home-shell" data-csrf="list-csrf">
+<aside class="home-side" aria-label="会话列表">
+<div class="side-inner">
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"></div></nav>
+<table class="side-table"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th></tr></thead><tbody>
+<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td></tr>
+<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1">甲</a></td><td>刚刚</td><td>1</td></tr>
+<tr data-id="ses_2" data-title="乙" data-dir="/tmp/proj2" data-pinned="0" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_2">乙</a></td><td>刚刚</td><td>1</td></tr>
+</tbody></table>
+</div>
+</aside>
+<section class="home-chat" aria-label="会话区"><p>列表夹具</p></section>
+</div>
+<script src="/ocs_wasm.js"></script>
+</body></html>`;
+
 function serveFixture() {
   const wasmJs = fs.readFileSync(path.join(STATIC, 'ocs_wasm.js'));
   const wasmBin = fs.readFileSync(path.join(STATIC, 'ocs_wasm_bg.wasm'));
@@ -212,6 +238,7 @@ function serveFixture() {
   let inboxSeq = 1;
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
+  let actionRequests = [];
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -304,6 +331,16 @@ function serveFixture() {
           res.write('data: ' + JSON.stringify(ev) + '\n\n');
         }, at));
         res.on('close', () => timers.forEach(clearTimeout));
+        return;
+      }
+      if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move)$/.test(url.pathname)) {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          actionRequests.push({ path: url.pathname, body, type: req.headers['content-type'] || '' });
+          res.writeHead(303, { location: '/list?ok=done', 'cache-control': 'no-store' });
+          res.end();
+        });
         return;
       }
       if (req.method === 'POST' && (url.pathname === '/model' || url.pathname === '/agent' || url.pathname === '/command')) {
@@ -402,6 +439,9 @@ function serveFixture() {
           inbox: ib === inboxVersion ? '' : inboxHtml(),
         }));
       }
+      if (url.pathname === '/debug/actions' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify(actionRequests));
+      }
       if (url.pathname === '/debug/cmd' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(cmdRequests));
       }
@@ -428,6 +468,9 @@ function serveFixture() {
           res.end();
         });
         return;
+      }
+      if (url.pathname === '/list') {
+        return ok('text/html; charset=utf-8', FIXTURE_LIST);
       }
       if (url.pathname === '/') {
         resetInbox();
@@ -508,7 +551,11 @@ async function startChrome() {
       await sleep(1200);
       // wasm 实例化结束后 start() 才跑，多等一轮确认交互已接管。
       for (let i = 0; i < 20; i++) {
-        if (await evalv(`document.querySelector('#input').placeholder.includes('Enter 发送')`)) break;
+        if (await evalv(`(() => {
+          const input = document.querySelector('#input');
+          if (input && input.placeholder.includes('Enter 发送')) return true;
+          return !!document.querySelector('.home-shell') && !!document.getElementById('rowMenu') && !!document.querySelector('#tabStrip .tab');
+        })()`)) break;
         await sleep(100);
       }
     };
@@ -779,6 +826,174 @@ async function startChrome() {
     await sleep(200);
     ck('拖拽调整标签顺序', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_test,ses_a');
     ck('拖拽后写回存储', await evalv(`localStorage.getItem('ocs.tabs').startsWith('ses_test\t')`), true);
+
+    /* 8b. 标签右键菜单 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_1\t甲\nses_2\t乙')})`);
+    await open(base + '/');
+    const tabMenu1 = await evalv(`(() => {
+      const tab = document.querySelector('.tab[data-id="ses_1"]');
+      const r = tab.getBoundingClientRect();
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 12, clientY: r.top + 8, button: 2 }));
+      const m = document.querySelector('#tabMenu');
+      return {
+        hidden: m.hidden,
+        items: [...m.querySelectorAll('.ctxmenu-item')].map((x) => x.textContent.trim()),
+        disabled: m.querySelector('[data-act="close-others"]').classList.contains('disabled'),
+      };
+    })()`);
+    ck('标签右键菜单弹出', tabMenu1.hidden, false);
+    ck('标签右键菜单两项', tabMenu1.items, ['关闭此标签', '关闭其他标签']);
+    ck('两个标签时关闭其他可用', tabMenu1.disabled, false);
+    await evalv(`document.querySelector('#tabMenu [data-act="close-others"]').click()`);
+    ckTrue('关闭其他标签后切到保留的会话', await waitFor(`location.pathname === '/s/ses_1'`, 5000));
+    ck('关闭其他标签后只剩一个', await evalv(`document.querySelectorAll('#tabStrip .tab').length`), 1);
+    const tabMenu2 = await evalv(`(() => {
+      const tab = document.querySelector('.tab');
+      const r = tab.getBoundingClientRect();
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 12, clientY: r.top + 8, button: 2 }));
+      const m = document.querySelector('#tabMenu');
+      const disabled = m.querySelector('[data-act="close-others"]').classList.contains('disabled');
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      return { disabled, hidden: m.hidden };
+    })()`);
+    ck('单标签时关闭其他置灰', tabMenu2.disabled, true);
+    ck('点菜单外收起标签菜单', tabMenu2.hidden, true);
+
+    /* 8c. 会话行右键菜单 */
+    await open(base + '/s/ses_test');
+    const rowMenu = await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      const m = document.querySelector('#rowMenu');
+      return {
+        hidden: m.hidden,
+        items: [...m.querySelectorAll('.ctxmenu-item')].map((x) => x.textContent.trim()),
+        left: m.getBoundingClientRect().left,
+        top: m.getBoundingClientRect().top,
+      };
+    })()`);
+    ck('会话行右键菜单弹出', rowMenu.hidden, false);
+    ck('会话行右键菜单多项', rowMenu.items, ['打开', '改名', '移动', '分叉', '置顶', '复制会话 ID', '复制转录', '取消归档', '删除']);
+    ckTrue('菜单落在视口内', rowMenu.left >= 0 && rowMenu.top >= 0);
+    const rowMenuPin = await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_test"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      return [...document.querySelectorAll('#rowMenu .ctxmenu-item')].map((x) => x.textContent.trim());
+    })()`);
+    ck('已置顶行显示取消置顶', rowMenuPin[4], '取消置顶');
+    await evalv(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+    ck('点菜单外收起会话菜单', await evalv(`document.querySelector('#rowMenu').hidden`), true);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_2"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="open"]').click();
+    })()`);
+    ckTrue('右键菜单「打开」进入会话', await waitFor(`location.pathname === '/s/ses_2'`, 5000));
+
+    const sessionHist = await evalv(`history.length`);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="pin"]').click();
+    })()`);
+    await sleep(1600);
+    ck('会话页动作留在当前会话', await evalv(`location.pathname`), '/s/ses_2');
+    ck('会话页动作不新增历史条目', await evalv(`history.length`), sessionHist);
+    ckTrue('会话页动作提示参数用完即清', !(await evalv(`location.search.includes('ok=')`)));
+
+    /* 8d. 真实鼠标拖动标签（回归：<a> 的原生拖链接不能抢走 pointer） */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_a\t甲\nses_b\t乙')})`);
+    await open(base + '/s/ses_test');
+    const dragGeo = await evalv(`(() => {
+      const a = document.querySelector('.tab[data-id="ses_b"]').getBoundingClientRect();
+      const b = document.querySelector('.tab[data-id="ses_test"]').getBoundingClientRect();
+      return { x1: Math.round(a.left + 10), y: Math.round(a.top + a.height / 2), x2: Math.round(b.left + 10) };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragGeo.x1, y: dragGeo.y, button: 'left', buttons: 1, clickCount: 1 });
+    for (const x of [dragGeo.x1 - 20, dragGeo.x1 - 60, dragGeo.x2 + 20, dragGeo.x2]) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: dragGeo.y, button: 'left', buttons: 1 });
+      await sleep(30);
+    }
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragGeo.x2, y: dragGeo.y, button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(250);
+    ck('真实鼠标拖动调整标签顺序', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_b,ses_test,ses_a');
+    ck('真实拖动后写回存储', await evalv(`localStorage.getItem('ocs.tabs').startsWith('ses_b\\t')`), true);
+
+
+    /* 8e. 列表页：标签、行菜单与动作 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_1\t甲\nses_2\t乙')})`);
+    await open(base + '/list?q=abc');
+    ck('列表页渲染标签', await evalv(`[...document.querySelectorAll('#tabStrip .tab')].map((t) => t.dataset.id).join(',')`), 'ses_test,ses_1,ses_2');
+    const listRowMenu = await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      const m = document.querySelector('#rowMenu');
+      return {
+        hidden: m.hidden,
+        items: [...m.querySelectorAll('.ctxmenu-item')].map((x) => x.textContent.trim()),
+      };
+    })()`);
+    ck('列表页会话行菜单弹出', listRowMenu.hidden, false);
+    ck('列表页会话行菜单九项', listRowMenu.items, ['打开', '改名', '移动', '分叉', '置顶', '复制会话 ID', '复制转录', '取消归档', '删除']);
+    const listHist = await evalv(`history.length`);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_test"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="pin"]').click();
+    })()`);
+    await sleep(1500);
+    const listActs = await evalv(`fetch('/debug/actions').then((r) => r.json())`);
+    const pinAct = listActs.find((a) => a.path === '/s/ses_test/pin');
+    ck('列表页置顶走 POST 动作', pinAct ? pinAct.path : 'none', '/s/ses_test/pin');
+    ckTrue('列表页动作表单带 CSRF', !!pinAct && pinAct.body.includes('list-csrf'));
+    ckTrue('动作按 urlencoded 提交', !!pinAct && pinAct.type.startsWith('application/x-www-form-urlencoded'));
+    ck('列表页动作保留筛选', await evalv(`new URLSearchParams(location.search).get('q')`), 'abc');
+    ckTrue('提示参数用完即清', !(await evalv(`location.search.includes('ok=')`)));
+    ck('动作不新增历史条目', await evalv(`history.length`), listHist);
+
+    await open(base + '/list?q=abc');
+    const listTabMenu = await evalv(`(() => {
+      const tab = document.querySelector('.tab[data-id="ses_1"]');
+      const r = tab.getBoundingClientRect();
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 12, clientY: r.top + 8, button: 2 }));
+      const m = document.querySelector('#tabMenu');
+      return {
+        hidden: m.hidden,
+        items: [...m.querySelectorAll('.ctxmenu-item')].map((x) => x.textContent.trim()),
+      };
+    })()`);
+    ck('列表页标签菜单弹出', listTabMenu.hidden, false);
+    ck('列表页标签菜单两项', listTabMenu.items, ['关闭此标签', '关闭其他标签']);
+    await evalv(`document.querySelector('#tabMenu [data-act="close"]').click()`);
+    ck('列表页关闭标签后留在列表', await evalv(`location.pathname`), '/list');
+    ck('列表页关闭标签后剩两个', await evalv(`document.querySelectorAll('#tabStrip .tab').length`), 2);
+
+    await open(base + '/list?q=abc');
+    const listDrag = await evalv(`(() => {
+      const a = document.querySelector('.tab[data-id="ses_2"]').getBoundingClientRect();
+      const b = document.querySelector('.tab[data-id="ses_test"]').getBoundingClientRect();
+      return { x1: Math.round(a.left + 10), y: Math.round(a.top + a.height / 2), x2: Math.round(b.left + 10) };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: listDrag.x1, y: listDrag.y, button: 'left', buttons: 1, clickCount: 1 });
+    for (const x of [listDrag.x1 - 20, listDrag.x1 - 60, listDrag.x2 + 20, listDrag.x2]) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: listDrag.y, button: 'left', buttons: 1 });
+      await sleep(30);
+    }
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: listDrag.x2, y: listDrag.y, button: 'left', buttons: 0, clickCount: 1 });
+    await sleep(250);
+    ck('列表页拖动调整标签顺序', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_2,ses_test');
+
+    await open(base + '/list?q=abc');
+    await evalv(`(() => { window.__mark = 7; document.querySelector('.tab[data-id="ses_2"] .tabmain').click(); })()`);
+    ckTrue('列表页点标签进入会话', await waitFor(`location.pathname === '/s/ses_2'`, 5000));
+    ckTrue('列表页点标签整页跳转', await evalv(`typeof window.__mark === 'undefined'`));
+
     const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);
     await open(base + '/');

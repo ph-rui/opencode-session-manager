@@ -7,7 +7,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
+<div id="ocsSession" data-csrf="{{ csrf }}" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -20,7 +20,7 @@
 </thead>
 <tbody>
 {% for r in list_rows %}
-<tr{% if r.current %} class="current"{% endif %}>
+<tr{% if r.current %} class="current"{% endif %} data-id="{{ r.id }}" data-title="{{ r.title }}" data-dir="{{ r.directory }}" data-pinned="{% if r.pinned %}1{% else %}0{% endif %}" data-archived="{% if r.archived %}1{% else %}0{% endif %}">
 <td class="title"><a class="row-link" href="/s/{{ r.id }}{{ list_suffix }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
 <td class="upd">{{ r.updated }}</td>
 <td class="tok">{{ r.tokens }}</td>
@@ -37,7 +37,7 @@
 <a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
 </div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip">{% for t in tabs %}<div class="tab{% if t.active %} active{% endif %}" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}{{ list_suffix }}" title="{{ t.title }}"{% if t.active %} aria-current="page"{% endif %}><span class="tabtitle">{{ t.title }}</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip">{% for t in tabs %}<div class="tab{% if t.active %} active{% endif %}" data-id="{{ t.id }}"><a class="tabmain" draggable="false" href="/s/{{ t.id }}{{ list_suffix }}" title="{{ t.title }}"{% if t.active %} aria-current="page"{% endif %}><span class="tabtitle">{{ t.title }}</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
 <header class="chat-head">
 <div class="chat-titleline">
 <a class="chip back" href="{{ all_href }}">‹ 会话</a>

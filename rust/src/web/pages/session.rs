@@ -122,6 +122,9 @@ pub struct SideRow {
     pub running: bool,
     pub retry: bool,
     pub current: bool,
+    /// 右键菜单据此决定「置顶 / 取消置顶」「归档 / 取消归档」的文案。
+    pub pinned: bool,
+    pub archived: bool,
 }
 
 pub struct ModelOption {
@@ -315,6 +318,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                     tokens: row.tokens,
                     running: row.running || state == Some("busy") || state == Some("retry"),
                     retry: state == Some("retry"),
+                    pinned: row.pinned,
+                    archived: row.archived,
                 }
             })
             .collect(),
@@ -336,6 +341,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
                 tokens: row.tokens.clone(),
                 running: row.running,
                 retry: false,
+                pinned: row.pinned,
+                archived: row.archived,
             },
         );
     }

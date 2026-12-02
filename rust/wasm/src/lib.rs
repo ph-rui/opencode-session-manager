@@ -413,8 +413,11 @@ pub fn start() -> Result<(), JsValue> {
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
     if doc.get_element_by_id("chat-shell").is_none() {
-        // 列表页也有顶栏：即时筛选不依赖会话页元素。
+        // 列表页也有顶栏与标签栏：即时筛选不依赖会话页元素。
         setup_topbar(&win, &doc)?;
+        setup_toast(&win, &doc)?;
+        setup_tabs(&win, &doc, "")?;
+        setup_row_menu(&win, &doc)?;
         return Ok(());
     }
     mount_session(&win, &doc)?;
@@ -445,6 +448,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_scroll(win, doc, &session)?;
     setup_toast(win, doc)?;
     setup_tabs(win, doc, &session)?;
+    setup_row_menu(win, doc)?;
     // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
     if let Some(root) = doc.document_element() {
         let _ = root.class_list().add_1("js-ready");
@@ -709,6 +713,470 @@ struct TabDrag {
     timer: i32,
 }
 
+
+/// 列表页整页跳；会话页走同文档切换，保留左栏与输入区状态。
+fn navigate_to(win: &Window, doc: &Document, href: &str) {
+    if doc.get_element_by_id("chat-shell").is_some() {
+        go(win.clone(), doc.clone(), href.to_string(), true);
+    } else {
+        let _ = win.location().set_href(href);
+    }
+}
+
+/// 动作完成后回到同一视图：替换当前历史条目，不因一次置顶/归档多出一条。
+fn replace_to(win: &Window, doc: &Document, href: &str) {
+    if doc.get_element_by_id("chat-shell").is_some() {
+        if let Ok(history) = win.history() {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(href));
+        }
+        go(win.clone(), doc.clone(), href.to_string(), false);
+    } else {
+        let _ = win.location().replace(href);
+    }
+}
+
+fn close_tab_now(
+    win: &Window,
+    doc: &Document,
+    nav: &Element,
+    strip: &Element,
+    tabs: &Rc<RefCell<Vec<logic::Tab>>>,
+    active: &str,
+    id: &str,
+) {
+    let Some(index) = tabs.borrow().iter().position(|tab| tab.id == id) else {
+        return;
+    };
+    let next = {
+        let mut list = tabs.borrow_mut();
+        list.remove(index);
+        save_tabs(win, doc, &list);
+        if id == active {
+            neighbor_after_close(&list, index).map(str::to_string)
+        } else {
+            None
+        }
+    };
+    match next {
+        Some(next) => {
+            // 关掉当前标签后跳到邻居：同样走同文档切换，不整页刷新。
+            let href = merge_layout(win, &format!("/s/{next}"));
+            go(win.clone(), doc.clone(), href, true);
+        }
+        None => render_tabs(win, nav, strip, &tabs.borrow(), active),
+    }
+}
+
+/// 关闭其他标签只移出栏，不动会话本身；留下的不是当前会话时切过去。
+fn close_other_tabs_now(
+    win: &Window,
+    doc: &Document,
+    nav: &Element,
+    strip: &Element,
+    tabs: &Rc<RefCell<Vec<logic::Tab>>>,
+    active: &str,
+    id: &str,
+) {
+    if !tabs.borrow().iter().any(|tab| tab.id == id) {
+        return;
+    }
+    {
+        let mut list = tabs.borrow_mut();
+        list.retain(|tab| tab.id == id);
+        save_tabs(win, doc, &list);
+    }
+    if id != active {
+        let href = merge_layout(win, &format!("/s/{id}"));
+        navigate_to(win, doc, &href);
+    } else {
+        render_tabs(win, nav, strip, &tabs.borrow(), active);
+    }
+}
+
+/* ----------------------------- 右键菜单 ----------------------------- */
+
+fn menu_element(doc: &Document, id: &str) -> Option<HtmlElement> {
+    if let Some(el) = doc.get_element_by_id(id) {
+        return el.dyn_into::<HtmlElement>().ok();
+    }
+    let body = doc.body()?;
+    let el = doc
+        .create_element("div")
+        .ok()?
+        .dyn_into::<HtmlElement>()
+        .ok()?;
+    let _ = el.set_id(id);
+    let _ = el.set_class_name("ctxmenu");
+    let _ = el.set_attribute("role", "menu");
+    let _ = el.set_attribute("hidden", "");
+    body.append_child(&el).ok()?;
+    Some(el)
+}
+
+fn menu_visible(menu: &HtmlElement) -> bool {
+    !menu.has_attribute("hidden")
+}
+
+fn hide_menu(menu: &HtmlElement) {
+    let _ = menu.set_attribute("hidden", "");
+    let _ = menu.set_inner_html("");
+}
+
+fn hide_menu_by_id(doc: &Document, id: &str) {
+    if let Some(menu) = doc
+        .get_element_by_id(id)
+        .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+    {
+        if menu_visible(&menu) {
+            hide_menu(&menu);
+        }
+    }
+}
+
+/// 先把菜单放到 0,0 量出尺寸，再夹回视口内（与旧版两个右键菜单同一算法）。
+fn place_menu(menu: &HtmlElement, x: f64, y: f64) {
+    let _ = menu.style().set_property("left", "0px");
+    let _ = menu.style().set_property("top", "0px");
+    let rect = menu.get_bounding_client_rect();
+    let (vw, vh) = web_sys::window()
+        .map(|w| {
+            (
+                w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
+                w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0));
+    let left = x.max(4.0).min((vw - rect.width() - 4.0).max(4.0));
+    let top = y.max(4.0).min((vh - rect.height() - 4.0).max(4.0));
+    let _ = menu
+        .style()
+        .set_property("left", &format!("{left}px"));
+    let _ = menu.style().set_property("top", &format!("{top}px"));
+}
+
+fn page_csrf(doc: &Document) -> String {
+    if let Some(token) = doc
+        .get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-csrf"))
+    {
+        return token;
+    }
+    doc.query_selector(".home-shell[data-csrf]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.get_attribute("data-csrf"))
+        .unwrap_or_default()
+}
+
+async fn post_action(
+    win: &Window,
+    doc: &Document,
+    id: &str,
+    action: &str,
+    fields: &[(&str, &str)],
+) -> Option<web_sys::Response> {
+    // 服务端按 application/x-www-form-urlencoded 解析；用 FormData 会变成
+    // multipart，csrf 与字段都取不到。
+    let data = web_sys::UrlSearchParams::new().ok()?;
+    data.append("csrf", &page_csrf(doc));
+    for (key, value) in fields {
+        data.append(key, value);
+    }
+    let body = data.to_string().as_string()?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&JsValue::from_str(&body));
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    let headers = web_sys::Headers::new().ok()?;
+    headers
+        .set("content-type", "application/x-www-form-urlencoded")
+        .ok()?;
+    init.set_headers(&headers);
+    let url = format!("/s/{id}/{action}");
+    let req = web_sys::Request::new_with_str_and_init(&url, &init).ok()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    value.dyn_into::<web_sys::Response>().ok()
+}
+
+/// 服务端动作成功时按 303 回到会话页并带 `ok=`；失败带 `err=`。
+/// 分叉要跟到新会话；其余动作留在当前地址，并把 `ok` 接到现有查询参数后面，
+/// 避免服务端的落地页重定向把列表筛选与布局参数冲掉。
+fn finish_action(win: &Window, doc: &Document, resp: Option<web_sys::Response>, navigate: bool) {
+    let Some(resp) = resp else {
+        show_toast(win, doc, "操作失败", "bad");
+        return;
+    };
+    let final_url = resp.url();
+    let landed = web_sys::Url::new(&final_url).ok();
+    let err = landed
+        .as_ref()
+        .and_then(|url| url.search_params().get("err"))
+        .filter(|text| !text.is_empty());
+    if !resp.ok() || err.is_some() {
+        show_toast(win, doc, err.as_deref().unwrap_or("操作失败"), "bad");
+        return;
+    }
+    if navigate {
+        navigate_to(win, doc, &final_url);
+        return;
+    }
+    let Some(current) = win.location().href().ok() else {
+        let _ = win.location().reload();
+        return;
+    };
+    let Some(url) = web_sys::Url::new(&current).ok() else {
+        let _ = win.location().reload();
+        return;
+    };
+    let params = url.search_params();
+    params.delete("err");
+    params.delete("ok");
+    if let Some(ok) = landed
+        .as_ref()
+        .and_then(|url| url.search_params().get("ok"))
+        .filter(|text| !text.is_empty())
+    {
+        params.set("ok", &ok);
+    }
+    let href = url.href();
+    replace_to(win, doc, &href);
+}
+
+fn run_action(
+    win: &Window,
+    doc: &Document,
+    id: &str,
+    action: &'static str,
+    fields: Vec<(&'static str, String)>,
+    navigate: bool,
+) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let id = id.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let borrowed: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let resp = post_action(&win, &doc, &id, action, &borrowed).await;
+        finish_action(&win, &doc, resp, navigate);
+    });
+}
+
+fn copy_transcript(win: &Window, doc: &Document, id: &str) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let url = format!("/s/{id}/export.md?thinking=hide&tools=hide");
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_get(&win, &url).await {
+            Some((200, text)) => copy_text(&win, &doc, text),
+            _ => show_toast(&win, &doc, "复制转录失败", "bad"),
+        }
+    });
+}
+
+fn row_menu_html(pinned: bool, archived: bool) -> String {
+    format!(
+        "<div class=\"ctxmenu-item\" data-act=\"open\">打开</div>\
+         <div class=\"ctxmenu-item\" data-act=\"rename\">改名</div>\
+         <div class=\"ctxmenu-item\" data-act=\"move\">移动</div>\
+         <div class=\"ctxmenu-item\" data-act=\"fork\">分叉</div>\
+         <div class=\"ctxmenu-item\" data-act=\"pin\">{}</div>\
+         <div class=\"ctxmenu-item\" data-act=\"copyid\">复制会话 ID</div>\
+         <div class=\"ctxmenu-item\" data-act=\"transcript\">复制转录</div>\
+         <div class=\"ctxmenu-item\" data-act=\"archive\">{}</div>\
+         <div class=\"ctxmenu-item danger\" data-act=\"del\">删除</div>",
+        if pinned { "取消置顶" } else { "置顶" },
+        if archived { "取消归档" } else { "归档" },
+    )
+}
+
+/// 会话行右键菜单：打开 / 改名 / 移动 / 分叉 / 置顶 / 复制 ID / 复制转录 /
+/// 归档 / 删除。列表页与会话页左栏共用；手机没有右键，仍走会话页「更多」。
+fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(body) = doc.body() else {
+        return Ok(());
+    };
+    let Some(menu) = menu_element(doc, "rowMenu") else {
+        return Ok(());
+    };
+    let target: Rc<RefCell<Option<Element>>> = Rc::new(RefCell::new(None));
+    // 手机长按也会触发 contextmenu；记下最近一次指针类型，触摸时不接管。
+    let touch = Rc::new(Cell::new(false));
+    {
+        let touch = touch.clone();
+        let down = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            touch.set(ev.pointer_type() == "touch");
+        });
+        body.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
+        down.forget();
+    }
+
+    let ctx = {
+        let doc = doc.clone();
+        let menu = menu.clone();
+        let target = target.clone();
+        let touch = touch.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            if touch.get() {
+                return;
+            }
+            let Some(el) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            if el.closest("#tabStrip").ok().flatten().is_some() {
+                return;
+            }
+            if el
+                .closest("#tabMenu, #rowMenu")
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return;
+            }
+            let Some(tr) = el.closest("tr[data-id]").ok().flatten() else {
+                *target.borrow_mut() = None;
+                hide_menu(&menu);
+                return;
+            };
+            let id = tr.get_attribute("data-id").unwrap_or_default();
+            if id.is_empty() {
+                return;
+            }
+            ev.prevent_default();
+            ev.stop_propagation();
+            hide_menu_by_id(&doc, "tabMenu");
+            let pinned = tr.get_attribute("data-pinned").as_deref() == Some("1");
+            let archived = tr.get_attribute("data-archived").as_deref() == Some("1");
+            let _ = menu.set_inner_html(&row_menu_html(pinned, archived));
+            *target.borrow_mut() = Some(tr);
+            let _ = menu.remove_attribute("hidden");
+            place_menu(&menu, ev.client_x() as f64, ev.client_y() as f64);
+        })
+    };
+    body.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
+    ctx.forget();
+
+    let click = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let menu = menu.clone();
+        let target = target.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(item) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .and_then(|el| el.closest(".ctxmenu-item").ok().flatten())
+            else {
+                return;
+            };
+            let act = item.get_attribute("data-act").unwrap_or_default();
+            let row = target.borrow_mut().take();
+            hide_menu(&menu);
+            let Some(row) = row else { return };
+            let id = row.get_attribute("data-id").unwrap_or_default();
+            if id.is_empty() {
+                return;
+            }
+            let on_list = doc.get_element_by_id("chat-shell").is_none();
+            let back: Vec<(&'static str, String)> = if on_list {
+                vec![("back", "list".to_string())]
+            } else {
+                Vec::new()
+            };
+            match act.as_str() {
+                "open" => {
+                    let href = merge_layout(&win, &format!("/s/{id}"));
+                    navigate_to(&win, &doc, &href);
+                }
+                "rename" => {
+                    let title = row.get_attribute("data-title").unwrap_or_default();
+                    let Some(value) = win
+                        .prompt_with_message_and_default("新的标题", &title)
+                        .ok()
+                        .flatten()
+                    else {
+                        return;
+                    };
+                    let value = value.trim().to_string();
+                    if value.is_empty() {
+                        return;
+                    }
+                    run_action(&win, &doc, &id, "rename", vec![("title", value)], false);
+                }
+                "move" => {
+                    let dir = row.get_attribute("data-dir").unwrap_or_default();
+                    let Some(value) = win
+                        .prompt_with_message_and_default("移动到目录(绝对路径)", &dir)
+                        .ok()
+                        .flatten()
+                    else {
+                        return;
+                    };
+                    let value = value.trim().to_string();
+                    if !value.starts_with('/') {
+                        show_toast(&win, &doc, "目标目录必须是绝对路径", "bad");
+                        return;
+                    }
+                    run_action(&win, &doc, &id, "move", vec![("directory", value)], false);
+                }
+                "fork" => run_action(&win, &doc, &id, "fork", Vec::new(), true),
+                "pin" => run_action(&win, &doc, &id, "pin", back, false),
+                "archive" => {
+                    let archived = row.get_attribute("data-archived").as_deref() == Some("1");
+                    let action = if archived { "unarchive" } else { "archive" };
+                    run_action(&win, &doc, &id, action, back, false);
+                }
+                "copyid" => copy_text(&win, &doc, id),
+                "transcript" => copy_transcript(&win, &doc, &id),
+                "del" => {
+                    let _ = win.location().set_href(&format!("/s/{id}/delete"));
+                }
+                _ => {}
+            }
+        })
+    };
+    menu.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
+
+    let dismiss = {
+        let menu = menu.clone();
+        let target = target.clone();
+        Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            if !menu_visible(&menu) {
+                return;
+            }
+            let inside = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .and_then(|el| el.closest("#rowMenu").ok().flatten())
+                .is_some();
+            if !inside {
+                *target.borrow_mut() = None;
+                hide_menu(&menu);
+            }
+        })
+    };
+    body.add_event_listener_with_callback("pointerdown", dismiss.as_ref().unchecked_ref())?;
+    dismiss.forget();
+
+    let key = {
+        let menu = menu.clone();
+        let target = target.clone();
+        Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            if ev.key() == "Escape" && menu_visible(&menu) {
+                *target.borrow_mut() = None;
+                hide_menu(&menu);
+                ev.prevent_default();
+                ev.stop_propagation();
+            }
+        })
+    };
+    body.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+    key.forget();
+    Ok(())
+}
+
 fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(nav) = doc.get_element_by_id("sessionTabs") else {
         return Ok(());
@@ -776,26 +1244,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                     return;
                 };
                 let id = tab_el.get_attribute("data-id").unwrap_or_default();
-                let index = tabs.borrow().iter().position(|tab| tab.id == id);
-                let Some(index) = index else { return };
-                let next = {
-                    let mut list = tabs.borrow_mut();
-                    list.remove(index);
-                    save_tabs(&win, &doc, &list);
-                    if id == active {
-                        neighbor_after_close(&list, index).map(str::to_string)
-                    } else {
-                        None
-                    }
-                };
-                match next {
-                    Some(next) => {
-                        // 关掉当前标签后跳到邻居：同样走同文档切换，不整页刷新。
-                        let href = merge_layout(&win, &format!("/s/{next}"));
-                        go(win.clone(), doc.clone(), href, true);
-                    }
-                    None => render_tabs(&win, &nav, &strip, &tabs.borrow(), &active),
-                }
+                close_tab_now(&win, &doc, &nav, &strip, &tabs, &active, &id);
                 return;
             }
             if let Some(tab_el) = target.closest(".tab").ok().flatten() {
@@ -821,7 +1270,8 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 let _ = tab_el.class_list().add_1("pending");
                 mark_active(&strip, &id);
                 let href = merge_layout(&win, &format!("/s/{id}"));
-                go(win.clone(), doc.clone(), href, true);
+                // 列表页没有挂 popstate，点标签仍整页跳，避免前进/后退只剩 URL 变化。
+                navigate_to(&win, &doc, &href);
             }
         })
     };
@@ -1013,6 +1463,164 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     down.forget();
     moved.forget();
     up.forget();
+
+    // 标签主体是 <a>，浏览器默认会把按住拖动当成「拖链接」，抢走 pointer 事件。
+    // 明确取消原生拖拽，排序仍由下面的 pointer 逻辑接管。
+    let dragstart = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        if target.closest(".tab").ok().flatten().is_some() {
+            ev.prevent_default();
+        }
+    });
+    strip.add_event_listener_with_callback("dragstart", dragstart.as_ref().unchecked_ref())?;
+    dragstart.forget();
+
+    // 标签右键菜单：关闭此标签 / 关闭其他标签。触摸长按仍是拖拽，进拖拽后不弹。
+    let Some(body) = doc.body() else {
+        return Ok(());
+    };
+    if let Some(menu) = menu_element(doc, "tabMenu") {
+        let menu_target: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        let ctx = {
+            let doc = doc.clone();
+            let menu = menu.clone();
+            let menu_target = menu_target.clone();
+            let drag = drag.clone();
+            let tabs = tabs.clone();
+            Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+                let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                    return;
+                };
+                let Some(tab_el) = target.closest(".tab").ok().flatten() else {
+                    return;
+                };
+                if drag.borrow().as_ref().map(|state| state.active).unwrap_or(false) {
+                    return;
+                }
+                let Some(id) = tab_el.get_attribute("data-id") else {
+                    return;
+                };
+                ev.prevent_default();
+                ev.stop_propagation();
+                hide_menu_by_id(&doc, "rowMenu");
+                let many = tabs.borrow().len() > 1;
+                let disabled = if many { "" } else { " disabled" };
+                let aria = if many { "" } else { " aria-disabled=\"true\"" };
+                let html = format!(
+                    "<div class=\"ctxmenu-item\" data-act=\"close\">关闭此标签</div>\
+                     <div class=\"ctxmenu-item{}\" data-act=\"close-others\"{}>关闭其他标签</div>",
+                    disabled, aria
+                );
+                let _ = menu.set_inner_html(&html);
+                *menu_target.borrow_mut() = Some(id);
+                let _ = menu.remove_attribute("hidden");
+                place_menu(&menu, ev.client_x() as f64, ev.client_y() as f64);
+            })
+        };
+        nav.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
+        ctx.forget();
+
+        let menu_click = {
+            let win = win.clone();
+            let doc = doc.clone();
+            let nav = nav.clone();
+            let strip = strip.clone();
+            let tabs = tabs.clone();
+            let active = active.clone();
+            let menu = menu.clone();
+            let menu_target = menu_target.clone();
+            Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+                let Some(item) = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|el| el.closest(".ctxmenu-item").ok().flatten())
+                else {
+                    return;
+                };
+                let act = item.get_attribute("data-act").unwrap_or_default();
+                let disabled = item.class_list().contains("disabled");
+                let id = menu_target.borrow_mut().take();
+                hide_menu(&menu);
+                if disabled {
+                    return;
+                }
+                let Some(id) = id else { return };
+                match act.as_str() {
+                    "close" => close_tab_now(&win, &doc, &nav, &strip, &tabs, &active, &id),
+                    "close-others" => {
+                        close_other_tabs_now(&win, &doc, &nav, &strip, &tabs, &active, &id)
+                    }
+                    _ => {}
+                }
+            })
+        };
+        menu.add_event_listener_with_callback("click", menu_click.as_ref().unchecked_ref())?;
+        menu_click.forget();
+
+        let dismiss = {
+            let menu = menu.clone();
+            let menu_target = menu_target.clone();
+            Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+                if !menu_visible(&menu) {
+                    return;
+                }
+                let inside = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|el| el.closest("#tabMenu").ok().flatten())
+                    .is_some();
+                if !inside {
+                    *menu_target.borrow_mut() = None;
+                    hide_menu(&menu);
+                }
+            })
+        };
+        body.add_event_listener_with_callback("pointerdown", dismiss.as_ref().unchecked_ref())?;
+        dismiss.forget();
+
+        let dismiss_ctx = {
+            let menu = menu.clone();
+            let menu_target = menu_target.clone();
+            Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+                if !menu_visible(&menu) {
+                    return;
+                }
+                let inside = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|el| el.closest("#tabMenu").ok().flatten())
+                    .is_some();
+                if !inside {
+                    *menu_target.borrow_mut() = None;
+                    hide_menu(&menu);
+                }
+            })
+        };
+        body.add_event_listener_with_callback_and_bool(
+            "contextmenu",
+            dismiss_ctx.as_ref().unchecked_ref(),
+            true,
+        )?;
+        dismiss_ctx.forget();
+
+        let key = {
+            let menu = menu.clone();
+            let menu_target = menu_target.clone();
+            Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+                if ev.key() == "Escape" && menu_visible(&menu) {
+                    *menu_target.borrow_mut() = None;
+                    hide_menu(&menu);
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                }
+            })
+        };
+        body.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+        key.forget();
+    }
     Ok(())
 }
 
@@ -1033,7 +1641,7 @@ fn render_tabs(win: &Window, nav: &Element, strip: &Element, tabs: &[logic::Tab]
         };
         let on = tab.id == active;
         html.push_str(&format!(
-            "<div class=\"tab{}\" data-id=\"{}\"><a class=\"tabmain\" href=\"/s/{}{}\" title=\"{}\"{}><span class=\"tabtitle\">{}</span></a><button type=\"button\" class=\"tabx\" title=\"关闭标签页\" aria-label=\"关闭标签页\">×</button></div>",
+            "<div class=\"tab{}\" data-id=\"{}\"><a class=\"tabmain\" draggable=\"false\" href=\"/s/{}{}\" title=\"{}\"{}><span class=\"tabtitle\">{}</span></a><button type=\"button\" class=\"tabx\" title=\"关闭标签页\" aria-label=\"关闭标签页\">×</button></div>",
             if on { " active" } else { "" },
             escape_html(&tab.id),
             escape_html(&tab.id),

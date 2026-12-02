@@ -8,7 +8,8 @@
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}
 {% block content %}
-<div class="home-shell">
+<div id="toast" role="status" hidden></div>
+<div class="home-shell" data-csrf="{{ csrf }}">
 <aside class="home-side" aria-label="会话列表">
 <div class="side-inner">
 {% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
@@ -24,7 +25,7 @@
 </thead>
 <tbody>
 {% for row in rows %}
-<tr{% if row.archived %} class="archived"{% endif %}>
+<tr{% if row.archived %} class="archived"{% endif %} data-id="{{ row.id }}" data-title="{{ row.title }}" data-dir="{{ row.directory }}" data-pinned="{% if row.pinned %}1{% else %}0{% endif %}" data-archived="{% if row.archived %}1{% else %}0{% endif %}">
 <td class="title"><a href="/s/{{ row.id }}{{ filter_suffix }}"><div class="tmain">{{ row.title }}{% if row.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if row.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ row.directory }}</div></a>{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}</td>
 <td class="upd">{{ row.updated }}</td>
 <td class="num">{{ row.tokens }}</td>
@@ -47,7 +48,7 @@
 </div>
 </aside>
 <section class="home-chat" aria-label="会话区">
-<nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}{{ filter_suffix }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a></div>{% endfor %}</div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" draggable="false" href="/s/{{ t.id }}{{ filter_suffix }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
 <header class="chat-head">
 <div class="chat-titleline"><h1>未选择会话</h1></div>
 </header>

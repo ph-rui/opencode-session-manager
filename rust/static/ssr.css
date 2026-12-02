@@ -3199,6 +3199,8 @@ html.js .topbar .apply {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .tab.active {
@@ -3246,6 +3248,50 @@ html.js .topbar .apply {
 .tabx:hover {
   color: var(--bad);
   background: var(--bg);
+}
+
+/* 标签 / 会话行右键菜单：光标处的小浮层，外观与命令面板一致。 */
+.ctxmenu {
+  position: fixed;
+  z-index: 80;
+  min-width: 132px;
+  padding: 4px 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+
+.ctxmenu[hidden] {
+  display: none;
+}
+
+.ctxmenu-item {
+  padding: 5px 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ctxmenu-item:hover {
+  background: var(--bg);
+}
+
+.ctxmenu-item.danger {
+  color: var(--bad);
+}
+
+.ctxmenu-item.danger:hover {
+  background: rgba(179, 38, 30, 0.08);
+}
+
+.ctxmenu-item.disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.ctxmenu-item.disabled:hover {
+  background: none;
 }
 
 .tab.dragging {
