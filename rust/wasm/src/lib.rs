@@ -2540,10 +2540,52 @@ async fn post_form_data(
     value.dyn_into::<web_sys::Response>().ok()
 }
 
+/// 智能体 / 模型这类纯文本表单走 urlencoded。
+///
+/// `fetch` 直接发 `FormData` 会编码成 multipart，而服务端的动作处理器只解
+/// urlencoded，CSRF 字段取不到就会 403（页面重载后下拉又弹回旧值）。这里把
+/// 表单字段逐项编码成 `application/x-www-form-urlencoded` 再发。
 async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys::Response> {
     let data = web_sys::FormData::new_with_form(form).ok()?;
+    let entries = web_sys::FormData::entries(&data);
+    let mut body = String::new();
+    loop {
+        let next = js_sys::Iterator::next(&entries).ok()?;
+        if next.done() {
+            break;
+        }
+        let item: JsValue = next.value();
+        let pair = js_sys::Array::from(&item);
+        let name = pair.get(0).as_string().unwrap_or_default();
+        let value = pair.get(1).as_string().unwrap_or_default();
+        if !body.is_empty() {
+            body.push('&');
+        }
+        body.push_str(&encode_component(&name));
+        body.push('=');
+        body.push_str(&encode_component(&value));
+    }
+    let headers = web_sys::Headers::new().ok()?;
+    headers
+        .set("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+        .ok()?;
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_headers(&headers);
+    init.set_body(&JsValue::from_str(&body));
+    init.set_mode(web_sys::RequestMode::SameOrigin);
     let win = web_sys::window()?;
-    post_form_data(&win, action, data).await
+    let req = web_sys::Request::new_with_str_and_init(action, &init).ok()?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .ok()?;
+    value.dyn_into::<web_sys::Response>().ok()
+}
+
+fn encode_component(text: &str) -> String {
+    js_sys::encode_uri_component(text)
+        .as_string()
+        .unwrap_or_default()
 }
 
 /// 每会话输入草稿：与旧版 `ocs.drafts` 同一个 sessionStorage 键与格式，

@@ -156,10 +156,12 @@ ${SIDE_ROWS}
 <div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/agent" class="ctl agentctl">
+<input type="hidden" name="csrf" value="test-csrf">
 <select name="agent" id="agentSel"><option value="">默认</option><option value="build" selected>Build</option><option value="plan">Plan</option></select>
 <button type="submit" class="chip apply">应用</button>
 </form>
 <form method="post" action="/model" class="ctl modelctl">
+<input type="hidden" name="csrf" value="test-csrf">
 <select name="model" id="modelSel"><option value="a/m1" data-variants="low high" selected>M1</option><option value="a/m2" data-variants="">M2</option></select>
 <label class="ctl" id="variantWrap"><select name="variant" id="variantSel"><option value="">默认</option><option value="low">low</option><option value="high" selected>high</option></select></label>
 <button type="submit" class="chip apply">应用</button>
@@ -291,6 +293,7 @@ function serveFixture() {
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
   let actionRequests = [];
+  let ctrlRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
   let dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
@@ -428,8 +431,12 @@ function serveFixture() {
         return;
       }
       if (req.method === 'POST' && (url.pathname === '/model' || url.pathname === '/agent' || url.pathname === '/command')) {
-        req.resume();
-        req.on('end', () => ok('text/html; charset=utf-8', '<p>ok</p>'));
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          ctrlRequests.push({ path: url.pathname, body, type: req.headers['content-type'] || '' });
+          ok('text/html; charset=utf-8', '<p>ok</p>');
+        });
         return;
       }
       if (/^\/s\/ses_(test|1|2|a|b)$/.test(url.pathname)) {
@@ -542,6 +549,10 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/actions' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(actionRequests));
+      }
+      if (url.pathname === '/debug/controls' && req.method === 'GET') {
+        if (url.searchParams.has('clear')) ctrlRequests.length = 0;
+        return ok('application/json; charset=utf-8', JSON.stringify(ctrlRequests));
       }
       if (url.pathname === '/debug/cmd' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(cmdRequests));
@@ -822,6 +833,11 @@ async function startChrome() {
     await sleep(350);
     ckTrue('切到无变体模型后隐藏变体下拉', await evalv(`document.querySelector('#variantWrap').hasAttribute('hidden')`));
     ckTrue('页脚模型名同步', await evalv(`document.querySelector('.pfoot-agent').textContent.includes('M2')`));
+    const modelCtrl = await evalv(`fetch('/debug/controls').then((r) => r.json()).then((a) => a[a.length - 1])`);
+    ckTrue('模型切换用 urlencoded 提交', String(modelCtrl && modelCtrl.type || '').startsWith('application/x-www-form-urlencoded'), modelCtrl && modelCtrl.type);
+    ckTrue('模型切换表单带 CSRF 与模型', !!modelCtrl && modelCtrl.path === '/model' && modelCtrl.body.includes('csrf=test-csrf') && modelCtrl.body.includes('model=a%2Fm2'), modelCtrl && modelCtrl.body);
+    ck('模型切换成功提示', await evalv(`document.getElementById('toast').textContent`), '已切换到 M2');
+    ck('模型切换提示为 ok', await evalv(`document.getElementById('toast').className`), 'ok');
     await evalv(`(() => { const m = document.querySelector('#modelSel'); m.value = 'a/m1'; m.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await sleep(350);
     ckTrue('切回有变体模型后显示变体下拉', !(await evalv(`document.querySelector('#variantWrap').hasAttribute('hidden')`)));
@@ -832,9 +848,14 @@ async function startChrome() {
     ck('置空提示为 warn', await evalv(`document.querySelector('#toast').className`), 'warn');
 
     /* 2e. tab agents 按下一个智能体 */
+    await evalv(`fetch('/debug/controls?clear=1').then(() => true)`);
     await evalv(`document.querySelector('#agentHint').click()`);
     await sleep(350);
     ck('tab agents 切换到下一个', await evalv(`document.querySelector('#agentSel').value`), 'plan');
+    const agentCtrl = await evalv(`fetch('/debug/controls').then((r) => r.json()).then((a) => a[a.length - 1])`);
+    ckTrue('智能体切换用 urlencoded 提交', String(agentCtrl && agentCtrl.type || '').startsWith('application/x-www-form-urlencoded'), agentCtrl && agentCtrl.type);
+    ckTrue('智能体切换表单带 CSRF 与智能体', !!agentCtrl && agentCtrl.path === '/agent' && agentCtrl.body.includes('csrf=test-csrf') && agentCtrl.body.includes('agent=plan'), agentCtrl && agentCtrl.body);
+    ck('智能体切换成功提示', await evalv(`document.getElementById('toast').textContent`), '已切换到智能体 Plan');
 
     /* 2f. ctrl+p commands 打开命令面板 */
     await evalv(`document.querySelector('#cmdHint').click()`);
