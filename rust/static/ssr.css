@@ -38,13 +38,14 @@ a {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 8px 12px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
 
 .brand {
+  margin-right: 4px;
   color: var(--fg);
   font-size: 14px;
   font-weight: 600;
@@ -347,7 +348,7 @@ body.resizing * {
 .chat-titleline {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
 }
 
@@ -361,6 +362,12 @@ body.resizing * {
   display: none;
 }
 
+.older-link {
+  width: auto;
+  margin: 8px 0 0;
+  vertical-align: top;
+}
+
 .chat-meta {
   margin: 3px 0 0;
   color: var(--muted);
@@ -368,7 +375,7 @@ body.resizing * {
 }
 
 .chat-ops {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
@@ -399,7 +406,8 @@ body.resizing * {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 26px;
+  /* 压住全局 button 的 30px 最小高度：JS 版 chip 由字号与内边距撑开，约 25px。 */
+  min-height: 0;
   padding: 2px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -448,6 +456,10 @@ body.resizing * {
 .info .meta {
   margin: 8px 0 0;
   grid-template-columns: auto 1fr;
+}
+
+.info .more {
+  margin-top: 8px;
 }
 
 .more > summary {
@@ -654,7 +666,7 @@ html:not(.js-ready) .chat-body {
   gap: 5px;
   align-items: center;
   color: var(--muted);
-  font-size: 0.88em;
+  font-size: 1em;
   white-space: nowrap;
 }
 
@@ -663,8 +675,16 @@ html:not(.js-ready) .chat-body {
   display: none !important;
 }
 
+.composer-tools #variantWrap {
+  /* JS 版「变体」是工具栏里的独立项（与模型表单相隔 12px），Rust 里它嵌在模型表单内，
+     表单自身的 gap 是 5px；补 7px 才能让后面几项落在与 JS 相同的位置。 */
+  margin-left: 7px;
+  font-size: 1em;
+}
+
 .composer-tools select {
   max-width: 240px;
+  min-height: 0;
   padding: 2px 4px;
   font: inherit;
   font-size: 0.92em;
@@ -748,7 +768,7 @@ html.js .apply {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
+  padding: 0 10px;
   height: 38px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -782,13 +802,15 @@ html.js .apply {
 .send-btn {
   flex: none;
   align-self: center;
-  height: 38px;
+  min-height: 0;
+  height: 19px;
   padding: 0 18px;
   border: none;
   border-radius: 8px;
   background: var(--accent);
   color: #fff;
   font: inherit;
+  font-size: 13.3333px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -1378,6 +1400,13 @@ td.ops form {
   font-size: 0.92em;
 }
 
+.msg pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.92em;
+}
+
 .msg table {
   border-collapse: collapse;
 }
@@ -1466,13 +1495,11 @@ td.ops form {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  padding: 1px 0;
+  margin: 3px 0;
 }
 
 .tmark {
-  min-width: 1em;
-  text-align: center;
-  font-weight: 700;
+  font-weight: 400;
 }
 
 /* 盲文 spinner：10 帧按 0.8s 循环，每帧显示 1/10 的时段。
@@ -1482,6 +1509,8 @@ td.ops form {
 .tmark.spin {
   display: inline-grid;
   justify-items: center;
+  min-width: 1em;
+  text-align: center;
 }
 
 .tmark.spin i {
@@ -1526,7 +1555,7 @@ details.reasoning > summary .tmark {
 .tname {
   flex: 0 1 auto;
   min-width: 0;
-  font-weight: 600;
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1536,7 +1565,7 @@ details.reasoning > summary .tmark {
   flex: 0 1 auto;
   min-width: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.92em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1544,23 +1573,29 @@ details.reasoning > summary .tmark {
 
 .tadd {
   color: var(--ok);
-  font-size: 12px;
+  font-size: 0.88em;
 }
 
 .tdel {
   color: var(--bad);
-  font-size: 12px;
+  font-size: 0.88em;
+}
+
+.tstate {
+  font-size: 0.88em;
 }
 
 .tstate.err {
   color: var(--bad);
-  font-size: 12px;
 }
 
 details.tool,
-details.explore,
+details.explore {
+  margin: 0;
+}
+
 details.reasoning {
-  margin: 3px 0;
+  margin: 6px 0;
 }
 
 details.tool > summary,
@@ -1569,9 +1604,14 @@ details.reasoning > summary {
   display: flex;
   gap: 6px;
   align-items: baseline;
-  padding: 1px 0;
+  padding: 0;
   cursor: pointer;
   list-style: none;
+}
+
+details.tool > summary,
+details.explore > summary {
+  margin: 3px 0;
 }
 
 details.tool > summary::-webkit-details-marker,
@@ -1588,25 +1628,48 @@ details.reasoning > summary::-webkit-details-marker {
 .toolbody pre,
 .gbody pre {
   margin: 4px 0 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
+  background: #f7f7f7;
+  border: 1px solid #e3e3e3;
+  border-radius: 5px;
+  max-height: 320px;
+  color: var(--muted);
+  font-size: 0.88em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow-x: auto;
 }
 
-/* 思考 */
+/* 思考：摘要行跟 JS 版一样比正文小一档，整行灰色、不加粗。 */
+details.reasoning > summary {
+  gap: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.88em;
+}
+
+details.reasoning > summary::before {
+  content: '▸';
+  padding-right: 8px;
+}
+
+details.reasoning[open] > summary::before {
+  content: '▾';
+}
+
 .reasoning .rWord {
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .reasoning .rTitle {
-  color: var(--fg);
+  color: var(--muted);
 }
 
 .reasoning .rSteps,
 .reasoning .rDur {
   color: var(--muted);
-  font-size: 12px;
+  /* summary 是 flex，行首空格会被吃掉；pre 保留 JS 版里 " · 4.7s" 的前导空格。 */
+  white-space: pre;
 }
 
 .reasoning .content {
@@ -1915,7 +1978,7 @@ pre.error {
 .prompt-footer {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 4px 14px 7px;
   border-top: 1px solid var(--line);
   background: var(--panel);
@@ -1953,11 +2016,12 @@ pre.error {
 
 .hint {
   flex: none;
+  min-height: 0;
   padding: 0;
   border: 0;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: 1em;
   color: inherit;
   cursor: pointer;
 }
@@ -3010,24 +3074,29 @@ html:not(.js) .ib-acts {
   white-space: nowrap;
 }
 
+.topbar .f > span {
+  flex: none;
+}
+
 .topbar .f input,
 .topbar .f select {
-  min-height: 26px;
-  padding: 0 8px;
+  min-height: 0;
+  padding: 5px 8px;
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
   border-radius: 6px;
-  font: inherit;
-  font-size: 12px;
+  font-family: Arial, sans-serif;
+  font-size: 13.3333px;
+  line-height: normal;
 }
 
 .topbar .f input#search {
-  width: 170px;
+  width: 180px;
 }
 
 .topbar .f select {
-  max-width: 260px;
+  max-width: 200px;
 }
 
 .topbar .chk {
@@ -3040,8 +3109,17 @@ html:not(.js) .ib-acts {
 }
 
 .topbar .chip {
-  min-height: 26px;
   font-size: 12px;
+}
+
+.topbar a.chip {
+  padding: 5px 10px;
+}
+
+/* JS 版三个顶栏按钮包在 .lbtools(gap:6px) 里；Rust 直接排在 topbar(gap:12px) 下，
+   用负外边距把那两处多余的 6px 收掉。 */
+.topbar a.chip + a.chip {
+  margin-left: -6px;
 }
 
 .topbar .status {
@@ -3130,7 +3208,7 @@ html.js .topbar .apply {
   flex: none;
   min-width: 0;
   height: 36px;
-  background: var(--bg);
+  background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
 
@@ -3167,7 +3245,7 @@ html.js .topbar .apply {
 }
 
 .tab:hover {
-  background: var(--card);
+  background: var(--bg);
 }
 
 .tabmain {
@@ -3180,7 +3258,8 @@ html.js .topbar .apply {
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 0.92em;
+  text-decoration: none;
   cursor: pointer;
   -webkit-user-drag: none;
   user-select: none;
@@ -3527,13 +3606,16 @@ body.chat-page .chat-shell {
 .chat-composer.collapsed .composer-tools .ctl-spacer,
 .chat-composer.collapsed .seg,
 .chat-composer.collapsed .cinput,
-.chat-composer.collapsed .attach-list,
-.chat-composer.collapsed .prompt-footer {
+.chat-composer.collapsed .attach-list {
   display: none;
 }
 
 .chat-composer.collapsed .composer-tools .interrupt {
   display: inline-flex;
+}
+
+.chat-composer.collapsed ~ .prompt-footer {
+  display: none;
 }
 
 .chat-composer.collapsed .progress {
@@ -3645,9 +3727,13 @@ body.chat-page .chat-shell {
     gap: 6px;
   }
   .chat-meta,
-  .chat-titleline .state,
-  .chat-titleline .info {
+  .chat-titleline .state {
     display: none;
+  }
+  /* 「更多」菜单收在「会话信息」里，窄屏保留这个入口，否则改名/移动/表单应答等动作
+     只能靠命令面板里覆盖到的那几项。 */
+  .chat-titleline .info > summary {
+    font-size: 12px;
   }
   /* 窄屏照旧版：用浮动「跳到最新」（贴消息区右下、只在离底时出现，由脚本按
      滚动位置显隐），聊天区里那条静态的隐藏。 */
@@ -3655,6 +3741,10 @@ body.chat-page .chat-shell {
     display: block;
   }
   .jump-mobile {
+    display: none;
+  }
+  /* 旧消息由滚到顶自动加载，窄屏不再单独露「加载更旧消息」。 */
+  .older-link {
     display: none;
   }
   /* 版面上省下那 44px：旧版把这一排收进命令面板，这里收进「操作」。 */

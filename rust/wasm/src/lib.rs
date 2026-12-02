@@ -3114,6 +3114,8 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
             }
         }
         "rename" => {
+            // 「更多」收在「会话信息」浮层里，先把外层展开，否则标题输入框不可见。
+            open_details_by_class(doc, "details.info");
             open_details_by_class(doc, "details.more");
             if let Ok(Some(input)) = doc.query_selector("input[name=\"title\"]") {
                 input.scroll_into_view_with_bool(false);

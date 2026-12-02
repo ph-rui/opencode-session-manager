@@ -54,28 +54,6 @@
 <dt>更新</dt><dd>{{ updated }}</dd>
 <dt>会话</dt><dd>{{ id }}</dd>
 </dl>
-</details>
-</div>
-<p class="chat-meta">更新 <span id="updatedText">{{ updated }}</span> · {{ short_id }}</p>
-<div class="chat-ops" id="chatOps">
-<input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作"{% if ops_open %} checked{% endif %}>
-<label class="chip ops-btn" for="opsToggle"><span class="ops-more">操作</span><span class="ops-less">收起</span></label>
-<div class="ops-body">
-<a class="chip" href="/s/{{ id }}/export.md">导出</a>
-<details class="tui"{% if tui_open %} open{% endif %}>
-<summary class="chip" title="给出在终端 TUI 里继续该会话的命令">在 TUI 打开</summary>
-<div class="tui-box"><code>{{ tui_command }}</code></div>
-</details>
-<form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<button type="submit" class="chip">{% if archived %}取消归档{% else %}归档{% endif %}</button>
-</form>
-{% if has_cursor %}<a class="chip" href="{{ latest_href }}">回到最新</a>{% endif %}
-{% match older_href %}
-{% when Some with (href) %}
-<a class="chip older-link" href="{{ href }}">加载更旧消息</a>
-{% when None %}
-{% endmatch %}
 <details class="more"{% if more_open %} open{% endif %}>
 <summary class="chip">更多</summary>
 <div class="more-menu">
@@ -126,9 +104,32 @@
 </p>
 </div>
 </details>
+</details>
+</div>
+<p class="chat-meta">更新 <span id="updatedText">{{ updated }}</span> · {{ short_id }}</p>
+<div class="chat-ops" id="chatOps">
+<input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作"{% if ops_open %} checked{% endif %}>
+<label class="chip ops-btn" for="opsToggle"><span class="ops-more">操作</span><span class="ops-less">收起</span></label>
+<div class="ops-body">
+<a class="chip" href="/s/{{ id }}/export.md">导出</a>
+<details class="tui"{% if tui_open %} open{% endif %}>
+<summary class="chip" title="给出在终端 TUI 里继续该会话的命令">在 TUI 打开</summary>
+<div class="tui-box"><code>{{ tui_command }}</code></div>
+</details>
+<form method="post" action="/s/{{ id }}/{% if archived %}unarchive{% else %}archive{% endif %}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit" class="chip">{% if archived %}取消归档{% else %}归档{% endif %}</button>
+</form>
+{% if has_cursor %}<a class="chip" href="{{ latest_href }}">回到最新</a>{% endif %}
+
 </div>
 <a class="chip jump-mobile" href="#latest">跳到最新 ↓</a>
 </div>
+{% match older_href %}
+{% when Some with (href) %}
+<a class="chip older-link" href="{{ href }}">加载更旧消息</a>
+{% when None %}
+{% endmatch %}
 </header>
 <div class="chat-body" id="messages">
 <div id="msgList">{% include "messages.html" %}</div>
@@ -189,14 +190,6 @@
 </div>
 </form>
 <div class="progress{% if progress_retry %} retry{% endif %}" id="progress" title="正在执行 · 连按两下 Esc 中断"{% if !show_progress %} hidden{% endif %}><span class="pbar" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="phint"><b>esc</b> interrupt</span></div>
-<div class="prompt-footer">
-<span class="pfoot-agent" title="{{ footer_agent }}">{{ footer_agent }}</span>
-<span class="pfoot-dir" title="{{ footer_dir_title }}">{{ footer_dir }}</span>
-{% if !footer_ctx.is_empty() %}<span class="pfoot-ctx" title="{{ footer_ctx_title }}"><span class="ctx-full">{{ footer_ctx }}</span><span class="ctx-compact">{{ footer_ctx_compact }}</span></span>{% endif %}
-{% if !footer_cost.is_empty() %}<span class="pfoot-cost" title="本会话费用">· {{ footer_cost }}</span>{% endif %}
-<button type="button" id="agentHint" class="hint" title="切换到下一个智能体">tab agents</button>
-<button type="button" id="cmdHint" class="hint" title="打开命令面板"><span class="hFull">ctrl+p commands</span><span class="hNarrow">/ 命令</span></button>
-</div>
 <button type="button" id="btnComposer" class="chip" aria-expanded="true" aria-label="收起输入区" title="收起输入区（只留一条细边）" hidden>▾ 收起</button>
 <noscript>
 <details class="cmdbox">
@@ -215,6 +208,14 @@
 {% endif %}
 </details>
 </noscript>
+</div>
+<div class="prompt-footer">
+<span class="pfoot-agent" title="{{ footer_agent }}">{{ footer_agent }}</span>
+<span class="pfoot-dir" title="{{ footer_dir_title }}">{{ footer_dir }}</span>
+{% if !footer_ctx.is_empty() %}<span class="pfoot-ctx" title="{{ footer_ctx_title }}"><span class="ctx-full">{{ footer_ctx }}</span><span class="ctx-compact">{{ footer_ctx_compact }}</span></span>{% endif %}
+{% if !footer_cost.is_empty() %}<span class="pfoot-cost" title="本会话费用">· {{ footer_cost }}</span>{% endif %}
+<button type="button" id="agentHint" class="hint" title="切换到下一个智能体">tab agents</button>
+<button type="button" id="cmdHint" class="hint" title="打开命令面板"><span class="hFull">ctrl+p commands</span><span class="hNarrow">/ 命令</span></button>
 </div>
 <dialog id="dlgCmd" class="dlgcmd" aria-label="命令与技能">
 <form method="post" action="/s/{{ id }}/command" class="cmdform">
