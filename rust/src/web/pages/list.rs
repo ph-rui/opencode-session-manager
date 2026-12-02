@@ -6,7 +6,7 @@ use axum::http::{Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::web::client::{self, UpstreamError};
-use crate::web::list_query::{list_href, ListParams};
+use crate::web::list_query::{list_href, with_filters, ListParams};
 use crate::web::render;
 use crate::web::sessions::{dir_options, rel_time, rows_from, DirOption};
 use crate::web::status;
@@ -26,6 +26,10 @@ pub struct ListPage {
     pub filter_dirs: Vec<DirOption>,
     pub filter_action: String,
     pub show_archived: bool,
+    /// 窄屏筛选面板展开；写进模板类名与表单隐藏字段。
+    pub filters_open: bool,
+    /// 进入会话时要带上的列表筛选（`?q=...` 或空）。
+    pub filter_suffix: String,
     pub next_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
@@ -56,11 +60,15 @@ pub struct RowView {
 pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ListParams::from_query(&query);
+    let filters_open = matches!(
+        crate::web::forms::field(&crate::web::forms::parse_urlencoded(query.as_bytes()), "filters"),
+        Some("1") | Some("true")
+    );
     let tab_views = tabs::views(&tabs::from_headers(req.headers()), "");
     let pairs = crate::web::forms::parse_urlencoded(query.as_bytes());
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
-    let retry = list_href(&params, &[]);
+    let retry = with_filters(list_href(&params, &[]), filters_open);
     let query = params.upstream_query();
     let refs: Vec<(&str, &str)> = query
         .iter()
@@ -114,8 +122,9 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     } else {
         format!("共 {count} 个会话")
     };
-    let next_href = next_cursor(&value).map(|cursor| list_href(&params, &[("cursor", &cursor)]));
-    let latest_href = list_href(&params, &[("cursor", "")]);
+    let next_href = next_cursor(&value)
+        .map(|cursor| with_filters(list_href(&params, &[("cursor", &cursor)]), filters_open));
+    let latest_href = with_filters(list_href(&params, &[("cursor", "")]), filters_open);
     let connection = status::connection(state).await;
     let skip = crate::web::forms::cookie(req.headers(), "ocs_update_skip").unwrap_or_default();
     crate::update::warm(state);
@@ -129,6 +138,8 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         filter_dirs: dirs,
         filter_action: "/".to_string(),
         show_archived: params.archived,
+        filters_open,
+        filter_suffix: with_filters(params.suffix(), filters_open),
         next_href,
         latest_href: latest_href.clone(),
         has_cursor: params.cursor.is_some(),

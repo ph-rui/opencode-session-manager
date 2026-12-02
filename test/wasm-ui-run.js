@@ -75,6 +75,7 @@ html.js .apply { display: none; }
 .tab.pending .tabmain { opacity: 0.55; }
 #btnComposer[hidden] { display: none; }
 .chat-composer { position: relative; }
+#chatOps { position: absolute; left: -9999px; top: 0; }
 #btnComposer { position: absolute; top: 3px; right: 10px; }
 .tab { display: inline-flex; align-items: center; height: 32px; }
 .tabmain, .tabx { height: 30px; }
@@ -136,8 +137,8 @@ ${SIDE_ROWS}
 </aside>
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><button type="button" class="tabmain" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></button><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
 <summary><span class="ibCount">2 queued</span><span class="ibNext"> · 第一条</span></summary>
@@ -163,7 +164,7 @@ ${SIDE_ROWS}
 <form method="post" action="/interrupt" class="ctl interrupt" id="interruptForm"><button type="submit">■ 中断</button></form>
 </div>
 <p class="chat-meta"><span class="state" id="stateBadge">● 运行中</span> · 更新 <span id="updatedText">刚刚</span> · 夹具</p>
-<div class="chat-ops" id="chatOps"><details class="more"><summary class="chip">更多</summary><div class="more-menu">
+<div class="chat-ops" id="chatOps"><details class="info"><summary>会话信息</summary><dl class="meta"><dt>目录</dt><dd>/tmp/proj</dd></dl></details><input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作"><details class="more"><summary class="chip">更多</summary><div class="more-menu">
 <form method="post" action="/s/ses_test/compact" id="compactForm"><button type="submit">压缩上下文</button></form>
 <div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form></div>
 </div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
@@ -1135,6 +1136,119 @@ async function startChrome() {
     ck('命令带附件时不发请求', afterAttachCmds.length, beforeAttachCmds);
     // 这一组用例把消息区拉回过顶部：离开前放回底部，别把「置顶」状态带给下一组。
     await evalv(`(() => { const b = document.querySelector('#messages'); b.scrollTop = b.scrollHeight; })()`);
+
+    /* 10j. 地址栏状态 */
+    const param = (key) =>
+      evalv(`new URLSearchParams(location.search).get(${JSON.stringify(key)})`);
+    const openDlg = (id) => evalv(`document.querySelector('#${id}').open`);
+
+    await open(base + '/');
+    ck('标签改用链接', await evalv(`document.querySelector('.tab[data-id="ses_test"] .tabmain').tagName`), 'A');
+    ck('标签链接指向会话页', await evalv(`document.querySelector('.tab[data-id="ses_test"] .tabmain').getAttribute('href')`), '/s/ses_test');
+
+    // 图片预览：打开压一条历史，返回键能关；刷新时按参数补开。
+    let hist = await evalv(`history.length`);
+    await evalv(`document.querySelector('#att_img').click()`);
+    await sleep(120);
+    ck('图片预览写 img 参数', await param('img'), 'msg_keep:0');
+    ck('图片预览新增历史', (await evalv(`history.length`)) - hist, 1);
+    await evalv(`history.back()`);
+    await sleep(300);
+    ck('返回键关闭预览', await openDlg('dlgImage'), false);
+    ck('返回键撤掉 img 参数', await param('img'), null);
+    await open(base + '/?img=msg_keep%3A0');
+    ck('带 img 参数刷新直接打开预览', await openDlg('dlgImage'), true);
+    ck('刷新还原同一张图', await evalv(`document.querySelector('#imgView').getAttribute('src').startsWith('data:image/png')`), true);
+    await evalv(`document.querySelector('#imgViewClose').click()`);
+    await sleep(80);
+    ck('关闭预览撤掉参数', await param('img'), null);
+
+    // 左栏开关用 replace：地址栏更新，历史不增长。
+    await open(base + '/');
+    hist = await evalv(`history.length`);
+    await evalv(`document.querySelector('#btnList').click()`);
+    await sleep(150);
+    ck('左栏收起写 side=0', await param('side'), '0');
+    ck('左栏开关不新增历史', await evalv(`history.length`), hist);
+    await open(base + '/?side=0');
+    ck('带 side=0 刷新保持收起', await evalv(`document.querySelector('#chat-shell').classList.contains('side-open')`), false);
+    await open(base + '/?side=1');
+    ck('URL 的 side=1 压过标签页存储', await evalv(`document.querySelector('#chat-shell').classList.contains('side-open')`), true);
+
+    // 输入区收起同样用 replace。
+    await open(base + '/');
+    hist = await evalv(`history.length`);
+    await evalv(`document.querySelector('#btnComposer').click()`);
+    await sleep(120);
+    ck('输入区收起写 composer=0', await param('composer'), '0');
+    ck('输入区开关不新增历史', await evalv(`history.length`), hist);
+    await open(base + '/?composer=0');
+    ck('带 composer=0 刷新保持收起', await evalv(`document.querySelector('#composer').classList.contains('collapsed')`), true);
+    await open(base + '/?composer=1');
+    ck('URL 的 composer=1 压过本地存储', await evalv(`document.querySelector('#composer').classList.contains('collapsed')`), false);
+
+    // 筛选面板：开关写 filters，表单补隐藏字段，刷新保持展开。
+    await open(base + '/');
+    hist = await evalv(`history.length`);
+    await evalv(`document.querySelector('#btnFilters').click()`);
+    await sleep(80);
+    ck('筛选面板写 filters=1', await param('filters'), '1');
+    ck('筛选开关不新增历史', await evalv(`history.length`), hist);
+    ck('筛选表单补隐藏字段', await evalv(`!!document.querySelector('.topbar-form input[name="filters"]')`), true);
+    await open(base + '/?filters=1');
+    ck('带 filters=1 刷新保持展开', await evalv(`document.querySelector('#topbar').classList.contains('filters-open')`), true);
+    ck('标签链接带上筛选面板状态', await evalv(`new URL(document.querySelector('.tab[data-id="ses_test"] .tabmain').getAttribute('href'), location.href).searchParams.get('filters')`), '1');
+
+    // 展开项：详情用 toggle、复选框用 change，都以 replace 回写。
+    await open(base + '/');
+    await evalv(`document.querySelector('details.info > summary').click()`);
+    await sleep(80);
+    ck('会话信息展开写 info=1', await param('info'), '1');
+    await open(base + '/?info=1');
+    ck('带 info=1 刷新保持展开', await evalv(`document.querySelector('details.info').hasAttribute('open')`), true);
+    await open(base + '/');
+    await evalv(`document.querySelector('#opsToggle').click()`);
+    await sleep(80);
+    ck('更多操作展开写 ops=1', await param('ops'), '1');
+    await open(base + '/?ops=1');
+    ck('带 ops=1 刷新保持勾选', await evalv(`document.querySelector('#opsToggle').checked`), true);
+
+    // 帮助与命令面板：显式打开压历史；关闭只撤参数。
+    await open(base + '/');
+    hist = await evalv(`history.length`);
+    await typeIn('/help', 5);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('帮助打开写 help=1', await param('help'), '1');
+    ck('帮助打开新增历史', (await evalv(`history.length`)) - hist, 1);
+    await evalv(`history.back()`);
+    await sleep(300);
+    ck('返回键关闭帮助', await openDlg('dlgHelp'), false);
+    await open(base + '/?help=1');
+    ck('带 help=1 刷新直接打开帮助', await openDlg('dlgHelp'), true);
+    await evalv(`document.querySelector('#helpClose').click()`);
+    await sleep(80);
+    ck('关闭帮助撤掉参数', await param('help'), null);
+
+    await open(base + '/');
+    hist = await evalv(`history.length`);
+    await evalv(`document.querySelector('#cmdHint').click()`);
+    await sleep(120);
+    ck('命令面板打开写 cmd=1', await param('cmd'), '1');
+    ck('命令面板新增历史', (await evalv(`history.length`)) - hist, 1);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await sleep(80);
+    ck('Esc 关闭命令面板撤掉参数', await param('cmd'), null);
+    await open(base + '/?cmd=1');
+    ck('带 cmd=1 刷新直接打开面板', await evalv(`!document.querySelector('#cmds').hidden`), true);
+
+    // 切会话只带布局与列表筛选，不带浮层。
+    await open(base + '/?filters=1&side=1');
+    await evalv(`document.querySelector('.tab[data-id="ses_1"] .tabmain').click()`);
+    ckTrue('切会话完成', await waitFor(`location.pathname === '/s/ses_1'`, 5000));
+    ck('切会话保留布局参数', await evalv(`new URLSearchParams(location.search).get('filters')`), '1');
+    ck('切会话保留左栏状态', await evalv(`new URLSearchParams(location.search).get('side')`), '1');
+    await open(base + '/');
 
     /* 11. 轮询刷新状态与消息 */
     await open(base + '/?live=1');

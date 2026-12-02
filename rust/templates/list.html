@@ -2,6 +2,7 @@
 {% block title %}会话 - OpenCode 会话管理器{% endblock %}
 {% block body_class %}list-page{% endblock %}
 {% block wrap_class %} wide{% endblock %}
+{% block topbar_class %}{% if filters_open %} filters-open{% endif %}{% endblock %}
 {% block topbar %}{% include "topbar.html" %}{% endblock %}
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
@@ -24,7 +25,7 @@
 <tbody>
 {% for row in rows %}
 <tr{% if row.archived %} class="archived"{% endif %}>
-<td class="title"><a href="/s/{{ row.id }}"><div class="tmain">{{ row.title }}{% if row.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if row.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ row.directory }}</div></a>{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}</td>
+<td class="title"><a href="/s/{{ row.id }}{{ filter_suffix }}"><div class="tmain">{{ row.title }}{% if row.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if row.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ row.directory }}</div></a>{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}</td>
 <td class="upd">{{ row.updated }}</td>
 <td class="num">{{ row.tokens }}</td>
 </tr>
@@ -46,7 +47,7 @@
 </div>
 </aside>
 <section class="home-chat" aria-label="会话区">
-<nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a></div>{% endfor %}</div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}{{ filter_suffix }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a></div>{% endfor %}</div></nav>
 <header class="chat-head">
 <div class="chat-titleline"><h1>未选择会话</h1></div>
 </header>

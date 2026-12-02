@@ -8,7 +8,7 @@
 {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
-<header class="topbar" id="topbar">
+<header class="topbar{% block topbar_class %}{% endblock %}" id="topbar">
 <a class="brand" href="/">OpenCode 会话管理器</a>
 {% block topbar %}{% endblock %}
 <nav class="nav">

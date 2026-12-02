@@ -1434,8 +1434,9 @@ fn render_user(message: &Value) -> String {
         .cloned()
         .unwrap_or_default();
     if !files.is_empty() {
+        let message_id = json_str(message, "id");
         html.push_str("<div class=\"atts\">");
-        for file in &files {
+        for (file_index, file) in files.iter().enumerate() {
             let mime = json_str(file, "mime");
             let data = json_str(file, "data");
             let source = file
@@ -1474,7 +1475,9 @@ fn render_user(message: &Value) -> String {
             html.push_str("</div>");
             if mime.starts_with("image/") && !data.is_empty() {
                 html.push_str(&format!(
-                    "<img class=\"att-img\" alt=\"{}\" title=\"点击放大\" role=\"button\" tabindex=\"0\" aria-label=\"放大图片：{}\" src=\"data:{};base64,{}\">",
+                    "<img class=\"att-img\" data-img-id=\"{}:{}\" alt=\"{}\" title=\"点击放大\" role=\"button\" tabindex=\"0\" aria-label=\"放大图片：{}\" src=\"data:{};base64,{}\">",
+                    esc(&message_id),
+                    file_index,
                     esc(&name),
                     esc(&name),
                     esc(&mime),

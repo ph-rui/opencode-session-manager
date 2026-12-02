@@ -78,6 +78,210 @@ fn epoch() -> u32 {
     EPOCH.with(|c| c.get())
 }
 
+/* ----------------------------- 地址栏状态 ----------------------------- */
+
+/// 当前地址的查询参数；URL 解析失败时当作没有。
+fn url_param(win: &Window, key: &str) -> Option<String> {
+    let href = win.location().href().ok()?;
+    let url = web_sys::Url::new(&href).ok()?;
+    url.search_params().get(key)
+}
+
+fn url_flag(win: &Window, key: &str) -> bool {
+    matches!(url_param(win, key).as_deref(), Some("1") | Some("true"))
+}
+
+/// 增删一个查询参数并同步地址栏；值不变时不写历史。
+/// `push=true` 用于导航与对话框，`false` 用于布局开关。
+fn url_set(win: &Window, key: &str, value: Option<&str>, push: bool) {
+    let Ok(href) = win.location().href() else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::new(&href) else {
+        return;
+    };
+    let params = url.search_params();
+    match value {
+        Some(value) => params.set(key, value),
+        None => params.delete(key),
+    }
+    let next = url.href();
+    if next == href {
+        return;
+    }
+    let Ok(history) = win.history() else {
+        return;
+    };
+    if push {
+        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&next));
+    } else {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&next));
+    }
+}
+
+fn url_set_global(key: &str, value: Option<&str>, push: bool) {
+    if let Some(win) = web_sys::window() {
+        url_set(&win, key, value, push);
+    }
+}
+
+/// 会话切换时只带布局与列表筛选，浮层和展开项不跟到下一个会话。
+fn merge_layout(win: &Window, href: &str) -> String {
+    let Ok(current) = win.location().href() else {
+        return href.to_string();
+    };
+    let Ok(target) = web_sys::Url::new_with_base(href, &current) else {
+        return href.to_string();
+    };
+    if let Ok(current) = web_sys::Url::new(&current) {
+        let from = current.search_params();
+        let to = target.search_params();
+        for key in [
+            "side",
+            "composer",
+            "filters",
+            "q",
+            "dir",
+            "project",
+            "order",
+            "archived",
+        ] {
+            match from.get(key) {
+                Some(value) => to.set(key, &value),
+                None => to.delete(key),
+            }
+        }
+    }
+    target.href()
+}
+
+fn set_details_open(doc: &Document, selector: &str, open: bool) {
+    if let Ok(Some(el)) = doc.query_selector(selector) {
+        if open {
+            let _ = el.set_attribute("open", "");
+        } else {
+            let _ = el.remove_attribute("open");
+        }
+    }
+}
+
+fn set_checked(doc: &Document, id: &str, checked: bool) {
+    if let Some(el) = doc
+        .get_element_by_id(id)
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    {
+        el.set_checked(checked);
+    }
+}
+
+/// 按地址栏还原布局与浮层。前进/后退与首次挂载共用；只改界面，不写历史。
+fn sync_url_state(win: &Window, doc: &Document) {
+    if let Some(open) = url_param(win, "side").map(|v| v == "1" || v == "true") {
+        if let Some(shell) = doc.get_element_by_id("chat-shell") {
+            let _ = shell.class_list().toggle_with_force("side-open", open);
+        }
+        set_side_cookie(doc, open);
+        paint_handle(doc.get_element_by_id("btnList").as_ref(), open);
+    }
+
+    let composer = match url_param(win, "composer").as_deref() {
+        Some("0") | Some("false") => Some(true),
+        Some("1") | Some("true") => Some(false),
+        _ => None,
+    };
+    if let (Some(hidden), Some(comp), Some(btn)) = (
+        composer,
+        doc.get_element_by_id("composer"),
+        doc.get_element_by_id("btnComposer"),
+    ) {
+        paint_composer(&comp, &btn, hidden);
+    }
+
+    let filters = url_flag(win, "filters");
+    if let Some(bar) = doc.get_element_by_id("topbar") {
+        let _ = bar.class_list().toggle_with_force("filters-open", filters);
+    }
+    if let Some(btn) = doc.get_element_by_id("btnFilters") {
+        let _ = btn.set_attribute("aria-expanded", if filters { "true" } else { "false" });
+    }
+    if let Ok(Some(form)) = doc.query_selector(".topbar-form") {
+        paint_filter_input(doc, &form, filters);
+    }
+
+    set_details_open(doc, "details.info", url_flag(win, "info"));
+    set_details_open(doc, "details.more", url_flag(win, "more"));
+    set_details_open(doc, "details.tui", url_flag(win, "tui"));
+    set_checked(doc, "opsToggle", url_flag(win, "ops"));
+
+    if url_flag(win, "help") {
+        open_help(doc, false);
+    } else if let Some(dlg) = doc
+        .get_element_by_id("dlgHelp")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    {
+        if dlg.open() {
+            dlg.close();
+        }
+    }
+
+    if url_flag(win, "cmd") {
+        open_commands(win, doc, true);
+    } else {
+        close_commands(doc);
+    }
+
+    match url_param(win, "img") {
+        Some(id) => match find_message_image(doc, &id) {
+            Some(img) => {
+                let src = img.get_attribute("src").unwrap_or_default();
+                let name = img
+                    .get_attribute("alt")
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "图片".to_string());
+                open_image(doc, &src, &name, Some(&id), false);
+            }
+            None => close_image(doc),
+        },
+        None => close_image(doc),
+    }
+}
+
+/// 展开项点击后写回地址栏；用 replace，不把每次开合都塞进历史。
+fn setup_details_url(win: &Window, doc: &Document) {
+    for (selector, key) in [
+        ("details.info", "info"),
+        ("details.more", "more"),
+        ("details.tui", "tui"),
+    ] {
+        let Ok(Some(el)) = doc.query_selector(selector) else {
+            continue;
+        };
+        let win = win.clone();
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            let open = target.has_attribute("open");
+            url_set(&win, key, if open { Some("1") } else { None }, false);
+        });
+        let _ = el.add_event_listener_with_callback("toggle", cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+    if let Some(el) = doc.get_element_by_id("opsToggle") {
+        let win = win.clone();
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let checked = ev
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+                .map(|el| el.checked())
+                .unwrap_or(false);
+            url_set(&win, "ops", if checked { Some("1") } else { None }, false);
+        });
+        let _ = el.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
+        cb.forget();
+    }
+}
+
 fn track_timer(id: i32) {
     TIMERS.with(|t| t.borrow_mut().push(id));
 }
@@ -254,6 +458,9 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_asks(win, doc, &session)?;
     setup_inbox(win, doc, &session, live.clone())?;
     setup_interrupt_keys(win, doc, &session, live)?;
+    setup_details_url(win, doc);
+    // 首帧由服务端按参数画出布局；对话框与图片预览在挂载后按地址栏补开。
+    sync_url_state(win, doc);
     Ok(())
 }
 
@@ -352,6 +559,7 @@ fn setup_popstate(win: &Window, doc: &Document) -> Result<(), JsValue> {
             .and_then(|el| el.get_attribute("data-session-id"))
             .unwrap_or_default();
         if path.rsplit('/').next().unwrap_or("") == current {
+            sync_url_state(&w, &doc2);
             return;
         }
         let search = w.location().search().unwrap_or_default();
@@ -423,7 +631,32 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
 
 /// 窄屏的「筛选」按钮：展开/收起工程目录、排序、已归档与计数。
 /// 没有脚本时按钮保持 `hidden`，这些字段照常显示，不影响提交。
-fn setup_filter_toggle(_win: &Window, doc: &Document) -> Result<(), JsValue> {
+/// 筛选面板展开时给表单补一个隐藏字段，提交搜索/筛选后仍保持展开。
+fn paint_filter_input(doc: &Document, form: &Element, open: bool) {
+    let existing = form
+        .query_selector("input[name=\"filters\"]")
+        .ok()
+        .flatten();
+    match (existing, open) {
+        (Some(input), false) => {
+            let _ = input.remove();
+        }
+        (Some(input), true) => {
+            let _ = input.set_attribute("value", "1");
+        }
+        (None, true) => {
+            if let Ok(el) = doc.create_element("input") {
+                let _ = el.set_attribute("type", "hidden");
+                let _ = el.set_attribute("name", "filters");
+                let _ = el.set_attribute("value", "1");
+                let _ = form.append_child(&el);
+            }
+        }
+        (None, false) => {}
+    }
+}
+
+fn setup_filter_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(btn) = doc.get_element_by_id("btnFilters") else {
         return Ok(());
     };
@@ -431,14 +664,28 @@ fn setup_filter_toggle(_win: &Window, doc: &Document) -> Result<(), JsValue> {
         return Ok(());
     };
     let _ = btn.remove_attribute("hidden");
+    let _ = btn.set_attribute(
+        "aria-expanded",
+        if bar.class_list().contains("filters-open") {
+            "true"
+        } else {
+            "false"
+        },
+    );
     let click = {
+        let win = win.clone();
         let btn = btn.clone();
         let bar = bar.clone();
+        let doc = doc.clone();
         Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             ev.prevent_default();
             let open = !bar.class_list().contains("filters-open");
             let _ = bar.class_list().toggle_with_force("filters-open", open);
             let _ = btn.set_attribute("aria-expanded", if open { "true" } else { "false" });
+            if let Ok(Some(form)) = doc.query_selector(".topbar-form") {
+                paint_filter_input(&doc, &form, open);
+            }
+            url_set(&win, "filters", if open { Some("1") } else { None }, false);
         })
     };
     btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
@@ -495,7 +742,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         .as_ref()
         .filter(|_| !was_following)
         .map(scroll_anchor);
-    render_tabs(&nav, &strip, &tabs.borrow(), &active);
+    render_tabs(win, &nav, &strip, &tabs.borrow(), &active);
     if let Some(el) = messages_box {
         if was_following {
             pin_bottom(&el);
@@ -544,9 +791,10 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 match next {
                     Some(next) => {
                         // 关掉当前标签后跳到邻居：同样走同文档切换，不整页刷新。
-                        go(win.clone(), doc.clone(), format!("/s/{next}"), true);
+                        let href = merge_layout(&win, &format!("/s/{next}"));
+                        go(win.clone(), doc.clone(), href, true);
                     }
-                    None => render_tabs(&nav, &strip, &tabs.borrow(), &active),
+                    None => render_tabs(&win, &nav, &strip, &tabs.borrow(), &active),
                 }
                 return;
             }
@@ -572,7 +820,8 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 // 直到新页面解析完整体换掉——先清空/遮挡才是「切标签后内容没了」。
                 let _ = tab_el.class_list().add_1("pending");
                 mark_active(&strip, &id);
-                go(win.clone(), doc.clone(), format!("/s/{id}"), true);
+                let href = merge_layout(&win, &format!("/s/{id}"));
+                go(win.clone(), doc.clone(), href, true);
             }
         })
     };
@@ -752,7 +1001,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 changed
             };
             if changed {
-                render_tabs(&nav, &strip, &tabs.borrow(), &active);
+                render_tabs(&win, &nav, &strip, &tabs.borrow(), &active);
             }
         })
     };
@@ -767,13 +1016,14 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     Ok(())
 }
 
-fn render_tabs(nav: &Element, strip: &Element, tabs: &[logic::Tab], active: &str) {
+fn render_tabs(win: &Window, nav: &Element, strip: &Element, tabs: &[logic::Tab], active: &str) {
     if tabs.is_empty() {
         let _ = nav.set_attribute("hidden", "");
         let _ = strip.set_inner_html("");
         return;
     }
     let _ = nav.remove_attribute("hidden");
+    let suffix = list_search_suffix(win);
     let mut html = String::new();
     for tab in tabs {
         let title = if tab.title.is_empty() {
@@ -783,9 +1033,11 @@ fn render_tabs(nav: &Element, strip: &Element, tabs: &[logic::Tab], active: &str
         };
         let on = tab.id == active;
         html.push_str(&format!(
-            "<div class=\"tab{}\" data-id=\"{}\"><button type=\"button\" class=\"tabmain\" title=\"{}\"{}><span class=\"tabtitle\">{}</span></button><button type=\"button\" class=\"tabx\" title=\"关闭标签页\" aria-label=\"关闭标签页\">×</button></div>",
+            "<div class=\"tab{}\" data-id=\"{}\"><a class=\"tabmain\" href=\"/s/{}{}\" title=\"{}\"{}><span class=\"tabtitle\">{}</span></a><button type=\"button\" class=\"tabx\" title=\"关闭标签页\" aria-label=\"关闭标签页\">×</button></div>",
             if on { " active" } else { "" },
             escape_html(&tab.id),
+            escape_html(&tab.id),
+            suffix,
             escape_html(title),
             if on { " aria-current=\"page\"" } else { "" },
             escape_html(title),
@@ -794,6 +1046,32 @@ fn render_tabs(nav: &Element, strip: &Element, tabs: &[logic::Tab], active: &str
     let _ = strip.set_inner_html(&html);
     if let Some(el) = strip.query_selector(".tab.active").ok().flatten() {
         el.scroll_into_view_with_bool(false);
+    }
+}
+
+/// 从当前地址取出列表筛选，拼成 `?q=...`；其余参数不带。
+fn list_search_suffix(win: &Window) -> String {
+    let Ok(href) = win.location().href() else {
+        return String::new();
+    };
+    let Ok(url) = web_sys::Url::new(&href) else {
+        return String::new();
+    };
+    let from = url.search_params();
+    let mut out = web_sys::UrlSearchParams::new().ok();
+    let Some(params) = out.as_mut() else {
+        return String::new();
+    };
+    for key in ["q", "dir", "project", "order", "archived", "filters"] {
+        if let Some(value) = from.get(key) {
+            params.set(key, &value);
+        }
+    }
+    let text = params.to_string().as_string().unwrap_or_default();
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!("?{text}")
     }
 }
 
@@ -868,10 +1146,14 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
     // 手机上收起不影响桌面。没记过时：桌面默认展开，手机默认收起成一条细边。
     let narrow = is_narrow(win);
     let key = composer_key(narrow);
-    let hidden = match local_get(win, &key).as_deref() {
-        Some("1") => true,
-        Some("0") => false,
-        _ => narrow,
+    let hidden = match url_param(win, "composer").as_deref() {
+        Some("1") | Some("true") => false,
+        Some("0") | Some("false") => true,
+        _ => match local_get(win, &key).as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => narrow,
+        },
     };
     paint_composer(&comp, &btn, hidden);
 
@@ -884,6 +1166,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             let hidden = !comp.class_list().contains("collapsed");
             local_set(&win, &composer_key(is_narrow(&win)), if hidden { "1" } else { "0" });
             paint_composer(&comp, &btn, hidden);
+            url_set(&win, "composer", Some(if hidden { "0" } else { "1" }), false);
             if !hidden {
                 if let Some(input) = win
                     .document()
@@ -916,6 +1199,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
             local_set(&win, &composer_key(is_narrow(&win)), "0");
             paint_composer(&comp, &btn, false);
+            url_set(&win, "composer", Some("1"), false);
             if let Some(input) = win
                 .document()
                 .and_then(|d| d.get_element_by_id("input"))
@@ -942,10 +1226,14 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     return;
                 }
                 let key = composer_key(is_narrow(&win));
-                let hidden = match local_get(&win, &key).as_deref() {
-                    Some("1") => true,
-                    Some("0") => false,
-                    _ => is_narrow(&win),
+                let hidden = match url_param(&win, "composer").as_deref() {
+                    Some("1") | Some("true") => false,
+                    Some("0") | Some("false") => true,
+                    _ => match local_get(&win, &key).as_deref() {
+                        Some("1") => true,
+                        Some("0") => false,
+                        _ => is_narrow(&win),
+                    },
                 };
                 paint_composer(&comp, &btn, hidden);
             });
@@ -1023,8 +1311,19 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
             list.set_scroll_top(top.round() as i32);
         }
     }
-    // sessionStorage 里记的收起状态优先于服务端 cookie；同一标签页刷新后保持一致。
-    if session_get(win, "ocs.listHiddenTab").as_deref() == Some("1") {
+    // URL 参数优先；没有参数时看同一标签页的 sessionStorage，再看服务端 cookie。
+    if let Some(open) = url_param(win, "side").map(|v| v == "1" || v == "true") {
+        let _ = shell
+            .class_list()
+            .toggle_with_force("side-open", open);
+        set_side_cookie(doc, open);
+        paint_handle(handle.as_ref(), open);
+        if open {
+            session_remove(win, "ocs.listHiddenTab");
+        } else {
+            session_set(win, "ocs.listHiddenTab", "1");
+        }
+    } else if session_get(win, "ocs.listHiddenTab").as_deref() == Some("1") {
         let _ = shell.class_list().remove_1("side-open");
         set_side_cookie(doc, false);
         paint_handle(handle.as_ref(), false);
@@ -1051,6 +1350,7 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
             }
             set_side_cookie(&doc, open);
             paint_handle(Some(&handle_for_paint), open);
+            url_set(&win, "side", Some(if open { "1" } else { "0" }), false);
         });
         handle.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())?;
         cb.forget();
@@ -1082,6 +1382,7 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
                 session_remove(&win, "ocs.listHiddenTab");
                 set_side_cookie(&doc, true);
                 paint_handle(doc.get_element_by_id("btnList").as_ref(), true);
+                url_set(&win, "side", Some("1"), false);
             }
             let width = width_at(&shell, ev.client_x() as f64);
             last_width.set(width);
@@ -1179,12 +1480,20 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
             }
             ev.prevent_default();
             // 点的就是当前会话：什么都不用换。
-            if href == format!("/s/{session}") {
+            let same = web_sys::Url::new_with_base(
+                &href,
+                &win.location().href().unwrap_or_default(),
+            )
+            .ok()
+            .map(|u| u.pathname() == format!("/s/{session}"))
+            .unwrap_or(false);
+            if same {
                 return;
             }
             if let Ok(Some(list)) = doc.query_selector("#listpane .side-scroll") {
                 SIDE_TOP.with(|v| v.set(list.scroll_top() as f64));
             }
+            let href = merge_layout(&win, &href);
             go(win.clone(), doc.clone(), href, true);
         });
         pane.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
@@ -1704,6 +2013,14 @@ fn close_commands(doc: &Document) {
     CMD_OPEN.with(|c| c.set(false));
     CMD_ITEMS.with(|i| i.borrow_mut().clear());
     CMD_RANGE.with(|r| r.set(None));
+    // 面板关了就把显式打开的参数撤掉；输入 `/` 自动弹出的面板本来就没有这个参数。
+    url_set_global("cmd", None, false);
+}
+
+fn commands_visible(doc: &Document) -> bool {
+    doc.get_element_by_id("cmds")
+        .map(|el| !el.has_attribute("hidden"))
+        .unwrap_or(false)
 }
 
 fn render_commands(doc: &Document) {
@@ -2111,14 +2428,19 @@ fn copy_text(win: &Window, doc: &Document, text: String) {
     });
 }
 
-fn open_help(doc: &Document) {
+fn open_help(doc: &Document, push: bool) {
+    let mut was_open = false;
     if let Some(dlg) = doc
         .get_element_by_id("dlgHelp")
         .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
     {
-        if !dlg.open() {
+        was_open = dlg.open();
+        if !was_open {
             let _ = dlg.show_modal();
         }
+    }
+    if push && !was_open {
+        url_set_global("help", Some("1"), true);
     }
 }
 
@@ -2244,7 +2566,7 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
             clear_attachments(doc);
             clear_input(win, doc, session);
         }
-        "help" => open_help(doc),
+        "help" => open_help(doc, true),
         "models" => focus_control(doc, "modelSel"),
         "agents" => {
             focus_control(doc, "agentSel");
@@ -2381,6 +2703,9 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 let _ = input.focus();
             }
             open_commands(&win, &doc, true);
+            if commands_visible(&doc) && !url_flag(&win, "cmd") {
+                url_set(&win, "cmd", Some("1"), true);
+            }
         });
         hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
         click.forget();
@@ -2452,6 +2777,14 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
         });
         close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
         click.forget();
+    }
+    // Esc 或「关闭」都走 dialog 的 close 事件：撤掉地址栏里的 help，刷新不再弹出。
+    if let Some(dlg) = doc.get_element_by_id("dlgHelp") {
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            url_set_global("help", None, false);
+        });
+        dlg.add_event_listener_with_callback("close", cb.as_ref().unchecked_ref())?;
+        cb.forget();
     }
     Ok(())
 }
@@ -4206,7 +4539,13 @@ fn mark_active(strip: &Element, id: &str) {
 
 /* ---------------- 图片预览：消息附件与待发送附件共用 ---------------- */
 
-fn open_image(doc: &Document, src: &str, name: &str) {
+fn open_image(
+    doc: &Document,
+    src: &str,
+    name: &str,
+    img_id: Option<&str>,
+    push: bool,
+) {
     if src.is_empty() {
         return;
     }
@@ -4226,6 +4565,22 @@ fn open_image(doc: &Document, src: &str, name: &str) {
             let _ = dlg.show_modal();
         }
     }
+    if let Some(id) = img_id {
+        url_set_global("img", Some(id), push);
+    }
+}
+
+fn find_message_image(doc: &Document, id: &str) -> Option<Element> {
+    let nodes = doc.query_selector_all("img.att-img").ok()?;
+    for i in 0..nodes.length() {
+        let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        if el.get_attribute("data-img-id").as_deref() == Some(id) {
+            return Some(el);
+        }
+    }
+    None
 }
 
 fn close_image(doc: &Document) {
@@ -4234,6 +4589,7 @@ fn close_image(doc: &Document) {
             dlg.close();
         }
     }
+    url_set_global("img", None, false);
     // 大图不再显示时把 base64 从 DOM 里撤掉，避免常驻内存。
     if let Some(img) = doc.get_element_by_id("imgView") {
         let _ = img.remove_attribute("src");
@@ -4273,7 +4629,8 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     .get_attribute("alt")
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "图片".to_string());
-                open_image(&doc, &src, &name);
+                let id = img.get_attribute("data-img-id");
+                open_image(&doc, &src, &name, id.as_deref(), true);
             })
         };
         box_el.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
@@ -4297,7 +4654,8 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     .get_attribute("alt")
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "图片".to_string());
-                open_image(&doc, &src, &name);
+                let id = img.get_attribute("data-img-id");
+                open_image(&doc, &src, &name, id.as_deref(), true);
             })
         };
         box_el.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
@@ -4792,6 +5150,9 @@ fn setup_interrupt_keys(
                 let _ = input.focus();
             }
             open_commands(&win, &doc, true);
+            if commands_visible(&doc) && !url_flag(&win, "cmd") {
+                url_set(&win, "cmd", Some("1"), true);
+            }
             return;
         }
         // End：焦点不在输入框时跳回最新消息。
@@ -4904,7 +5265,7 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     .get_attribute("data-name")
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "图片".to_string());
-                open_image(&doc, &src, &name);
+                open_image(&doc, &src, &name, None, false);
             }
         })
     };
@@ -4932,7 +5293,7 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 .get_attribute("data-name")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "图片".to_string());
-            open_image(&doc, &src, &name);
+            open_image(&doc, &src, &name, None, false);
         })
     };
     list.add_event_listener_with_callback("keydown", preview_key.as_ref().unchecked_ref())?;

@@ -9,7 +9,7 @@ use crate::config;
 use crate::health;
 use crate::web::client::{self, UpstreamError};
 use crate::web::inbox::{self, InboxItem};
-use crate::web::list_query::{list_href, ListParams};
+use crate::web::list_query::{list_href, with_filters, ListParams};
 use crate::web::messages::{
     context_usage, last_is_retry, messages_from, MessageView, ModelInfo, RenderCtx,
 };
@@ -85,6 +85,15 @@ pub struct SessionPage {
     pub tui_command: String,
     pub all_href: String,
     pub side_open: bool,
+    /// URL 指定输入区收起；缺省时保持脚本里的窄屏/存储默认。
+    pub composer_hidden: bool,
+    pub filters_open: bool,
+    pub info_open: bool,
+    pub ops_open: bool,
+    pub more_open: bool,
+    pub tui_open: bool,
+    /// 左栏行与标签链接要沿用的列表筛选（`?q=...` 或空）。
+    pub list_suffix: String,
     pub side_href: String,
     pub self_href: String,
     pub live_fp: String,
@@ -181,6 +190,21 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         Some(open) => open,
         None => forms::cookie(headers, "ocs_side").as_deref() != Some("0"),
     };
+    let flag = |name: &str| {
+        matches!(
+            forms::field(&pairs, name),
+            Some("1") | Some("true")
+        )
+    };
+    let composer_hidden = match forms::field(&pairs, "composer") {
+        Some("0") | Some("false") => true,
+        _ => false,
+    };
+    let filters_open = flag("filters");
+    let info_open = flag("info");
+    let ops_open = flag("ops");
+    let more_open = flag("more");
+    let tui_open = flag("tui");
     let side_cookie = side_param.map(|open| {
         format!(
             "ocs_side={}; Path=/; SameSite=Lax; Max-Age=31536000",
@@ -552,7 +576,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         .unwrap_or_default();
     let model_variant = variant.to_string();
     let short_id = short_project_id(info, &row.id);
-    let all_href = list_href(&list_params, &[]);
+    let all_href = with_filters(list_href(&list_params, &[("cursor", "")]), filters_open);
     let mut side_pairs: Vec<(&str, &str)> = pairs
         .iter()
         .filter(|(key, _)| key != "side")
@@ -649,6 +673,13 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         tui_command,
         all_href,
         side_open,
+        composer_hidden,
+        filters_open,
+        info_open,
+        ops_open,
+        more_open,
+        tui_open,
+        list_suffix: with_filters(list_params.suffix(), filters_open),
         side_href,
         self_href,
         live_fp,

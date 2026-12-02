@@ -85,6 +85,14 @@ impl ListParams {
         }
         query
     }
+
+    /// 会话链接要沿用的列表筛选（不含分页游标）。
+    pub fn suffix(&self) -> String {
+        let mut params = self.clone();
+        params.cursor = None;
+        let href = list_href(&params, &[]);
+        href.strip_prefix('/').unwrap_or("").to_string()
+    }
 }
 
 /// 生成列表链接。`overrides` 里的空值表示删除该参数。
@@ -127,6 +135,15 @@ pub fn list_href(params: &ListParams, overrides: &[(&str, &str)]) -> String {
         pairs.push(("cursor", cursor));
     }
     query_url("/", &pairs)
+}
+
+/// 把筛选面板开合补进已有链接；面板收起时原样返回。
+pub fn with_filters(href: String, open: bool) -> String {
+    if !open {
+        return href;
+    }
+    let sep = if href.contains('?') { '&' } else { '?' };
+    format!("{href}{sep}filters=1")
 }
 
 #[cfg(test)]
@@ -187,5 +204,15 @@ mod tests {
             list_href(&ListParams::default(), &[("cursor", "c2")]),
             "/?cursor=c2"
         );
+    }
+
+    #[test]
+    fn suffix_and_filters_keep_list_state() {
+        let p = ListParams::from_query("q=x&dir=/d&cursor=c1&order=asc&archived=1");
+        assert_eq!(p.suffix(), "?q=x&dir=%2Fd&archived=1&order=asc");
+        assert_eq!(with_filters(p.suffix(), true), "?q=x&dir=%2Fd&archived=1&order=asc&filters=1");
+        assert_eq!(with_filters(String::new(), true), "?filters=1");
+        assert_eq!(with_filters("/?q=x".to_string(), true), "/?q=x&filters=1");
+        assert_eq!(with_filters("/?q=x".to_string(), false), "/?q=x");
     }
 }

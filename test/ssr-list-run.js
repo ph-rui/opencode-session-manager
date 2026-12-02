@@ -600,7 +600,7 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 4. 归档切换 */
     const archived = await request(port, 'GET', '/?archived=1');
-    ckTrue('包含已归档时同时列出归档与未归档', archived.raw.includes('href="/s/ses_ar"') && archived.raw.includes('Alpha 会话'));
+    ckTrue('包含已归档时同时列出归档与未归档', /href="\/s\/ses_ar(\?[^"]*)?"/.test(archived.raw) && archived.raw.includes('Alpha 会话'));
     ckTrue('包含已归档时仍标已归档', archived.raw.includes('<span class="badge">已归档</span>'));
     ckTrue('包含已归档时不传上游 archived', !upstream.state.lastListQuery.includes('archived='));
     ckTrue('归档视图勾选归档框', archived.raw.includes('name="archived" value="1" checked'));
@@ -705,7 +705,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页有 TUI 命令', session.raw.includes('opencode --session ses_a1') && session.raw.includes('/proj/a') && session.raw.includes('在 TUI 打开'));
     ckTrue('会话页有标签栏骨架', session.raw.includes('id="sessionTabs"') && session.raw.includes('id="tabStrip"'));
     ckTrue('首帧标签栏已可见', !/<nav id="sessionTabs"[^>]*\shidden[\s>]/.test(session.raw));
-    ckTrue('首帧标签栏含当前会话', session.raw.includes('<div class="tab active" data-id="ses_a1"><button type="button" class="tabmain" title="Alpha 会话" aria-current="page">') && session.raw.includes('<span class="tabtitle">Alpha 会话</span>'));
+    ckTrue('首帧标签栏含当前会话', session.raw.includes('<div class="tab active" data-id="ses_a1"><a class="tabmain" href="/s/ses_a1" title="Alpha 会话" aria-current="page">') && session.raw.includes('<span class="tabtitle">Alpha 会话</span>'));
     ckTrue('标签项与 WASM 同构', session.raw.includes('<button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button>'));
     // 标签列表在浏览器本地，SSR 靠 cookie 拿到同一份列表，整页导航后标签栏
     // 首帧就是完整的一排，不会再等 WASM 补出其余标签。

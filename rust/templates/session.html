@@ -2,6 +2,7 @@
 {% block title %}{{ title }} - OpenCode 会话管理器{% endblock %}
 {% block body_class %}chat-page{% endblock %}
 {% block wrap_class %} chat{% endblock %}
+{% block topbar_class %}{% if filters_open %} filters-open{% endif %}{% endblock %}
 {% block topbar %}{% include "topbar.html" %}{% endblock %}
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
@@ -20,7 +21,7 @@
 <tbody>
 {% for r in list_rows %}
 <tr{% if r.current %} class="current"{% endif %}>
-<td class="title"><a class="row-link" href="/s/{{ r.id }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
+<td class="title"><a class="row-link" href="/s/{{ r.id }}{{ list_suffix }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
 <td class="upd">{{ r.updated }}</td>
 <td class="tok">{{ r.tokens }}</td>
 </tr>
@@ -36,14 +37,14 @@
 <a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
 </div>
 <section class="chat" id="chatpane">
-<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip">{% for t in tabs %}<div class="tab{% if t.active %} active{% endif %}" data-id="{{ t.id }}"><button type="button" class="tabmain" title="{{ t.title }}"{% if t.active %} aria-current="page"{% endif %}><span class="tabtitle">{{ t.title }}</span></button><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip">{% for t in tabs %}<div class="tab{% if t.active %} active{% endif %}" data-id="{{ t.id }}"><a class="tabmain" href="/s/{{ t.id }}{{ list_suffix }}" title="{{ t.title }}"{% if t.active %} aria-current="page"{% endif %}><span class="tabtitle">{{ t.title }}</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
 <header class="chat-head">
 <div class="chat-titleline">
-<a class="chip back" href="/">‹ 会话</a>
+<a class="chip back" href="{{ all_href }}">‹ 会话</a>
 <h1>{{ title }}</h1>
 {% if !footer_ctx_compact.is_empty() %}<span class="chat-ctx" title="{{ footer_ctx_title }}">{{ footer_ctx_compact }}</span>{% endif %}
 <span class="state {{ state_class }}" id="stateBadge">{{ state_text }}</span>
-<details class="info">
+<details class="info"{% if info_open %} open{% endif %}>
 <summary>会话信息</summary>
 <dl class="meta">
 <dt>目录</dt><dd>{{ directory }}</dd>
@@ -57,11 +58,11 @@
 </div>
 <p class="chat-meta">更新 <span id="updatedText">{{ updated }}</span> · {{ short_id }}</p>
 <div class="chat-ops" id="chatOps">
-<input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作">
+<input type="checkbox" id="opsToggle" class="ops-toggle" aria-label="展开更多会话操作"{% if ops_open %} checked{% endif %}>
 <label class="chip ops-btn" for="opsToggle"><span class="ops-more">操作</span><span class="ops-less">收起</span></label>
 <div class="ops-body">
 <a class="chip" href="/s/{{ id }}/export.md">导出</a>
-<details class="tui">
+<details class="tui"{% if tui_open %} open{% endif %}>
 <summary class="chip" title="给出在终端 TUI 里继续该会话的命令">在 TUI 打开</summary>
 <div class="tui-box"><code>{{ tui_command }}</code></div>
 </details>
@@ -75,7 +76,7 @@
 <a class="chip older-link" href="{{ href }}">加载更旧消息</a>
 {% when None %}
 {% endmatch %}
-<details class="more">
+<details class="more"{% if more_open %} open{% endif %}>
 <summary class="chip">更多</summary>
 <div class="more-menu">
 <a href="/s/{{ id }}/family">家族</a>
@@ -136,7 +137,7 @@
 </div>
 <div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
 {% include "inbox.html" %}
-<div class="chat-composer" id="composer">
+<div class="chat-composer{% if composer_hidden %} collapsed{% endif %}" id="composer">
 <div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/s/{{ id }}/agent" class="ctl agentctl">
