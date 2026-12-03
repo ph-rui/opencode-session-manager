@@ -1459,6 +1459,40 @@ td.ops form {
   font-size: 0.92em;
 }
 
+/* 代码块 header 条：语言名在左、「复制」按钮在右，与 JS 版 §8.112 同形状同配色。
+   紧跟 .msg pre 之后，让 pre 的圆角/外边距被 .codeblock pre 规则接管。 */
+.codeblock .cbhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+}
+.codeblock .cbhead .cblang {
+  font-family: var(--mono);
+  font-size: 0.78em;
+  color: var(--muted);
+}
+.codeblock .cbcopy {
+  margin-left: auto;
+  padding: 2px 12px;
+  font: inherit;
+  font-size: 0.85em;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.codeblock .cbcopy:hover,
+.codeblock .cbcopy:focus-visible { color: var(--accent); border-color: var(--accent); }
+.codeblock .cbcopy.ok { color: #1a7f37; border-color: #b7dfc3; }
+.codeblock pre { margin: 0; border-radius: 0 0 5px 5px; }
+
 .msg table {
   border-collapse: collapse;
 }
@@ -4073,6 +4107,81 @@ dialog.dlg {
 dialog.dlg::backdrop {
   background: rgba(0, 0, 0, 0.28);
 }
+
+/* What's new 更新说明弹窗（对照 JS 版 §8.104 的 .dlgwn，token 换成 ssr.css 变量）。 */
+@keyframes wnItemIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+dialog.dlg.dlgwn {
+  min-width: 0;
+  width: min(92vw, 760px);
+  max-width: min(92vw, 760px);
+  max-height: 84vh;
+  overflow: hidden;
+}
+.dlgwn .wn { display: flex; flex-direction: column; max-height: 84vh; }
+.dlgwn .wn-head {
+  flex: none;
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #fbfdff, var(--bg));
+}
+.dlgwn .wn-kicker {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.dlgwn .wn-head h3 { margin: 4px 0; font-size: 18px; }
+.dlgwn .wn-sub { margin: 0; font-size: 12px; color: var(--muted); }
+.dlgwn .wn-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 22px 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overscroll-behavior: contain;
+}
+.dlgwn .wn-body h1,
+.dlgwn .wn-body h2 { font-size: 15px; margin: 14px 0 6px; }
+.dlgwn .wn-body h3 { font-size: 13.5px; margin: 14px 0 6px; }
+.dlgwn .wn-body h4,
+.dlgwn .wn-body h5,
+.dlgwn .wn-body h6 { font-size: 12.5px; margin: 12px 0 4px; }
+.dlgwn .wn-body p { margin: 6px 0; }
+.dlgwn .wn-body ul,
+.dlgwn .wn-body ol { margin: 6px 0; padding-left: 20px; }
+.dlgwn .wn-body li { margin: 4px 0; }
+.dlgwn .wn-body a { color: var(--accent); }
+.dlgwn .wn-body hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+.dlgwn .wn-body code {
+  background: var(--panel);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.dlgwn .wn-body pre {
+  background: var(--panel);
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow: auto;
+}
+.dlgwn .wn-body pre code { background: none; padding: 0; }
+.dlgwn .wn-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 22px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.dlgwn .wn-foot .chip { text-decoration: none; }
 
 .dlgform {
   padding: 16px 18px 14px;

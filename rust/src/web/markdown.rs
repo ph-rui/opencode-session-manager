@@ -1,6 +1,6 @@
 //! Markdown → HTML：只放行 http(s) 链接，丢弃原始 HTML，图片显示占位。
 
-use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 
 pub fn render(text: &str) -> String {
     let mut options = Options::empty();
@@ -55,6 +55,30 @@ pub fn render(text: &str) -> String {
             Event::Html(_) | Event::InlineHtml(_) => {}
             Event::Start(Tag::HtmlBlock) => {}
             Event::End(TagEnd::HtmlBlock) => {}
+            Event::Start(Tag::CodeBlock(kind)) => {
+                // 代码块加一条 header：语言名在左、「复制」按钮在右（与 JS 版 §8.112 一致）。
+                let lang = match &kind {
+                    // 与 JS 版一致：整段 info 串（trim），不只是第一个词。
+                    CodeBlockKind::Fenced(info) => info.trim().to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                let head = if lang.is_empty() {
+                    "<div class=\"codeblock\"><div class=\"cbhead\">".to_string()
+                } else {
+                    format!(
+                        "<div class=\"codeblock\"><div class=\"cbhead\"><span class=\"cblang\">{}</span>",
+                        html_escape(&lang)
+                    )
+                };
+                events.push(Event::Html(CowStr::from(format!(
+                    "{head}<button type=\"button\" class=\"cbcopy\" title=\"复制代码\" aria-label=\"复制代码\">复制</button></div>"
+                ))));
+                events.push(Event::Start(Tag::CodeBlock(kind)));
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                events.push(Event::End(TagEnd::CodeBlock));
+                events.push(Event::Html(CowStr::from("</div>")));
+            }
             other => events.push(other),
         }
     }
@@ -66,6 +90,21 @@ pub fn render(text: &str) -> String {
 fn allowed_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// 语言名会插进自造的 HTML 片段，按 HTML 实体转义。
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// 纯文本摘录：跳过 HTML，供 tool 摘要等使用。
@@ -125,8 +164,31 @@ mod tests {
     }
 
     #[test]
+    fn code_block_wrapped_with_copy_button() {
+        let html = render("```sh\nls -l\n```\n");
+        assert!(html.contains(
+            "<div class=\"codeblock\"><div class=\"cbhead\"><span class=\"cblang\">sh</span><button type=\"button\" class=\"cbcopy\" title=\"复制代码\" aria-label=\"复制代码\">复制</button></div>"
+        ));
+        assert!(html.ends_with("</code></pre>\n</div>"));
+    }
+
+    #[test]
+    fn code_block_without_language_omits_label() {
+        let html = render("```\nplain text\n```\n");
+        assert!(html.contains("<div class=\"codeblock\"><div class=\"cbhead\"><button"));
+        assert!(!html.contains("cblang"));
+    }
+
+    #[test]
+    fn code_block_language_label_keeps_full_info_and_is_escaped() {
+        let html = render("```a<b & \"c\"\ncode\n```\n");
+        assert!(html.contains("<span class=\"cblang\">a&lt;b &amp; &quot;c&quot;</span>"));
+    }
+
+    #[test]
     fn excerpt_takes_first_line() {
         assert_eq!(plain_excerpt("\n  first line \nsecond", 40), "first line");
         assert_eq!(plain_excerpt("abcdef", 3), "abc…");
     }
 }
+

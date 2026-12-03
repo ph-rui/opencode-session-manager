@@ -64,6 +64,8 @@ thread_local! {
     static LIVE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     /// 智能体的上一个有效值：下拉被置空时回填，Tab 循环也用它。
     static AGENT_PREV: RefCell<String> = RefCell::new(String::new());
+    /// 上一次 /__health 轮询是否还在飞：SSE onopen 与 15s 轮询可能撞车。
+    static STATUS_POLLING: Cell<bool> = Cell::new(false);
 }
 
 /// 命令面板的一条命令；`panel=true` 是界面内置动作，否则是工程命令。
@@ -300,6 +302,106 @@ fn track_source(src: &web_sys::EventSource) {
     SOURCES.with(|s| s.borrow_mut().push(src.clone()));
 }
 
+/// 状态条（#status）文本与颜色。只动这三个属性，不碰其它 DOM。
+fn status_set(doc: &Document, ok: bool, text: &str, title: Option<&str>) {
+    let Some(el) = doc.get_element_by_id("status") else {
+        return;
+    };
+    if ok {
+        let _ = el.class_list().add_1("ok");
+        let _ = el.class_list().remove_1("bad");
+    } else {
+        let _ = el.class_list().add_1("bad");
+        let _ = el.class_list().remove_1("ok");
+    }
+    let _ = el.set_text_content(Some(text));
+    if let Some(t) = title {
+        let _ = el.set_attribute("title", t);
+    }
+}
+
+/// 拉一次 `GET /__health` 并改写状态条。与 JS 版 `health()` 同口径：
+/// 通了显示「已连接 {base}」，没通显示「未连接服务:{detail}」，请求失败显示代理异常。
+fn status_poll(win: &Window, doc: &Document) {
+    if STATUS_POLLING.with(|c| c.replace(true)) {
+        return;
+    }
+    let w = win.clone();
+    let d = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let done = || {
+            STATUS_POLLING.with(|c| c.set(false));
+        };
+        match fetch_get(&w, "/__health").await {
+            Some((200, body)) => {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        let base = value
+                            .get("base")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let cfg = value
+                            .get("configDir")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let text = if base.is_empty() {
+                            "已连接".to_string()
+                        } else {
+                            format!("已连接 {base}")
+                        };
+                        status_set(&d, true, &text, Some(&format!("配置目录: {cfg}")));
+                        done();
+                        return;
+                    }
+                    let detail = value
+                        .get("detail")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("OpenCode 可能未运行");
+                    status_set(&d, false, &format!("未连接服务:{detail}"), None);
+                }
+            }
+            Some(_) | None => status_set(&d, false, "本地代理异常", None),
+        }
+        done();
+    });
+}
+
+/// 状态条接线：首屏立即拉一次，之后 15 秒轮询（与 JS 版同周期）。
+/// 定时器进 TIMERS，换会话时随 unmount 清掉。
+fn setup_status(win: &Window, doc: &Document) {
+    if doc.get_element_by_id("status").is_none() {
+        return;
+    }
+    status_poll(win, doc);
+    let w = win.clone();
+    let d = doc.clone();
+    let tick = Closure::<dyn FnMut()>::new(move || status_poll(&w, &d));
+    let Ok(id) = win.set_interval_with_callback_and_timeout_and_arguments_0(
+        tick.as_ref().unchecked_ref(),
+        15_000,
+    ) else {
+        return;
+    };
+    track_timer(id);
+    tick.forget();
+}
+
+/// SSE 连接状态也驱动状态条：onopen 拉一次 health，onerror 置「重连中」。
+/// EventSource 自带自动重连，重连成功会再触发 onopen，状态随之恢复。
+fn wire_sse_status(src: &web_sys::EventSource, win: &Window, doc: &Document) {
+    let w = win.clone();
+    let d = doc.clone();
+    let onopen = Closure::<dyn FnMut()>::new(move || status_poll(&w, &d));
+    let _ = src.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+    onopen.forget();
+    let d2 = doc.clone();
+    let onerror = Closure::<dyn FnMut()>::new(move || {
+        status_set(&d2, false, "事件流断开,重连中…", None);
+    });
+    let _ = src.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    onerror.forget();
+}
+
 /// 换会话前收尾：停定时器、关 SSE、抬高代次。
 ///
 /// 消息区不重新藏起来：换 body 与重新挂载在同一个任务里跑完，浏览器不会画中间态；
@@ -456,6 +558,8 @@ pub fn start() -> Result<(), JsValue> {
     let doc = win
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
+    // document 级委托：body 随标签切换整份替换，监听仍有效。
+    setup_code_copy(&doc)?;
     if doc.get_element_by_id("chat-shell").is_none() {
         // 列表页也有顶栏与标签栏：即时筛选不依赖会话页元素。
         setup_topbar(&win, &doc)?;
@@ -463,6 +567,9 @@ pub fn start() -> Result<(), JsValue> {
         setup_tabs(&win, &doc, "")?;
         setup_row_menu(&win, &doc)?;
         setup_list_live(&win, &doc)?;
+        setup_status(&win, &doc);
+        setup_update_guard(&win, &doc)?;
+        setup_whats_new(&win, &doc)?;
         newdlg::setup(&win, &doc)?;
         return Ok(());
     }
@@ -484,6 +591,9 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
 
     // 顶栏也在 body 里，换页后同样要重绑。
     setup_topbar(win, doc)?;
+    setup_status(win, doc);
+    setup_update_guard(win, doc)?;
+    setup_whats_new(win, doc)?;
     setup_side(win, doc, &shell)?;
     setup_composer(win, doc, &session)?;
     setup_action_guards(win, doc, &session)?;
@@ -930,6 +1040,7 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Ok(source) = web_sys::EventSource::new("/api/event") else {
         return Ok(());
     };
+    wire_sse_status(&source, win, doc);
     let timer = Rc::new(Cell::new(0i32));
     let trigger = {
         let win = win.clone();
@@ -3571,6 +3682,285 @@ fn copy_text(win: &Window, doc: &Document, text: String) {
     });
 }
 
+/// 代码块「复制」按钮：document 级委托点击（对照 JS 版 §8.112）。
+/// 按钮由服务端随 Markdown 一起渲染，消息整批重建 / 流式对账后仍生效。
+fn setup_code_copy(doc: &Document) -> Result<(), JsValue> {
+    let Some(win) = doc.default_view() else {
+        return Ok(());
+    };
+    let win2 = win.clone();
+    let doc2 = doc.clone();
+    let click = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
+        let Some(target) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+        else {
+            return;
+        };
+        let Some(btn) = target.closest(".cbcopy").ok().flatten() else {
+            return;
+        };
+        let Some(wrap) = btn.closest(".codeblock").ok().flatten() else {
+            return;
+        };
+        let Some(code) = wrap.query_selector("pre code").ok().flatten() else {
+            return;
+        };
+        let text = code.text_content().unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        ev.prevent_default();
+        copy_text(&win2, &doc2, text);
+        let _ = btn.set_text_content(Some("已复制"));
+        let _ = btn.class_list().add_1("ok");
+        let btn3 = btn.clone();
+        let win3 = win2.clone();
+        let restore = Closure::<dyn FnMut()>::new(move || {
+            let _ = btn3.set_text_content(Some("复制"));
+            let _ = btn3.class_list().remove_1("ok");
+        });
+        let _ = win3.set_timeout_with_callback_and_timeout_and_arguments_0(
+            restore.as_ref().unchecked_ref(),
+            1500,
+        );
+        restore.forget();
+    });
+    doc.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
+    Ok(())
+}
+
+/// 顶栏更新条的「更新」：先确认，再原地走 `POST /__update`（阻塞至完成），
+/// 成功后弹 What's new 并刷新列表；对照 JS 版 runOpencodeUpdate。
+/// 无脚本时表单仍直接 POST `/update`，行为不变。
+fn setup_update_guard(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(bar) = doc.get_element_by_id("updateBar") else {
+        return Ok(());
+    };
+    let Some(form_el) = bar
+        .query_selector("form[action=\"/update\"]")
+        .ok()
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+        return Ok(());
+    };
+    let w = win.clone();
+    let d = doc.clone();
+    let submit = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        ev.prevent_default();
+        let ok = w
+            .confirm_with_message("要更新 OpenCode 到最新版吗?后台服务会重启(会话短暂断线后自动恢复)。")
+            .unwrap_or(false);
+        if ok {
+            run_update_in_place(w.clone(), d.clone());
+        }
+    });
+    form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+    submit.forget();
+    Ok(())
+}
+
+fn update_bar_set(doc: &Document, busy: bool, text: &str) {
+    let Some(bar) = doc.get_element_by_id("updateBar") else {
+        return;
+    };
+    if busy {
+        let _ = bar.class_list().add_1("busy");
+    } else {
+        let _ = bar.class_list().remove_1("busy");
+    }
+    for btn in bar
+        .query_selector_all("button")
+        .ok()
+        .map(|l| {
+            let n = l.length();
+            (0..n)
+                .filter_map(|i| l.item(i).map(|e| e.unchecked_into::<Element>()))
+                .collect::<Vec<Element>>()
+        })
+        .unwrap_or_default()
+    {
+        if busy {
+            let _ = btn.set_attribute("disabled", "disabled");
+        } else {
+            let _ = btn.remove_attribute("disabled");
+        }
+    }
+    if let Some(t) = doc.get_element_by_id("updateText") {
+        let _ = t.set_text_content(Some(text));
+    }
+}
+
+fn run_update_in_place(win: Window, doc: Document) {
+    update_bar_set(
+        &doc,
+        true,
+        "正在更新…(下载新二进制,视网速可能几分钟)",
+    );
+    let w = win.clone();
+    let d = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Some((_status, body)) = fetch_post_json(&w, "/__update").await else {
+            update_bar_set(&d, false, "更新失败:与面板连接中断");
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            update_bar_set(&d, false, "更新失败:响应不是 JSON");
+            return;
+        };
+        if value.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            let version = value
+                .get("newVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let text = if version.is_empty() {
+                "更新完成,服务已重启".to_string()
+            } else {
+                format!("已更新到 v{version},服务已重启,本页会自动重连…")
+            };
+            update_bar_set(&d, false, &text);
+            show_whats_new(&w, &d, &version);
+            // 列表页原位刷一次新列表（上游已重启完毕）；会话页靠 SSE 重连与轮询自愈。
+            if d.get_element_by_id("chat-shell").is_none() {
+                if let Some(form_el) = d.query_selector(".topbar-form").ok().flatten() {
+                    if let Ok(form) = form_el.dyn_into::<HtmlFormElement>() {
+                        refresh_list_in_place(&w, &d, &form, false);
+                    }
+                }
+            }
+            // 版本已追平，3 秒后收起更新条（与 JS 版复检后收起同效）。
+            let d2 = d.clone();
+            let hide = Closure::<dyn FnMut()>::new(move || {
+                if let Some(b) = d2.get_element_by_id("updateBar") {
+                    let _ = b.set_attribute("hidden", "hidden");
+                }
+            });
+            let Ok(id) = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                hide.as_ref().unchecked_ref(),
+                3000,
+            ) else {
+                return;
+            };
+            track_timer(id);
+            hide.forget();
+        } else {
+            let msg = value
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    value
+                        .get("step")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "未知错误".to_string());
+            update_bar_set(&d, false, &format!("更新失败:{msg}"));
+        }
+    });
+}
+
+/// 更新完成后弹 What's new（对照 JS 版 §8.104）：按新版本拉 `/__release-notes`，
+/// 拿不到就静默跳过，不挡更新本身。
+fn show_whats_new(win: &Window, doc: &Document, version: &str) {
+    if version.is_empty() {
+        return;
+    }
+    let w = win.clone();
+    let d = doc.clone();
+    let v = version.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = format!("/__release-notes?version={v}");
+        let Some((status, body)) = fetch_get(&w, &url).await else {
+            return;
+        };
+        if status != 200 {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return;
+        };
+        if value.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+            return;
+        }
+        let Some(html) = value.get("html").and_then(|x| x.as_str()) else {
+            return;
+        };
+        let Some(dlg) = d
+            .get_element_by_id("dlgWhatsNew")
+            .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+        else {
+            return;
+        };
+        if let Some(t) = d.get_element_by_id("wnTitle") {
+            let _ = t.set_text_content(Some(&format!("What's new in v{v}")));
+        }
+        if let Some(sub) = d.get_element_by_id("wnSub") {
+            let _ = sub.set_text_content(Some(
+                &format!("OpenCode 已更新到 v{v},下面是从官方 release 带回来的更新说明。"),
+            ));
+        }
+        if let Some(body_el) = d.get_element_by_id("wnBody") {
+            let _ = body_el.set_inner_html(html);
+        }
+        if let Some(link) = d.get_element_by_id("wnLink") {
+            let url = value.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            if !url.is_empty() {
+                let _ = link.set_attribute("href", url);
+                let _ = link.remove_attribute("hidden");
+            } else {
+                let _ = link.set_attribute("hidden", "hidden");
+                let _ = link.remove_attribute("href");
+            }
+        }
+        let _ = dlg.show_modal();
+    });
+}
+
+/// What's new 弹窗的「开始使用」与点遮罩关闭。
+fn setup_whats_new(_win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(dlg) = doc
+        .get_element_by_id("dlgWhatsNew")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    else {
+        return Ok(());
+    };
+    let dlg_el: Option<Element> = dlg.clone().dyn_into().ok();
+    let dlg2 = dlg.clone();
+    let close_cb = Closure::<dyn FnMut()>::new(move || {
+        if dlg2.open() {
+            let _ = dlg2.close();
+        }
+    });
+    if let Some(btn) = doc.get_element_by_id("wnClose") {
+        let _ = btn.add_event_listener_with_callback("click", close_cb.as_ref().unchecked_ref());
+    }
+    let click = Closure::<dyn FnMut(web_sys::MouseEvent)>::new({
+        let dlg3 = dlg.clone();
+        let dlg3_el = dlg_el.clone();
+        move |ev: web_sys::MouseEvent| {
+            // 点遮罩：事件目标是 dialog 本身（点内容时目标是内层节点）。
+            let is_self = match (&dlg3_el, ev.target().and_then(|t| t.dyn_into::<Element>().ok())) {
+                (Some(a), Some(b)) => *a == b,
+                _ => false,
+            };
+            if is_self {
+                let _ = dlg3.close();
+            }
+        }
+    });
+    let _ = dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+    click.forget();
+    close_cb.forget();
+    Ok(())
+}
+
 fn open_help(doc: &Document, push: bool) {
     let mut was_open = false;
     if let Some(dlg) = doc
@@ -5458,6 +5848,7 @@ fn setup_events(
     };
     // 换会话时由 unmount 关掉；否则旧会话的事件会继续往新页面里写。
     track_source(&source);
+    wire_sse_status(&source, win, doc);
     let gen = epoch();
     let connected = Rc::new(Cell::new(false));
     let onmessage = {

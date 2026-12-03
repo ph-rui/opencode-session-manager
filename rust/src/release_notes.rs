@@ -122,11 +122,14 @@ async fn fetch_release_notes(state: &AppState, version: &str) -> Result<Value, S
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("v{version}"));
+    // 面板自带 Markdown 渲染：前端直接注入，避免在 WASM 里重写 md()。
+    let html = crate::web::markdown::render(body);
     let data = serde_json::json!({
         "version": version,
         "name": name,
         "body": body,
         "url": json.get("html_url").and_then(|u| u.as_str()).unwrap_or(""),
+        "html": html,
     });
     state
         .notes

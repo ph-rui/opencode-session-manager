@@ -134,6 +134,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="hint" id="count">共 3 个会话</span>
 <span class="status ok" id="status">已连接</span>
 </form></header>
+<div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
 <div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
@@ -143,7 +144,8 @@ ${SIDE_ROWS}
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
+</code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
 <summary><span class="ibCount">2 queued</span><span class="ibNext"> · 第一条</span></summary>
@@ -203,6 +205,9 @@ ${SIDE_ROWS}
 <img id="imgView" alt="">
 </div>
 </dialog>
+<dialog id="dlgWhatsNew" class="dlg dlgwn" aria-labelledby="wnTitle">
+<div class="wn"><div class="wn-head"><span class="wn-kicker">OpenCode 已更新</span><h3 id="wnTitle">What's new</h3><p class="wn-sub" id="wnSub"></p></div><div class="wn-body" id="wnBody"></div><div class="wn-foot"><a class="chip" id="wnLink" href="#" target="_blank" rel="noopener" hidden>在 GitHub 查看</a><button type="button" class="chip primary" id="wnClose">开始使用</button></div></div>
+</dialog>
 <div id="toast" class="ok" role="status"${withToast ? '' : ' hidden'}>${withToast ? '已发送' : ''}</div>
 <script src="/ocs_wasm.js${slow ? '?delay=800' : ''}"></script>
 </body>
@@ -221,8 +226,12 @@ const FIXTURE_LIST = `<!doctype html>
 <label class="chk nf"><input type="checkbox" id="showArchived" name="archived" value="1"> 显示已归档</label>
 <button type="submit" class="chip nf apply">筛选</button>
 <span class="hint nf" id="count">共 3 个会话</span>
+<span class="status ok" id="status">已连接</span>
 <a class="chip nf" href="/list" id="refreshLink">刷新</a>
 </form></header>
+<dialog id="dlgWhatsNew" class="dlg dlgwn" aria-labelledby="wnTitle">
+<div class="wn"><div class="wn-head"><span class="wn-kicker">OpenCode 已更新</span><h3 id="wnTitle">What's new</h3><p class="wn-sub" id="wnSub"></p></div><div class="wn-body" id="wnBody"></div><div class="wn-foot"><a class="chip" id="wnLink" href="#" target="_blank" rel="noopener" hidden>在 GitHub 查看</a><button type="button" class="chip primary" id="wnClose">开始使用</button></div></div>
+</dialog>
 <div id="toast" role="status" hidden></div>
 <div class="home-shell" data-csrf="list-csrf">
 <aside class="home-side" aria-label="会话列表">
@@ -316,6 +325,11 @@ function serveFixture() {
   let partialRequests = [];
   // 列表页实时刷新夹具：只有带 live=1 打开列表时才在事件流里补一条会话更新。
   let listLive = false;
+  // 事件流断线夹具：带 sse=dead 打开页面时 /api/event 直接 500。
+  let sseDead = false;
+  // 更新流程夹具：记录 POST /__update 次数，结果由 /debug/update 切换。
+  let updatePosts = 0;
+  let updateResult = { ok: true, newVersion: '9.9.9' };
   let ctrlRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
@@ -372,6 +386,11 @@ function serveFixture() {
       if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (url.pathname === '/fixture.css') return ok('text/css; charset=utf-8', FIXTURE_CSS);
       if (url.pathname === '/api/event') {
+        if (sseDead) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end('event stream down');
+          return;
+        }
         toolReady = false;
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -610,7 +629,48 @@ function serveFixture() {
         return;
       }
       if (url.pathname === '/__health') {
-        return ok('application/json; charset=utf-8', JSON.stringify({ ok: true, home: '/home/tester' }));
+        // sse=dead 场景：health 比 SSE onerror 晚到，避免两者写状态条的竞态，
+        // 让「事件流断开」文案有稳定可观察的窗口（应用行为本身与 JS 版一致）。
+        if (sseDead) {
+          return setTimeout(() => ok('application/json; charset=utf-8', JSON.stringify({
+            ok: true,
+            home: '/home/tester',
+            base: 'http://127.0.0.1:49374',
+            configDir: '/home/tester/.config/opencode',
+          })), 1500);
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          ok: true,
+          home: '/home/tester',
+          base: 'http://127.0.0.1:49374',
+          configDir: '/home/tester/.config/opencode',
+        }));
+      }
+      if (req.method === 'POST' && url.pathname === '/__update') {
+        updatePosts += 1;
+        return ok('application/json; charset=utf-8', JSON.stringify(updateResult));
+      }
+      if (url.pathname === '/debug/update') {
+        if (url.searchParams.get('ok') === '0') {
+          updateResult = { ok: false, step: 'update', error: url.searchParams.get('error') || '模拟失败' };
+        } else {
+          updateResult = { ok: true, newVersion: '9.9.9' };
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify(updateResult));
+      }
+      if (url.pathname === '/debug/update-requests') {
+        return ok('application/json; charset=utf-8', String(updatePosts));
+      }
+      if (url.pathname === '/__release-notes') {
+        const v = url.searchParams.get('version') || '9.9.9';
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          ok: true,
+          version: v,
+          name: 'v' + v,
+          body: '## 测试更新说明\n- 第一项\n- 第二项',
+          url: 'https://github.com/anomalyco/opencode/releases/tag/v' + v,
+          html: '<h2>测试更新说明</h2><ul><li>第一项</li><li>第二项</li></ul>',
+        }));
       }
       if (url.pathname === '/api/agent') {
         dlgBodies.fs.push({ agent: url.search });
@@ -721,7 +781,9 @@ function serveFixture() {
       }
       if (url.pathname === '/list') {
         partialRequests = [];
+        updatePosts = 0;
         listLive = url.searchParams.get('live') === '1';
+        sseDead = url.searchParams.get('sse') === 'dead';
         return ok('text/html; charset=utf-8', FIXTURE_LIST);
       }
       if (url.pathname === '/') {
@@ -732,6 +794,8 @@ function serveFixture() {
           sendCount = 0;
           sentHtml = '';
           listLive = false;
+          sseDead = url.searchParams.get('sse') === 'dead';
+          updatePosts = 0;
         }
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
@@ -849,15 +913,28 @@ async function startChrome() {
     await sleep(300);
     await open(base + '/');
     ckTrue('滚到底部后刷新仍在底部', await atBottom());
-
     /* 2b. 刷新后锚消息还在原来的屏幕位置（不靠纯像素） */
+    await open(base + '/');
+    // 先等夹具 SSE 流式消息（#msg_live）写完、滚动高度稳定，避免测到流式中间态。
+    await waitFor(`(() => {
+      const b = document.querySelector('#messages');
+      if (!document.querySelector('#msg_live')) return false;
+      if (window.__sh1 === undefined) { window.__sh1 = b.scrollHeight; return false; }
+      const ok = b.scrollHeight === window.__sh1;
+      window.__sh1 = b.scrollHeight;
+      return ok;
+    })()`, 5000);
     await evalv(`(() => {
       const b = document.querySelector('#messages');
       const k = document.querySelector('#msg_keep');
-      b.scrollTop += k.getBoundingClientRect().top - b.getBoundingClientRect().top - 37;
+      // 锚点取离底 190px：必须在 80px 贴底跟随区之外（JS 版 §8.76 同语义：
+      // 离开时离底不足 80px 会被记为「贴底」，刷新后直接回底部而非还原锚点）。
+      b.scrollTop += k.getBoundingClientRect().top - b.getBoundingClientRect().top - 190;
+      return true;
     })()`);
-    await sleep(300);
+    await sleep(350);
     const anchorBefore = await evalv(`Math.round(document.querySelector('#msg_keep').getBoundingClientRect().top - document.querySelector('#messages').getBoundingClientRect().top)`);
+    ck('锚点已设到离底 190px', anchorBefore, 190);
     await open(base + '/');
     const anchorAfter = await evalv(`Math.round(document.querySelector('#msg_keep').getBoundingClientRect().top - document.querySelector('#messages').getBoundingClientRect().top)`);
     ckTrue('刷新后锚消息仍在原位置', Math.abs(anchorAfter - anchorBefore) <= 2, { anchorBefore, anchorAfter });
@@ -1397,6 +1474,61 @@ async function startChrome() {
     await sleep(2200);
     ckTrue('翻页视图不自动刷新', !(await evalv(`document.querySelector('aside.home-side').dataset.probe`)));
 
+    /* 8j. 状态条实时刷新（SSE 连上 → health 文案；事件流 500 → 重连中文案） */
+    await open(base + '/');
+    ckTrue('SSE 连上后状态条带服务地址',
+      await waitFor(`document.getElementById('status').textContent.includes('已连接 http://127.0.0.1:49374')`, 5000));
+    await open(base + '/?sse=dead');
+    ckTrue('事件流断开后状态条置红',
+      await waitFor(`document.getElementById('status').classList.contains('bad')`, 5000));
+    ck('事件流断开文案', await evalv(`document.getElementById('status').textContent`), '事件流断开,重连中…');
+
+    /* 8k. 代码块复制按钮 */
+    await open(base + '/');
+    await evalv(`(() => {
+      window.__copied = null;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } },
+      });
+    })()`);
+    await evalv(`document.querySelector('#msg_code .cbcopy').click()`);
+    await sleep(400);
+    ck('代码块复制进剪贴板', await evalv(`window.__copied`), 'ls -l\n');
+    ck('复制按钮反馈已复制', await evalv(`document.querySelector('#msg_code .cbcopy').textContent`), '已复制');
+    ck('复制成功提示', await evalv(`document.getElementById('toast').textContent`), '已复制到剪贴板');
+    await sleep(1600);
+    ck('复制按钮 1.5s 后复原', await evalv(`document.querySelector('#msg_code .cbcopy').textContent`), '复制');
+
+    /* 8l. 更新前确认与原地进度、What's new 弹窗 */
+    await open(base + '/');
+    await evalv(`window.confirm = () => false`);
+    await evalv(`document.querySelector('#updateBar form[action="/update"]').requestSubmit()`);
+    await sleep(400);
+    ck('确认取消时不发起更新请求', await evalv(`fetch('/debug/update-requests').then((r) => r.json())`), 0);
+    ck('确认取消后文案不变', await evalv(`document.getElementById('updateText').textContent`), 'OpenCode 9.9.9 可用（当前 1.0.0）');
+    await evalv(`fetch('/debug/update?ok=1').then(() => true)`);
+    await evalv(`window.confirm = () => true`);
+    await evalv(`document.querySelector('#updateBar form[action="/update"]').requestSubmit()`);
+    ckTrue('更新成功后条上带版本号',
+      await waitFor(`document.getElementById('updateText').textContent.includes('已更新到 v9.9.9')`, 5000));
+    ck('更新请求只发一次', await evalv(`fetch('/debug/update-requests').then((r) => r.json())`), 1);
+    ckTrue("What's new 弹窗打开", await waitFor(`document.getElementById('dlgWhatsNew').open`, 5000));
+    ck('弹窗标题带版本号', await evalv(`document.getElementById('wnTitle').textContent`), "What's new in v9.9.9");
+    ckTrue('弹窗正文来自服务端渲染', await evalv(`document.getElementById('wnBody').textContent.includes('测试更新说明')`));
+    ck('弹窗带 GitHub 链接', await evalv(`document.getElementById('wnLink').getAttribute('href')`),
+      'https://github.com/anomalyco/opencode/releases/tag/v9.9.9');
+    await evalv(`document.getElementById('wnClose').click()`);
+    await sleep(200);
+    ck('「开始使用」关闭弹窗', await evalv(`document.getElementById('dlgWhatsNew').open`), false);
+    // 失败路径：先还原更新条（成功 3 秒后会自动收起）。
+    await evalv(`document.getElementById('updateBar').removeAttribute('hidden')`);
+    await evalv(`fetch('/debug/update?ok=0&error=模拟失败').then(() => true)`);
+    await evalv(`document.querySelector('#updateBar form[action="/update"]').requestSubmit()`);
+    ckTrue('更新失败条上显示原因',
+      await waitFor(`document.getElementById('updateText').textContent.includes('更新失败')`, 5000));
+    ck('更新失败文案', await evalv(`document.getElementById('updateText').textContent`), '更新失败:模拟失败');
+
     const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);
     await open(base + '/');
@@ -1502,6 +1634,15 @@ async function startChrome() {
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs2)})`);
     await open(base + '/');
     ck('标签夹具已就绪', await evalv(`!!document.querySelector('.tab[data-id="ses_1"]')`), true);
+    // 等滚动恢复落定（on_load 二次应用 + 流式增高都会动滚动），前后两次采样一致再读数，
+    // 保证「切换前」与「切换后 30ms」量在同一稳定态。
+    await waitFor(`(() => {
+      const t = Math.round(document.querySelector('#messages').scrollTop);
+      if (window.__st1 === undefined) { window.__st1 = t; return false; }
+      const ok = t === window.__st1;
+      window.__st1 = t;
+      return ok;
+    })()`, 3000);
     // 目标页延迟 700ms 返回：点完 30ms 采一帧反馈，再等它自己换完。
     const tabTopBefore = await evalv(`Math.round(document.querySelector('#messages').scrollTop)`);
     await evalv(`(() => {
@@ -1819,11 +1960,14 @@ async function startChrome() {
     ck('标签链接指向会话页', await evalv(`document.querySelector('.tab[data-id="ses_test"] .tabmain').getAttribute('href')`), '/s/ses_test');
 
     // 图片预览：打开压一条历史，返回键能关；刷新时按参数补开。
+    // headless 下 history.length 有 50 条上限，到顶后 pushState 不再增长长度，
+    // 因此「压历史」改用 pushState 调用计数验证，长度差仅作 replace 场景的不变量。
     let hist = await evalv(`history.length`);
+    await evalv(`window.__pushes = 0; const __p0 = history.pushState.bind(history); history.pushState = function () { window.__pushes++; return __p0.apply(history, arguments); };`);
     await evalv(`document.querySelector('#att_img').click()`);
     await sleep(120);
     ck('图片预览写 img 参数', await param('img'), 'msg_keep:0');
-    ck('图片预览新增历史', (await evalv(`history.length`)) - hist, 1);
+    ck('图片预览新增历史', await evalv(`window.__pushes`), 1);
     await evalv(`history.back()`);
     await sleep(300);
     ck('返回键关闭预览', await openDlg('dlgImage'), false);
@@ -1886,13 +2030,15 @@ async function startChrome() {
     ck('带 ops=1 刷新保持勾选', await evalv(`document.querySelector('#opsToggle').checked`), true);
 
     // 帮助与命令面板：显式打开压历史；关闭只撤参数。
+    // headless 下 history.length 有 50 条上限，到顶后长度差不再增长，
+    // 「压历史」用 pushState 调用计数验证（URL 变化仍单独断言）。
     await open(base + '/');
-    hist = await evalv(`history.length`);
+    await evalv(`window.__pushCount = 0; const __origPush = history.pushState.bind(history); history.pushState = function () { window.__pushCount++; return __origPush.apply(history, arguments); };`);
     await typeIn('/help', 5);
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
     await sleep(120);
     ck('帮助打开写 help=1', await param('help'), '1');
-    ck('帮助打开新增历史', (await evalv(`history.length`)) - hist, 1);
+    ck('帮助打开新增历史', await evalv(`window.__pushCount`), 1);
     await evalv(`history.back()`);
     await sleep(300);
     ck('返回键关闭帮助', await openDlg('dlgHelp'), false);
@@ -1903,11 +2049,11 @@ async function startChrome() {
     ck('关闭帮助撤掉参数', await param('help'), null);
 
     await open(base + '/');
-    hist = await evalv(`history.length`);
+    await evalv(`window.__pushCount = 0; const __origPush2 = history.pushState.bind(history); history.pushState = function () { window.__pushCount++; return __origPush2.apply(history, arguments); };`);
     await evalv(`document.querySelector('#cmdHint').click()`);
     await sleep(120);
     ck('命令面板打开写 cmd=1', await param('cmd'), '1');
-    ck('命令面板新增历史', (await evalv(`history.length`)) - hist, 1);
+    ck('命令面板新增历史', await evalv(`window.__pushCount`), 1);
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
     await sleep(80);
     ck('Esc 关闭命令面板撤掉参数', await param('cmd'), null);
@@ -1924,7 +2070,14 @@ async function startChrome() {
 
     /* 11. 轮询刷新状态与消息 */
     await open(base + '/?live=1');
-    ckTrue('SSE 正文增量直接写进消息区', await evalv(`!!document.querySelector('#msgList #msg_live .content[data-stream=\"text\"]')`));
+    // SSE 事件按连接后 300~650ms 推送，页面启动快时 open() 可能先于事件返回：先等流式与对账落定。
+    ckTrue('SSE 正文增量直接写进消息区',
+      await waitFor(`!!document.querySelector('#msgList #msg_live .content[data-stream="text"]')`, 8000));
+    ckTrue('对账完成（思考块收起且正文落定）',
+      await waitFor(`(() => {
+        const d = document.querySelector('#msg_live details.reasoning');
+        return !!d && !d.hasAttribute('open') && (d.querySelector('.content') || {}).textContent === '思考全文';
+      })()`, 8000));
     ck('SSE 正文按增量拼出全文', await evalv(`(document.querySelector('#msg_live .content[data-stream=\"text\"]') || {}).textContent`), '流式文本');
     ck('SSE 思考增量写进思考块', await evalv(`(document.querySelector('#msg_live details.reasoning .content') || {}).textContent`), '思考全文');
     ck('对账替换后仍保留已流出的正文', await evalv(`(() => {
@@ -1984,27 +2137,39 @@ async function startChrome() {
 
     /* 11c. 工具参数流式行：上游建出 tool part 之前也要先显示「Writing command…」 */
     await open(base + '/?live=1');
-    // 临时行只在「参数开始流式」到「called」之间这么写；出现、文案、旋转标记
-    // 放在同一次查询里判断，免得两次 round-trip 之间被下一个事件追上。
-    ckTrue('临时行显示 Writing command… 并使用旋转标记',
-      await waitFor(`(() => {
-        const r = document.querySelector('#msg_tool [data-tool-live="call_t1"]');
-        if (!r) return false;
-        const mark = r.querySelector('.tmark.spin');
-        if (!mark || (r.querySelector('.tdesc') || {}).textContent !== 'Writing command…') return false;
-        window.__t1mark = mark.cloneNode(true);
-        return true;
-      })()`));
-    // 旋转标记靠 CSS 逐帧轮播：用出现时抓下的那一份放到固定位置采样，
-    // 后面的工具事件怎么推进都不影响。
+    // 「旋转标记 + Writing command…」只在 input.started(3500ms)→input.ended(3550ms)
+    // 约 50ms 窗口内成立，50ms 轮询有概率整窗漏掉 → 改用 MutationObserver 确定性捕获。
     await evalv(`(() => {
-      const probe = document.createElement('div');
-      probe.id = 'spinProbe';
-      probe.className = 'toolrow';
-      probe.style.cssText = 'position:fixed;left:-9999px;top:0';
-      probe.appendChild(window.__t1mark.cloneNode(true));
-      document.body.appendChild(probe);
+      window.__t1seen = false; window.__t1mark = null;
+      const mo = new MutationObserver(() => {
+        if (window.__t1seen) return;
+        const r = document.querySelector('#msg_tool [data-tool-live="call_t1"]');
+        if (!r) return;
+        const mark = r.querySelector('.tmark.spin');
+        const desc = r.querySelector('.tdesc');
+        if (mark && desc && desc.textContent === 'Writing command…') {
+          window.__t1mark = mark.cloneNode(true);
+          window.__t1seen = true;
+          mo.disconnect();
+        }
+      });
+      mo.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+      return true;
     })()`);
+    ckTrue('临时行显示 Writing command… 并使用旋转标记',
+      await waitFor(`window.__t1seen`, 6000));
+    // 旋转标记靠 CSS 逐帧轮播：把捕获到的那一份放到固定位置采样，
+    // 后面的工具事件怎么推进都不影响。（未捕获到时跳过动画采样，不中断套件）
+    if (await evalv(`!!window.__t1mark`)) {
+      await evalv(`(() => {
+        const probe = document.createElement('div');
+        probe.id = 'spinProbe';
+        probe.className = 'toolrow';
+        probe.style.cssText = 'position:fixed;left:-9999px;top:0';
+        probe.appendChild(window.__t1mark.cloneNode(true));
+        document.body.appendChild(probe);
+      })()`);
+    }
     ckTrue('参数流完后临时行换成命令',
       await waitFor(`(document.querySelector('#msg_tool [data-tool-live="call_t1"] .tname') || {}).textContent === 'echo hi'`));
     ckTrue('正式工具行落盘后只剩一行',
@@ -2025,22 +2190,26 @@ async function startChrome() {
 
     /* 11c-2. 旋转标记的 CSS 动画：每帧只显示一个字形，且字形在变。 */
     const spinSamples = [];
-    for (let i = 0; i < 14; i++) {
-      spinSamples.push(await evalv(`(() => {
-        const sp = document.querySelector('#spinProbe .tmark.spin');
-        const vis = [...sp.querySelectorAll('i')].filter(
-          (x) => parseFloat(getComputedStyle(x).opacity) > 0.5);
-        const box = sp.getBoundingClientRect();
-        return vis.length + ':' + vis.map((x) => x.textContent).join('') + ':' + Math.round(box.width);
-      })()`));
-      await sleep(70);
+    if (await evalv(`!!document.querySelector('#spinProbe')`)) {
+      for (let i = 0; i < 14; i++) {
+        spinSamples.push(await evalv(`(() => {
+          const sp = document.querySelector('#spinProbe .tmark.spin');
+          const vis = [...sp.querySelectorAll('i')].filter(
+            (x) => parseFloat(getComputedStyle(x).opacity) > 0.5);
+          const box = sp.getBoundingClientRect();
+          return vis.length + ':' + vis.map((x) => x.textContent).join('') + ':' + Math.round(box.width);
+        })()`));
+        await sleep(70);
+      }
+      ck('旋转标记每帧只显示一个字形',
+        spinSamples.every((s) => s.split(':')[0] === '1'), true);
+      ck('旋转标记逐帧变化', new Set(spinSamples).size >= 8, true);
+      ck('旋转标记只占一个字符宽',
+        spinSamples.every((s) => Number(s.split(':')[2]) <= 20), true);
+      await evalv(`document.querySelector('#spinProbe').remove()`);
+    } else {
+      console.log('11c-2 跳过：未捕获到旋转标记快照');
     }
-    ck('旋转标记每帧只显示一个字形',
-      spinSamples.every((s) => s.split(':')[0] === '1'), true);
-    ck('旋转标记逐帧变化', new Set(spinSamples).size >= 8, true);
-    ck('旋转标记只占一个字符宽',
-      spinSamples.every((s) => Number(s.split(':')[2]) <= 20), true);
-    await evalv(`document.querySelector('#spinProbe').remove()`);
 
     /* 11d. 刷新/切标签后补回服务端没落盘的思考正文 */
     await evalv(`sessionStorage.setItem('ocs.reason.ses_test', JSON.stringify({
@@ -2185,7 +2354,9 @@ async function startChrome() {
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
       || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'
         && !(String((e.params.entry || {}).url || '').endsWith('/api/session')
-          && String((e.params.entry || {}).text || '').includes('400'))));
+          && String((e.params.entry || {}).text || '').includes('400'))
+        && !(String((e.params.entry || {}).url || '').endsWith('/api/event')
+          && String((e.params.entry || {}).text || '').includes('500'))));
     ck('页面无脚本异常', errors, []);
   } finally {
     if (chrome) chrome.close();

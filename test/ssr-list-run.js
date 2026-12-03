@@ -125,6 +125,7 @@ const MSG_ASSISTANT = {
   content: [
     { type: 'reasoning', text: '先确认目录。' },
     { type: 'text', text: '目录里有一个 `<script>` 标签示例。' },
+    { type: 'text', text: '运行结果:\n\n```sh\nls -l\n```\n\n完。' },
     {
       type: 'tool',
       id: 't1',
@@ -596,6 +597,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('顶栏计数文案', home.raw.includes('共') && home.raw.includes('个会话'));
     ckTrue('顶栏有连接状态', home.raw.includes('id="status"') && /class="status (ok|bad)"/.test(home.raw));
     ckTrue('无更新时不显示更新条', home.raw.includes('id="updateBar" hidden'));
+    ckTrue('列表页有 What\'s new 弹窗', home.raw.includes('id="dlgWhatsNew"') && home.raw.includes('id="wnClose"'));
     ckTrue('顶栏有筛选提交按钮', home.raw.includes('class="chip nf apply"') && home.raw.includes('>筛选</button>'));
     const nextHref = (home.raw.match(/href="([^"]*cursor=p2[^"]*)"/) || [])[1];
     ckTrue('有下一页链接', !!nextHref);
@@ -669,6 +671,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页表单回会话页', session.raw.includes('name="next" value="/s/ses_a1"'));
     ckTrue('会话页内联权限请求', session.raw.includes('class="ask ask-perm"') && session.raw.includes('name="requestID" value="per_1"'));
     ckTrue('会话页有图片预览框', session.raw.includes('id="dlgImage"') && session.raw.includes('id="imgView"') && session.raw.includes('id="imgViewClose"'));
+    ckTrue('代码块带语言名与复制按钮',
+      session.raw.includes('<div class="codeblock"><div class="cbhead"><span class="cblang">sh</span>') &&
+      session.raw.includes('class="cbcopy"') && session.raw.includes('>复制</button>'));
+    ckTrue('会话页有 What\'s new 弹窗', session.raw.includes('id="dlgWhatsNew"') && session.raw.includes('id="wnBody"') && session.raw.includes('id="wnClose"'));
     const askHash = (session.raw.match(/id="asks" class="asks" data-h="([0-9a-f]+)"/) || [])[1];
     ckTrue('会话页带问询指纹', !!askHash);
     const asksSame = await request(port, 'GET', '/s/ses_a1/asks?h=' + askHash);
@@ -786,7 +792,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
     ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('new.txt'));
-    ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/7'));
+    ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/8'));
     ckTrue('有更早的消息链接', convo.raw.includes('加载更旧消息'));
     ckTrue('思考块默认收起', convo.raw.includes('class="reasoning"') && !convo.raw.includes('class="reasoning" open'));
     ckTrue('消息行头有标记与身份', convo.raw.includes('class="marker"') && convo.raw.includes('>你</span>') && convo.raw.includes('>助手</span>'));
@@ -806,7 +812,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('翻到更早一页', older.raw.includes('更早的消息内容'));
     ckTrue('更早一页有回到最新', older.raw.includes('回到最新'));
 
-    const partHref = '/s/ses_a1/part/msg_a/2';
+    const partHref = '/s/ses_a1/part/msg_a/3';
     ckTrue('超长正文有全文链接', !!partHref);
     const part = await request(port, 'GET', partHref);
     ck('全文页 200', part.status, 200);

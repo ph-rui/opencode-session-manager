@@ -15,7 +15,7 @@ Node 版保留在 `49451` 作对照。
 - `GET / PATCH /__config/diffs`:只改 `diffs.view`,其它键/顺序/权限保留,临时文件 + rename(§8.60)
 - `POST /__fs/mkdir`:只建一层,已存在 409、父目录缺失 404、相对路径 400(§8.106)
 - `GET /__update-check`、`POST /__update`:GitHub tags 取最新版(缓存 1h)、`opencode update` 后重启服务并等恢复(§8.103)
-- `GET /__release-notes`:按版本取 GitHub release 正文,1h 缓存,拉不到静默返回 `ok:false`(§8.104)
+- `GET /__release-notes`:按版本取 GitHub release 正文,1h 缓存,拉不到静默返回 `ok:false`(§8.104);响应另带 `html` 字段(服务端渲染的正文,供「What's new」弹窗直接使用)
 
 至此 `server.js` 的本地端点已全部对齐,面板功能不再因端口不同而退化。
 
@@ -117,6 +117,27 @@ Enter/Tab 选中、Esc 只关面板不中断。服务端命令走 `/api/session/
 运行状态刷新以 `EventSource('/api/event')` 的文本/推理增量直接追加到消息区,结构变化再拉
 `/live` 增量对账,并有 2.5 秒轮询兜底。脚本由 Rust 编译成 WASM(`wasm/`),无脚本时页面仍可
 浏览、提交、筛选、收起左栏,只是少了即时反馈。
+
+状态条(顶栏「已连接…/未连接…」)有两条更新路径,列表页与会话页都接线:
+① SSE `EventSource` 连接成功时立即拉一次 `/__health`,事件流断开时立即置红、文案改为
+「事件流断开,重连中…」(EventSource 自带自动重连,重连成功再触发①);② 每 15 秒轮询
+`/__health`(与 JS 版 `health()` 同周期),上游可达显示「已连接 {上游地址}」,不可达显示
+「未连接服务:{原因}」,请求失败显示「本地代理异常」。两条路径写同一元素,事件流断开窗口内
+health 轮询可能短暂覆盖断开文案,与 JS 版行为一致。
+
+服务端渲染为围栏代码块加头栏:结构 `.codeblock > .cbhead(.cblang 语言名 + .cbcopy 复制按钮)
++ pre`,语言名取 Markdown 源码开栏 info 串 trim 后整体并做 HTML 转义,无语言名时不显示。
+复制按钮由脚本在 document 级做点击委托(消息节点被对账替换后依然有效),点击把代码文本写入
+剪贴板,按钮文案临时变「已复制」、1.5 秒后复原,并在右上角提示「已复制到剪贴板」。
+
+更新流程在脚本就位时改为原地进行:拦截「更新」按钮(`form[action="/update"]`)的提交,先弹
+`confirm`(文案与 JS 版一致:「要更新 OpenCode 到最新版吗?后台服务会重启(会话短暂断线后
+自动恢复)。」),确认后才 `fetch POST /__update` 并在更新条原位显示进度文案;成功后条上改
+「已更新到 vX.Y.Z,服务已重启,本页会自动重连…」、拉 `/__release-notes?version=` 弹
+「What's new」弹窗(正文用 `html` 字段服务端渲染结果,标题带版本号,有 release 地址时显示
+「在 GitHub 查看」,拉不到或版本为空则静默跳过)、列表页原位刷新,更新条 3 秒后收起;
+失败时条上显示「更新失败:{error 或 step}」。无脚本时仍走原表单 `POST /update`(跳转刷新),
+「稍后」按钮行为不变。
 
 列表页的搜索与目录/排序/归档筛选在脚本就位后原位刷新:只替换左栏、计数、目录选项与
 「刷新」链接,地址用 `replaceState` 同步,焦点留在搜索框,不新增历史条目;请求失败才
@@ -226,11 +247,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 135 项纯逻辑单测
-(cd wasm && cargo test)                             # 11 项交互逻辑单测
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 33 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 427 / 0
-node ../test/wasm-ui-run.js                         # 296 / 0(无头 Chromium)
+cargo test                                          # 143 项纯逻辑单测
+(cd wasm && cargo test)                             # 12 项交互逻辑单测
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 451 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 51 / 0(窄屏/触控)
+node ../test/wasm-ui-run.js                         # 397 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -246,7 +268,9 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
 顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放、消息与附件图片预览、
-SSE 文本/思考增量写入、对账替换后保留已流出的正文,以及轮询换消息。标签排序用 CDP
+SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、状态条实时刷新
+(health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
+与原地进度及 What's new 弹窗。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
 与「关闭其他标签」。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
 的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:
@@ -292,6 +316,11 @@ cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-c
 - 单元文件在上级目录 `systemd/`:默认单元跑 Rust/`49450`,另有 `opencode-session-manager-node.service` 跑 Node/`49451`。
 - 命令面板暂不做 `@` 文件补全与 `@技能` 插入。技能勾选原在 `#dlgCmd` 表单里,
   脚本就位后该对话框不再有打开入口;`/skills` 只打开技能列表页,不往正文插 `@技能`。
+- 列表行不显示 `⚑` 待处理问询徽标(需服务端逐行查 ask,成本高)。
+- 列表页左栏宽度不支持拖动(JS 版的 `ocs.listW` 未移植)。
+- 列表加载失败无内联重试,退回整页刷新。
+- worktree 删除不列未提交文件清单。
+- diff 页显示宽度不跟随面板宽度,沿用 `cli.json` 的 TUI 偏好。
 
 真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
 120 / 240 / 360 条时中位 6 / 8 / 11 ms,与 Node 版同量级。
