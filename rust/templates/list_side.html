@@ -1,7 +1,8 @@
-<aside class="home-side" aria-label="会话列表">
+<aside class="home-side" id="listpane" aria-label="会话列表">
 <div class="side-inner">
 {% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
 {% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<div id="listState" class="liststate" hidden><span id="listStateText"></span><button type="button" id="lsRetry" hidden>重试</button></div>
 <div class="side-scroll">
 {% if rows.is_empty() %}
 <p class="empty">没有匹配的会话。</p>

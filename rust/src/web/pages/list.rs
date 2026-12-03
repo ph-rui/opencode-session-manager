@@ -35,6 +35,10 @@ pub struct ListPage {
     pub has_cursor: bool,
     pub flash_ok: String,
     pub flash_err: String,
+    /// 左栏展开状态：URL 显式 side=0/1 优先，缺省展开（JS 版收起态只存 sessionStorage，首帧恒展开）。
+    pub side_open: bool,
+    /// 手柄的无脚本回退链接（翻转 side 参数，保留当前筛选与页码）。
+    pub side_href: String,
     pub csrf: String,
     pub status_text: String,
     pub status_class: &'static str,
@@ -88,6 +92,13 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     let flash_ok = crate::web::flash(&pairs, "ok").unwrap_or_default();
     let flash_err = crate::web::flash(&pairs, "err").unwrap_or_default();
     let retry = with_filters(list_href(&params, &[]), filters_open);
+    // 列表页左栏默认展开；显式 side=0/1 用于无脚本时的收起/展开回退。
+    let side_open = crate::web::forms::field(&pairs, "side")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(true);
+    let mut side_href = retry.clone();
+    side_href.push_str(if side_href.contains('?') { "&" } else { "?" });
+    side_href.push_str(if side_open { "side=0" } else { "side=1" });
     let query = params.upstream_query();
     let refs: Vec<(&str, &str)> = query
         .iter()
@@ -100,6 +111,27 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     let value = match value {
         Ok(value) => value,
         Err(e) => {
+            if crate::web::forms::field(&pairs, "partial") == Some("1") {
+                // 原位刷新失败：回 JSON 错误，前端在左栏内联显示「加载失败 + 重试」
+                //（对照 JS 版 #listState 语义），不再让浏览器整页提交。
+                let body = serde_json::json!({
+                    "error": format!("读取会话失败：{e}")
+                })
+                .to_string();
+                return Response::builder()
+                    .status(upstream_status(&e))
+                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(Body::from(body))
+                    .unwrap_or_else(|_| {
+                        render::error(
+                            upstream_status(&e),
+                            "读取会话失败",
+                            &e.to_string(),
+                            Some(&retry),
+                        )
+                    });
+            }
             return render::error(
                 upstream_status(&e),
                 "读取会话失败",
@@ -190,6 +222,8 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         update_next: latest_href,
         flash_ok,
         flash_err,
+        side_open,
+        side_href,
         csrf: token.value.clone(),
     };
     match page.render() {

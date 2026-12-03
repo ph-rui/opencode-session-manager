@@ -9,8 +9,11 @@
 {% block scripts %}<script src="/ocs_wasm.js"></script>{% endblock %}
 {% block content %}
 <div id="toast" role="status" hidden></div>
-<div class="home-shell" data-csrf="{{ csrf }}">
+<div class="home-shell{% if side_open %} side-open{% endif %}" data-csrf="{{ csrf }}">
 {% include "list_side.html" %}
+<div class="rz" id="resizer-mid" title="拖动调整宽度 · 双击复位">
+<a class="handle" id="btnList" href="{{ side_href }}" aria-expanded="{% if side_open %}true{% else %}false{% endif %}" aria-label="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}" title="{% if side_open %}收起会话列表{% else %}展开会话列表{% endif %}"><span class="ao">›</span><span class="ac">‹</span></a>
+</div>
 <section class="home-chat" aria-label="会话区">
 <nav id="sessionTabs" aria-label="最近打开的会话"{% if tabs.is_empty() %} hidden{% endif %}><div id="tabStrip">{% for t in tabs %}<div class="tab" data-id="{{ t.id }}"><a class="tabmain" draggable="false" href="/s/{{ t.id }}{{ filter_suffix }}" title="{{ t.title }}"><span class="tabtitle">{{ t.title }}</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div>{% endfor %}</div></nav>
 <header class="chat-head">

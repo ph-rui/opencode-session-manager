@@ -223,7 +223,10 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, inbox: [
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, vcsFiles: [
+      { file: '/proj/.wt/a/src/a.txt', status: 'modified', additions: 2, deletions: 1 },
+      { file: '/proj/.wt/a/new.txt', status: 'added', additions: 5, deletions: 0 },
+    ], inbox: [
       { id: 'msg_q1', sessionID: 'ses_a1', type: 'user', delivery: 'queue', payload: { text: '接着看下\n内存占用' } },
       { id: 'msg_q2', sessionID: 'ses_a1', type: 'user', delivery: 'steer', payload: { text: '先跑一遍测试' } },
     ] };
@@ -313,7 +316,16 @@ function startUpstream() {
         if (u.pathname === '/api/worktree') {
           if (req.method === 'GET') { send(200, [{ directory: '/proj/.wt/a', strategy: 'git' }]); return; }
           if (req.method === 'POST') { send(200, { directory: '/proj/.wt/new' }); return; }
-          if (req.method === 'DELETE') { send(204); return; }
+          if (req.method === 'DELETE') {
+            let wtBody = {};
+            try { wtBody = bodyText ? JSON.parse(bodyText) : {}; } catch (_) {}
+            if (!wtBody.force && state.wtDeleteBlocked) {
+              send(409, { error: 'dirty worktree', data: { forceRequired: true } });
+              return;
+            }
+            send(204);
+            return;
+          }
         }
         if (req.method === 'GET' && u.pathname === '/api/model') {
           send(200, { data: [
@@ -346,6 +358,11 @@ function startUpstream() {
             deletions: 1,
             status: 'modified',
           }] });
+          return;
+        }
+        if (req.method === 'GET' && u.pathname === '/api/vcs/status') {
+          if (state.wtStatusDown) { send(500, { error: 'vcs down' }); return; }
+          send(200, { data: state.vcsFiles });
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/vcs/branch') {
@@ -432,6 +449,7 @@ function startUpstream() {
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/session') {
+          if (state.listFail) { send(500, { error: 'upstream boom' }); return; }
           const archived = p.get('archived');
           const parent = p.get('parentID');
           // 不传 archived 表示全部；archived=true/false 才是过滤。
@@ -557,7 +575,14 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('CSRF cookie 一年有效', String(home.headers['set-cookie']).includes('Max-Age=31536000'));
     ckTrue('上游查询带 parentID=null', upstream.state.lastListQuery.includes('parentID=null'));
     ckTrue('上游查询带 archived=false', upstream.state.lastListQuery.includes('archived=false'));
-    ckTrue('首页是两栏（左列表 + 右会话区）', home.raw.includes('class="home-shell"') && home.raw.includes('class="home-side"') && home.raw.includes('class="home-chat"'));
+    ckTrue('首页是两栏（左列表 + 分栏条 + 右会话区）', home.raw.includes('class="home-shell side-open"') && home.raw.includes('class="home-side"') && home.raw.includes('class="home-chat"') && home.raw.includes('id="resizer-mid"'));
+    ckTrue('列表页分栏条带收起手柄', home.raw.includes('id="btnList"') && home.raw.includes('收起会话列表'));
+    ckTrue('列表页默认展开时手柄链接收起', home.raw.includes('href="/?side=0"'));
+    ckTrue('列表页左栏带 listpane 与状态行节点', home.raw.includes('id="listpane"') && home.raw.includes('id="listState"') && home.raw.includes('id="lsRetry"'));
+    const homeSideClosed = await request(port, 'GET', '/?side=0');
+    ck('side=0 正常渲染', homeSideClosed.status, 200);
+    ckTrue('side=0 收起左栏', !homeSideClosed.raw.includes('home-shell side-open') && homeSideClosed.raw.includes('aria-expanded="false"'));
+    ckTrue('收起时手柄链接展开', homeSideClosed.raw.includes('href="/?side=1"'));
     ckTrue('首页右栏是未选择会话空态', home.raw.includes('>未选择会话</h1>') && home.raw.includes('从左侧选择一个会话'));
     ckTrue('首页列表只有三列', home.raw.includes('>标题</th>') && home.raw.includes('>更新</th>') && home.raw.includes('>Tokens</th>') && !home.raw.includes('>模型</th>') && !home.raw.includes('>操作</th>'));
     ckTrue('首页标题固定为面板名', home.raw.includes('<title>OpenCode 会话管理器</title>'));
@@ -620,6 +645,18 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('片段刷新链接带当前筛选', pv.refresh.includes('q=beta'));
     const partialDir = JSON.parse((await request(port, 'GET', '/?dir=%2Fproj%2Fa&partial=1')).raw);
     ckTrue('片段保留目录选中', partialDir.dirs.includes('value="/proj/a" selected'));
+
+    /* 2b. 上游失败时片段接口回 JSON 错误（前端内联「加载失败 + 重试」的数据源） */
+    upstream.state.listFail = true;
+    const partialFail = await request(port, 'GET', '/?q=beta&partial=1');
+    ck('上游失败片段状态码透传', partialFail.status, 500);
+    ckTrue('片段错误是 JSON', (partialFail.headers['content-type'] || '').startsWith('application/json'));
+    const pfv = JSON.parse(partialFail.raw);
+    ckTrue('片段错误带原因', String(pfv.error).startsWith('读取会话失败：'));
+    ckTrue('片段错误不含 side 片段', pfv.side === undefined);
+    upstream.state.listFail = false;
+    const partialOk = await request(port, 'GET', '/?q=beta&partial=1');
+    ckTrue('恢复后片段正常', partialOk.status === 200 && JSON.parse(partialOk.raw).side.includes('Beta 会话'));
 
     /* 3. 目录筛选 */
     const byDir = await request(port, 'GET', '/?dir=%2Fproj%2Fa');
@@ -1187,6 +1224,28 @@ async function waitReady(port, proc, timeoutMs) {
     ck('删除 worktree 303', removed.status, 303);
     ck('删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/worktree');
     ck('删除带 force', JSON.parse(upstream.state.lastRequest.body).force, true);
+
+    /* 14b. D 批：删除 worktree 先列未提交文件清单（对照 JS §8.61） */
+    upstream.state.wtDeleteBlocked = true;
+    const blocked = await treePost({ action: 'delete', projectID: 'p1', directory: '/proj/.wt/a' });
+    ck('删除被拦返回确认页 200', blocked.status, 200);
+    ckTrue('确认页列出改动文件', blocked.raw.includes('src/a.txt') && blocked.raw.includes('new.txt'));
+    ckTrue('确认页显示文件数', blocked.raw.includes('这个工作树有 2 个文件改动。'));
+    ckTrue('确认页有 M/A 状态标记', blocked.raw.includes('wtf-s mod') && blocked.raw.includes('wtf-s add'));
+    ckTrue('确认页显示 +/- 行数', blocked.raw.includes('+2') && blocked.raw.includes('+5'));
+    ckTrue('确认页带 force 表单', blocked.raw.includes('value="delete_force"') && blocked.raw.includes('name="force" value="1"'));
+    ckTrue('确认页带取消链接', blocked.raw.includes('>取消</a>'));
+    upstream.state.lastRequest = null;
+    const forced = await treePost({ action: 'delete_force', projectID: 'p1', directory: '/proj/.wt/a' });
+    ck('强制删除 303', forced.status, 303);
+    ck('强制删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/worktree');
+    ck('强制删除带 force=true', JSON.parse(upstream.state.lastRequest.body).force, true);
+    ckTrue('强制删除成功回项目页', forced.headers.location.includes('ok='));
+    upstream.state.wtStatusDown = true;
+    const blocked2 = await treePost({ action: 'delete', projectID: 'p1', directory: '/proj/.wt/a' });
+    ckTrue('清单拉不到降级纯文案确认', blocked2.raw.includes('这个工作树有未提交改动，强制删除？') && !blocked2.raw.includes('wtfiles'));
+    upstream.state.wtStatusDown = false;
+    upstream.state.wtDeleteBlocked = false;
     const noTreeCsrf = await request(port, 'POST', '/worktrees', {
       headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://127.0.0.1:' + port },
       body: 'action=delete&projectID=p1&directory=%2Fproj',

@@ -567,6 +567,11 @@ pub fn start() -> Result<(), JsValue> {
         setup_tabs(&win, &doc, "")?;
         setup_row_menu(&win, &doc)?;
         setup_list_live(&win, &doc)?;
+        // 列表页左栏的宽度拖动 / 收起复用会话页的 setup_side（分栏条在列表页同样渲染）。
+        if let Some(shell) = doc.query_selector(".home-shell").ok().flatten() {
+            setup_side(&win, &doc, &shell)?;
+        }
+        setup_list_retry(&win, &doc)?;
         setup_status(&win, &doc);
         setup_update_guard(&win, &doc)?;
         setup_whats_new(&win, &doc)?;
@@ -989,7 +994,8 @@ fn apply_list_partial(doc: &Document, value: &serde_json::Value) -> bool {
 }
 
 /// 列表页原位刷新。地址用 `replaceState` 同步，不新增历史条目；
-/// 请求失败或响应期间用户又改了筛选时退回整页提交。
+/// 请求失败在左栏显示「加载失败 + 重试」（对照 JS 版 `#listState`），
+/// 只有响应不是 JSON 片段时才退回整页提交。
 fn refresh_list_in_place(
     win: &Window,
     doc: &Document,
@@ -1002,18 +1008,27 @@ fn refresh_list_in_place(
     let shown = list_url(&win, &form, false);
     let url = list_url(&win, &form, true);
     wasm_bindgen_futures::spawn_local(async move {
-        let Some((200, text)) = fetch_get(&win, &url).await else {
-            let _ = form.submit();
-            return;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            let _ = form.submit();
+        let Some((status, text)) = fetch_get(&win, &url).await else {
+            show_list_state(&doc, "加载失败：网络请求失败");
             return;
         };
         if list_url(&win, &form, false) != shown {
             // 响应回来前输入框又变了，丢弃这次结果，等下一轮防抖。
             return;
         }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            if status != 200 {
+                // 非 JSON 响应（错误页等）：退回整页提交，由服务端渲染错误页。
+                let _ = form.submit();
+            }
+            return;
+        };
+        if let Some(err) = value.get("error").and_then(|v| v.as_str()) {
+            // 上游取会话失败：保留现有列表，内联显示原因与「重试」。
+            show_list_state(&doc, err);
+            return;
+        }
+        hide_list_state(&doc);
         hide_menu_by_id(&doc, "rowMenu");
         if !apply_list_partial(&doc, &value) {
             let _ = form.submit();
@@ -1025,6 +1040,52 @@ fn refresh_list_in_place(
             }
         }
     });
+}
+
+/// 左栏「加载失败 + 重试」状态行（对照 JS 版 §8.45 的 `#listState`）。
+fn show_list_state(doc: &Document, msg: &str) {
+    let Some(el) = doc.get_element_by_id("listState") else {
+        return;
+    };
+    if let Some(text) = doc.get_element_by_id("listStateText") {
+        let _ = text.set_text_content(Some(msg));
+    }
+    if let Some(btn) = doc.get_element_by_id("lsRetry") {
+        let _ = btn.remove_attribute("hidden");
+    }
+    let _ = el.remove_attribute("hidden");
+}
+
+fn hide_list_state(doc: &Document) {
+    if let Some(el) = doc.get_element_by_id("listState") {
+        let _ = el.set_attribute("hidden", "hidden");
+    }
+}
+
+/// 左栏「重试」按钮：按当前筛选重发片段请求。片段每次替换都会重建按钮，
+/// 故用 document 级委托（与代码块复制同一套路）。
+fn setup_list_retry(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let win2 = win.clone();
+    let doc2 = doc.clone();
+    let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        let Some(_btn) = target.closest("#lsRetry").ok().flatten() else {
+            return;
+        };
+        hide_list_state(&doc2);
+        let Some(form_el) = doc2.query_selector(".topbar-form").ok().flatten() else {
+            return;
+        };
+        let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+            return;
+        };
+        refresh_list_in_place(&win2, &doc2, &form, false);
+    });
+    doc.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
+    Ok(())
 }
 
 /// 列表页实时更新：会话新建/删除/状态变化后，防抖重取左栏。

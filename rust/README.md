@@ -145,6 +145,21 @@ health 轮询可能短暂覆盖断开文案,与 JS 版行为一致。
 防抖刷新左栏,翻到更旧一页(`cursor=`)时不刷新。窄屏与触控指针下每行保留「⋯」,
 展开与右键相同的菜单;桌面端悬停时显示。
 
+列表页左栏与分栏条同会话页一套:拖动改宽(最小 280px,右栏至少留 320px)、双击复位、
+点手柄收起/展开。宽度记在 `ocs.listW`(与会话页及 JS 版共用同一键),收起态只记当前
+标签页(刷新后保持,新标签页展开),无脚本时手柄按 `side=0/1` 参数整页回退;窄屏断点
+以下分栏条隐藏,只留列表栏。
+
+列表原位刷新失败时,左栏顶部出现状态行:原因(如「读取会话失败:…」)与「重试」按钮。
+重试按当前筛选重取片段,成功后左栏原位替换、状态行收起;失败期间保留现有列表,
+不整页跳转、地址栏参数不变。响应不是 JSON 片段时退回整页提交,由服务端渲染错误页;
+无脚本时列表加载失败仍走整页错误页,行为不变。
+
+worktree 删除若上游报有未提交改动(错误正文 `data.forceRequired`),先转确认页:
+列出未提交文件改动(相对路径、A/M/D 状态、±行数,取自 `/api/vcs/status`,语义与 JS
+版一致)。「仍然删除」带 `force` 重试删除,「取消」返回 worktree 管理页;文件清单拉
+不到时降级为纯文案确认。
+
 会话页把待回答的表单与权限请求直接画在输入区上方;两套卡片与 `/form`、`/permission`
 页面共用 `form_card.html`、`perm_card.html`。
 
@@ -218,7 +233,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/page.rs` | 分页参数与查询串 |
 | `src/web/client.rs` | 服务端调用上游 JSON API |
 | `src/web/render.rs` | 页面安全头、错误页、样式表、WASM 资源 |
-| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽、Enter 发送、附件粘贴拖放、滚动记忆、标签栏、输入区收起、SSE 流式追加与 `/live` 增量对账、图片预览、提示条 |
+| `wasm/src/lib.rs` | 顶栏即时筛选、分栏拖拽（列表页与会话页）、列表原位刷新失败的内联重试、Enter 发送、附件粘贴拖放、滚动记忆、标签栏、输入区收起、SSE 流式追加与 `/live` 增量对账、图片预览、提示条 |
 | `wasm/src/logic.rs` | 上述交互的纯计算与宿主单测(含标签栏存取与移动) |
 | `src/web/list_query.rs` | 列表页参数与上游查询 |
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
@@ -247,12 +262,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 143 项纯逻辑单测
+cargo test                                          # 145 项纯逻辑单测
 (cd wasm && cargo test)                             # 12 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 451 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 474 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 51 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 397 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 412 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -317,9 +332,6 @@ cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-c
 - 命令面板暂不做 `@` 文件补全与 `@技能` 插入。技能勾选原在 `#dlgCmd` 表单里,
   脚本就位后该对话框不再有打开入口;`/skills` 只打开技能列表页,不往正文插 `@技能`。
 - 列表行不显示 `⚑` 待处理问询徽标(需服务端逐行查 ask,成本高)。
-- 列表页左栏宽度不支持拖动(JS 版的 `ocs.listW` 未移植)。
-- 列表加载失败无内联重试,退回整页刷新。
-- worktree 删除不列未提交文件清单。
 - diff 页显示宽度不跟随面板宽度,沿用 `cli.json` 的 TUI 偏好。
 
 真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染

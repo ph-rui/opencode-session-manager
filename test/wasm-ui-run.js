@@ -59,6 +59,12 @@ body { margin: 0; font: 14px/1.5 sans-serif; }
 .chat-shell.side-open,
 .chat-shell:has(.side:hover) { grid-template-columns: var(--side-w, 560px) 16px minmax(0, 1fr); }
 .side { position: relative; background: #eee; overflow: hidden; }
+.home-shell { display: grid; grid-template-columns: 0 16px minmax(0, 1fr); height: 600px; }
+.home-shell.side-open,
+.home-shell:has(.rz:hover) { grid-template-columns: var(--side-w, 560px) 16px minmax(0, 1fr); }
+.home-side { position: relative; background: #eee; overflow: hidden; }
+.liststate { margin: 8px 10px 0; font-size: 12px; color: #b3261e; }
+.liststate[hidden] { display: none; }
 .rz { position: relative; cursor: col-resize; touch-action: none; background: #ddd; }
 .handle { position: absolute; top: 0; right: 0; width: 16px; height: 40px; }
 .chat { display: flex; flex-direction: column; min-height: 0; }
@@ -233,9 +239,10 @@ const FIXTURE_LIST = `<!doctype html>
 <div class="wn"><div class="wn-head"><span class="wn-kicker">OpenCode 已更新</span><h3 id="wnTitle">What's new</h3><p class="wn-sub" id="wnSub"></p></div><div class="wn-body" id="wnBody"></div><div class="wn-foot"><a class="chip" id="wnLink" href="#" target="_blank" rel="noopener" hidden>在 GitHub 查看</a><button type="button" class="chip primary" id="wnClose">开始使用</button></div></div>
 </dialog>
 <div id="toast" role="status" hidden></div>
-<div class="home-shell" data-csrf="list-csrf">
-<aside class="home-side" aria-label="会话列表">
+<div class="home-shell side-open" data-csrf="list-csrf">
+<aside class="home-side" id="listpane" aria-label="会话列表">
 <div class="side-inner">
+<div id="listState" class="liststate" hidden><span id="listStateText"></span><button type="button" id="lsRetry" hidden>重试</button></div>
 <table class="side-table"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
 <tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
 <tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
@@ -243,6 +250,9 @@ const FIXTURE_LIST = `<!doctype html>
 </tbody></table>
 </div>
 </aside>
+<div class="rz" id="resizer-mid" title="拖动调整宽度 · 双击复位">
+<a class="handle" id="btnList" href="/list?side=0" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表"><span class="ao">›</span><span class="ac">‹</span></a>
+</div>
 <section class="home-chat" aria-label="会话区">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"></div></nav>
 <p>列表夹具</p>
@@ -252,8 +262,8 @@ const FIXTURE_LIST = `<!doctype html>
 </body></html>`;
 
 // 片段接口的返回：左栏结构与真实模板同构，data-probe 用来确认替换确实发生。
-const PARTIAL_SIDE = `<aside class="home-side" data-probe="1" aria-label="会话列表">
-<div class="side-inner"><div class="side-scroll"><table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
+const PARTIAL_SIDE = `<aside class="home-side" id="listpane" data-probe="1" aria-label="会话列表">
+<div class="side-inner"><div id="listState" class="liststate" hidden><span id="listStateText"></span><button type="button" id="lsRetry" hidden>重试</button></div><div class="side-scroll"><table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
 <tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a href="/s/ses_1?q=abc">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
 </tbody></table></div></div></aside>`;
 
@@ -327,6 +337,8 @@ function serveFixture() {
   let listLive = false;
   // 事件流断线夹具：带 sse=dead 打开页面时 /api/event 直接 500。
   let sseDead = false;
+  // 列表原位刷新失败夹具：partial 请求回 502 + JSON error，验证内联「加载失败 + 重试」。
+  let listFail = false;
   // 更新流程夹具：记录 POST /__update 次数，结果由 /debug/update 切换。
   let updatePosts = 0;
   let updateResult = { ok: true, newVersion: '9.9.9' };
@@ -770,7 +782,19 @@ function serveFixture() {
       if (url.pathname === '/debug/partials') {
         return ok('application/json; charset=utf-8', JSON.stringify(partialRequests));
       }
+      if (url.pathname === '/debug/listFail') {
+        listFail = url.searchParams.get('on') === '1';
+        return ok('application/json; charset=utf-8', JSON.stringify({ listFail }));
+      }
       if (url.pathname === '/list' && url.searchParams.get('partial') === '1') {
+        if (listFail) {
+          res.writeHead(502, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-security-policy': CSP,
+            'cache-control': 'no-store',
+          });
+          return res.end(JSON.stringify({ error: '读取会话失败：上游不可用（模拟）' }));
+        }
         partialRequests.push({ q: url.searchParams.get('q') || '', search: url.search });
         return ok('application/json; charset=utf-8', JSON.stringify({
           side: PARTIAL_SIDE,
@@ -784,6 +808,7 @@ function serveFixture() {
         updatePosts = 0;
         listLive = url.searchParams.get('live') === '1';
         sseDead = url.searchParams.get('sse') === 'dead';
+        listFail = url.searchParams.get('listFail') === '1';
         return ok('text/html; charset=utf-8', FIXTURE_LIST);
       }
       if (url.pathname === '/') {
@@ -1528,6 +1553,59 @@ async function startChrome() {
     ckTrue('更新失败条上显示原因',
       await waitFor(`document.getElementById('updateText').textContent.includes('更新失败')`, 5000));
     ck('更新失败文案', await evalv(`document.getElementById('updateText').textContent`), '更新失败:模拟失败');
+
+    /* 8m. 列表页左栏：宽度拖动 / 双击复位 / 手柄收起展开（D 批，ocs.listW 与 JS 版共享） */
+    await evalv(`localStorage.removeItem('ocs.listW')`);
+    await open(base + '/list');
+    const listWBefore = await evalv(`Math.round(document.getElementById('listpane').getBoundingClientRect().width)`);
+    await evalv(`(() => {
+      const el = document.getElementById('resizer-mid');
+      const r = el.getBoundingClientRect();
+      const y = r.top + 120;
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + 4, clientY: y, pointerId: 91 }));
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + 144, clientY: y, pointerId: 91 }));
+      el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + 144, clientY: y, pointerId: 91 }));
+    })()`);
+    await sleep(300);
+    const listWAfter = await evalv(`Math.round(document.getElementById('listpane').getBoundingClientRect().width)`);
+    ckTrue('列表页拖拽加宽左栏', listWAfter > listWBefore + 80, { listWBefore, listWAfter });
+    ck('列表页宽度写入 ocs.listW', await evalv(`localStorage.getItem('ocs.listW')`), String(listWAfter));
+    await open(base + '/list');
+    const listWReload = await evalv(`Math.round(document.getElementById('listpane').getBoundingClientRect().width)`);
+    ckTrue('列表页刷新后宽度保持', Math.abs(listWReload - listWAfter) <= 2, { listWAfter, listWReload });
+    await evalv(`(() => {
+      const el = document.getElementById('resizer-mid');
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: r.left + 4, clientY: r.top + 120 }));
+    })()`);
+    await sleep(200);
+    ckTrue('列表页双击复位 560', Math.abs((await evalv(`Math.round(document.getElementById('listpane').getBoundingClientRect().width)`)) - 560) <= 2);
+    await evalv(`document.getElementById('btnList').click()`);
+    await sleep(200);
+    ckTrue('列表页手柄收起左栏', await evalv(`!document.querySelector('.home-shell').classList.contains('side-open')`));
+    ck('收起同步 side=0 参数', await evalv(`new URLSearchParams(location.search).get('side')`), '0');
+    await evalv(`document.getElementById('btnList').click()`);
+    await sleep(200);
+    ckTrue('再点手柄展开左栏', await evalv(`document.querySelector('.home-shell').classList.contains('side-open')`));
+    ck('展开同步 side=1 参数', await evalv(`new URLSearchParams(location.search).get('side')`), '1');
+
+    /* 8n. 列表原位刷新失败：内联「加载失败 + 重试」，成功恢复（D 批，对照 JS #listState） */
+    await open(base + '/list?listFail=1');
+    await evalv(`(() => {
+      const s = document.getElementById('search');
+      s.value = 'z1';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    ckTrue('失败显示内联状态行', await waitFor(`(() => { const el = document.getElementById('listState'); return el && !el.hidden; })()`, 8000));
+    ckTrue('状态行文案含原因', (await evalv(`document.getElementById('listStateText').textContent`)).includes('读取会话失败'));
+    ckTrue('状态行出现重试按钮', await evalv(`!document.getElementById('lsRetry').hidden`));
+    ck('失败不整页跳转', await evalv(`location.pathname`), '/list');
+    ckTrue('失败不清除当前地址参数', await evalv(`location.search.includes('listFail=1')`));
+    await evalv(`fetch('/debug/listFail?on=0').then(() => true)`);
+    await evalv(`document.getElementById('lsRetry').click()`);
+    // 点击时先隐藏状态行再发请求，故以「左栏被片段替换」作为重试完成信号，再断言状态行收起。
+    ckTrue('重试原位替换左栏', await waitFor(`(() => { const a = document.querySelector('aside.home-side'); return a && a.dataset.probe === '1'; })()`, 8000));
+    ckTrue('重试成功后状态行收起', await evalv(`(() => { const el = document.getElementById('listState'); return !el || el.hidden; })()`));
 
     const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);
@@ -2356,7 +2434,9 @@ async function startChrome() {
         && !(String((e.params.entry || {}).url || '').endsWith('/api/session')
           && String((e.params.entry || {}).text || '').includes('400'))
         && !(String((e.params.entry || {}).url || '').endsWith('/api/event')
-          && String((e.params.entry || {}).text || '').includes('500'))));
+          && String((e.params.entry || {}).text || '').includes('500'))
+        && !(String((e.params.entry || {}).url || '').includes('partial=1')
+          && String((e.params.entry || {}).text || '').includes('502'))));
     ck('页面无脚本异常', errors, []);
   } finally {
     if (chrome) chrome.close();

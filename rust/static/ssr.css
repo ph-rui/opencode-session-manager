@@ -2521,6 +2521,34 @@ dialog.dlgimage::backdrop {
   margin-top: 16px;
 }
 
+/* worktree 删除确认页：未提交文件清单（对照 JS 版 .wtfiles 规则）。 */
+.wtfiles {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.wtfile {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.wtfile:last-child { border-bottom: none; }
+.wtf-s { flex: none; width: 1.2em; font-weight: 700; }
+.wtf-s.add { color: var(--ok); }
+.wtf-s.del { color: var(--bad); }
+.wtf-s.mod { color: var(--muted); }
+.wtf-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-stat { flex: none; white-space: nowrap; }
+.wtf-add { color: var(--ok); }
+.wtf-del { color: var(--bad); }
+
 /* ---------- 其它页面 ---------- */
 
 .tree {
@@ -3517,10 +3545,18 @@ body.list-page .wrap.wide {
 
 .home-shell {
   display: grid;
-  grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
+  grid-template-columns: 0 16px minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+.home-shell.side-open,
+.home-shell:has(.rz:hover),
+.home-shell:has(.home-side:hover),
+.home-shell:has(.rz:focus-within),
+.home-shell:has(.home-side:focus-within) {
+  grid-template-columns: var(--side-w, 560px) 16px minmax(0, 1fr);
 }
 
 .home-side {
@@ -3528,7 +3564,6 @@ body.list-page .wrap.wide {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid var(--line);
   background: var(--card);
 }
 
@@ -3547,6 +3582,32 @@ body.list-page .wrap.wide {
 .home-side .empty {
   margin: 0;
   padding: 14px 12px;
+}
+
+/* 列表左栏状态行：原位刷新失败时显示原因与「重试」（对照 JS 版 #listState）。 */
+.liststate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 10px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bad) 7%, transparent);
+  color: var(--bad);
+  font-size: 12px;
+}
+.liststate[hidden] { display: none; }
+.liststate span { min-width: 0; overflow-wrap: anywhere; }
+.liststate button {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
 }
 
 /* 首页列表只留三列：标题（含目录）/ 更新 / Tokens，与旧版一致；
@@ -4068,8 +4129,16 @@ body.chat-page .chat-shell {
 /* 首页窄屏：只留列表，右侧空会话区收起。
    旧版窄屏也是「列表 / 对话」二选一，未选中会话时只显示列表。 */
 @media (max-width: 1100px) {
-  .home-shell {
+  .home-shell,
+  .home-shell.side-open,
+  .home-shell:has(.rz:hover),
+  .home-shell:has(.home-side:hover),
+  .home-shell:has(.rz:focus-within),
+  .home-shell:has(.home-side:focus-within) {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .home-shell > .rz {
+    display: none;
   }
   .home-side {
     border-right: 0;
