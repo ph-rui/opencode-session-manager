@@ -1197,6 +1197,58 @@ td.ops {
   white-space: nowrap;
 }
 
+table.sessions .c-ops {
+  width: 40px;
+}
+
+table.sessions th.ops,
+table.sessions td.ops {
+  width: 40px;
+  padding-left: 0;
+  text-align: right;
+}
+
+.rowops {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rowops:hover,
+.rowops:focus-visible {
+  background: var(--panel2);
+  color: var(--fg);
+}
+
+/* 桌面有右键，行尾按钮悬停再出现；触屏与窄屏常显。 */
+@media (hover: hover) and (pointer: fine) {
+  table.sessions .rowops {
+    opacity: 0;
+  }
+  table.sessions tr:hover .rowops,
+  table.sessions .rowops:focus-visible {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .rowops {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
 td.ops form {
   display: inline;
   margin: 0 4px 0 0;
@@ -3891,8 +3943,7 @@ body.chat-page .chat-shell {
   }
 
   /* 列表行照旧版窄屏：扁平分隔行，第一行标题，第二行目录，
-     第三行「更新 · Tokens」，操作另起一行。旧版把操作收进右上角「⋯」，
-     这里保留三个按钮（无脚本也能用），只压到 34px 高。 */
+     第三行「更新 · Tokens」，行尾留「⋯」打开与右键相同的菜单。 */
   table.sessions,
   table.sessions tbody {
     display: block;
@@ -3949,7 +4000,8 @@ body.chat-page .chat-shell {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    flex: 1 1 100%;
+    flex: 0 0 auto;
+    margin-left: auto;
     margin-top: 6px;
   }
   table.sessions td.ops button,

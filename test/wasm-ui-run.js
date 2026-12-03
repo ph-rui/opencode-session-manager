@@ -213,22 +213,40 @@ const FIXTURE_LIST = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>列表夹具</title>
 <link rel="stylesheet" href="/fixture.css"></head>
 <body class="list-page">
+<header class="topbar" id="topbar"><form method="get" action="/list" class="topbar-form">
+<button type="button" id="btnFilters" class="chip" aria-expanded="false" aria-controls="topbar" hidden>筛选</button>
+<label class="f"><span>搜索</span><input id="search" type="search" name="q" placeholder="标题关键字…" autocomplete="off"></label>
+<label class="f nf"><span>工程目录</span><select id="dirFilter" name="dir"><option value="">全部</option><option value="/tmp/proj">/tmp/proj</option></select></label>
+<label class="f nf"><span>排序</span><select id="order" name="order"><option value="desc">最近更新</option><option value="asc">最早更新</option></select></label>
+<label class="chk nf"><input type="checkbox" id="showArchived" name="archived" value="1"> 显示已归档</label>
+<button type="submit" class="chip nf apply">筛选</button>
+<span class="hint nf" id="count">共 3 个会话</span>
+<a class="chip nf" href="/list" id="refreshLink">刷新</a>
+</form></header>
 <div id="toast" role="status" hidden></div>
 <div class="home-shell" data-csrf="list-csrf">
 <aside class="home-side" aria-label="会话列表">
 <div class="side-inner">
-<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"></div></nav>
-<table class="side-table"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th></tr></thead><tbody>
-<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td></tr>
-<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1">甲</a></td><td>刚刚</td><td>1</td></tr>
-<tr data-id="ses_2" data-title="乙" data-dir="/tmp/proj2" data-pinned="0" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_2">乙</a></td><td>刚刚</td><td>1</td></tr>
+<table class="side-table"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
+<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_2" data-title="乙" data-dir="/tmp/proj2" data-pinned="0" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_2">乙</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
 </tbody></table>
 </div>
 </aside>
-<section class="home-chat" aria-label="会话区"><p>列表夹具</p></section>
+<section class="home-chat" aria-label="会话区">
+<nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"></div></nav>
+<p>列表夹具</p>
+</section>
 </div>
 <script src="/ocs_wasm.js"></script>
 </body></html>`;
+
+// 片段接口的返回：左栏结构与真实模板同构，data-probe 用来确认替换确实发生。
+const PARTIAL_SIDE = `<aside class="home-side" data-probe="1" aria-label="会话列表">
+<div class="side-inner"><div class="side-scroll"><table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
+<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a href="/s/ses_1?q=abc">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+</tbody></table></div></div></aside>`;
 
 // 新建 / 导入 / 选择目录弹窗的独立夹具：只保留这些流程要用的节点与顶栏入口。
 const FIXTURE_DLG = `<!doctype html>
@@ -295,6 +313,9 @@ function serveFixture() {
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
   let actionRequests = [];
+  let partialRequests = [];
+  // 列表页实时刷新夹具：只有带 live=1 打开列表时才在事件流里补一条会话更新。
+  let listLive = false;
   let ctrlRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
@@ -393,6 +414,11 @@ function serveFixture() {
           if (ev.type === 'fixture.tool.ready') { toolReady = true; return; }
           res.write('data: ' + JSON.stringify(ev) + '\n\n');
         }, at));
+        if (listLive) {
+          timers.push(setTimeout(() => {
+            res.write('data: ' + JSON.stringify({ type: 'session.updated', data: { sessionID: 'ses_live' } }) + '\n\n');
+          }, 900));
+        }
         res.on('close', () => timers.forEach(clearTimeout));
         return;
       }
@@ -675,12 +701,27 @@ function serveFixture() {
         return ok('application/json; charset=utf-8', JSON.stringify({ fail: dlgFailCreate, ...dlgBodies }));
       }
       if (url.pathname === '/dlg') {
+        listLive = false;
         return ok('text/html; charset=utf-8', FIXTURE_DLG);
       }
       if (url.pathname === '/s/ses_created' || url.pathname === '/s/ses_imported') {
         return ok('text/html; charset=utf-8', '<!doctype html><html><head><meta charset="utf-8"><title>目标会话</title></head><body><p id="target">' + url.pathname + '</p></body></html>');
       }
+      if (url.pathname === '/debug/partials') {
+        return ok('application/json; charset=utf-8', JSON.stringify(partialRequests));
+      }
+      if (url.pathname === '/list' && url.searchParams.get('partial') === '1') {
+        partialRequests.push({ q: url.searchParams.get('q') || '', search: url.search });
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          side: PARTIAL_SIDE,
+          count: '共 1 个会话',
+          dirs: '<option value="">全部</option><option value="/tmp/proj" selected>/tmp/proj</option>',
+          refresh: '/list?q=' + encodeURIComponent(url.searchParams.get('q') || ''),
+        }));
+      }
       if (url.pathname === '/list') {
+        partialRequests = [];
+        listLive = url.searchParams.get('live') === '1';
         return ok('text/html; charset=utf-8', FIXTURE_LIST);
       }
       if (url.pathname === '/') {
@@ -690,6 +731,7 @@ function serveFixture() {
           cmdRequests = [];
           sendCount = 0;
           sentHtml = '';
+          listLive = false;
         }
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
       }
@@ -1245,6 +1287,30 @@ async function startChrome() {
     ckTrue('提示参数用完即清', !(await evalv(`location.search.includes('ok=')`)));
     ck('动作不新增历史条目', await evalv(`history.length`), listHist);
 
+    const archiveBefore = (await evalv(`fetch('/debug/actions').then((r) => r.json())`))
+      .filter((a) => a.path.endsWith('/archive')).length;
+    await evalv(`(() => {
+      window.confirm = () => false;
+      const row = document.querySelector('tr[data-id="ses_test"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="archive"]').click();
+    })()`);
+    await sleep(300);
+    const archiveAfterCancel = (await evalv(`fetch('/debug/actions').then((r) => r.json())`))
+      .filter((a) => a.path.endsWith('/archive')).length;
+    ck('归档确认取消不发请求', archiveAfterCancel, archiveBefore);
+    ckTrue('取消归档不弹确认', await evalv(`(() => {
+      window.confirm = () => { window.__confirmCalled = true; return false; };
+      window.__confirmCalled = false;
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="archive"]').click();
+      return !window.__confirmCalled;
+    })()`));
+    await evalv(`window.confirm = () => true`);
+
     await open(base + '/list?q=abc');
     const listTabMenu = await evalv(`(() => {
       const tab = document.querySelector('.tab[data-id="ses_1"]');
@@ -1281,6 +1347,55 @@ async function startChrome() {
     await evalv(`(() => { window.__mark = 7; document.querySelector('.tab[data-id="ses_2"] .tabmain').click(); })()`);
     ckTrue('列表页点标签进入会话', await waitFor(`location.pathname === '/s/ses_2'`, 5000));
     ckTrue('列表页点标签整页跳转', await evalv(`typeof window.__mark === 'undefined'`));
+
+    /* 8f. 列表页搜索原位刷新 */
+    await open(base + '/list?q=abc');
+    const listFilterHist = await evalv(`history.length`);
+    await evalv(`(() => {
+      const s = document.getElementById('search');
+      s.focus();
+      s.value = 'abc';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await sleep(700);
+    const partials = await evalv(`fetch('/debug/partials').then((r) => r.json())`);
+    ckTrue('搜索触发片段请求', partials.some((p) => p.q === 'abc'));
+    ck('片段替换左栏', await evalv(`document.querySelector('aside.home-side').dataset.probe || ''`), '1');
+    ck('片段更新计数', await evalv(`document.getElementById('count').textContent`), '共 1 个会话');
+    ck('片段更新目录选项',
+      await evalv(`[...document.querySelectorAll('#dirFilter option')].map((o) => o.value).join(',')`),
+      ',/tmp/proj');
+    ck('片段后焦点留在搜索框', await evalv(`document.activeElement.id`), 'search');
+    ck('片段地址同步', await evalv(`new URLSearchParams(location.search).get('q')`), 'abc');
+    ck('片段不新增历史', await evalv(`history.length`), listFilterHist);
+    ckTrue('片段替换后行操作仍在', await evalv(`!!document.querySelector('aside.home-side .rowops')`));
+
+    /* 8g. 行尾「⋯」打开同一份菜单 */
+    const opsMenu = await evalv(`(() => {
+      document.querySelector('aside.home-side tr[data-id="ses_1"] .rowops').click();
+      const m = document.querySelector('#rowMenu');
+      return {
+        hidden: m.hidden,
+        items: [...m.querySelectorAll('.ctxmenu-item')].map((x) => x.textContent.trim()),
+      };
+    })()`);
+    ck('行操作按钮打开菜单', opsMenu.hidden, false);
+    ck('行操作菜单首项为打开', opsMenu.items[0], '打开');
+
+    /* 8h. 列表页 SSE 实时刷新 */
+    await open(base + '/list?live=1');
+    const liveHist = await evalv(`history.length`);
+    await sleep(2200);
+    ck('事件触发左栏原位刷新', await evalv(`document.querySelector('aside.home-side').dataset.probe || ''`), '1');
+    const liveCalls = await evalv(`fetch('/debug/partials').then((r) => r.json())`);
+    ckTrue('实时刷新走片段接口', liveCalls.length >= 1);
+    ck('实时刷新不新增历史', await evalv(`history.length`), liveHist);
+    ck('实时刷新保留当前地址', await evalv(`location.pathname`), '/list');
+
+    /* 8i. 翻到更旧一页时不自动刷新 */
+    await open(base + '/list?live=1&cursor=p2');
+    await sleep(2200);
+    ckTrue('翻页视图不自动刷新', !(await evalv(`document.querySelector('aside.home-side').dataset.probe`)));
 
     const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);

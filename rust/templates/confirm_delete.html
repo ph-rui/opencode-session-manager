@@ -2,13 +2,14 @@
 {% block title %}删除会话 - OpenCode 会话管理器{% endblock %}
 {% block content %}
 <section class="card">
-<p class="muted"><a href="/s/{{ id }}">返回会话</a></p>
+<p class="muted">{% if back_list %}<a href="/">返回列表</a>{% else %}<a href="/s/{{ id }}">返回会话</a>{% endif %}</p>
 <h1>删除会话</h1>
 <p>即将删除「{{ title }}」。会话与消息会从 OpenCode 中移除，不能恢复。</p>
 <form method="post" action="/s/{{ id }}/delete" class="confirm">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+{% if back_list %}<input type="hidden" name="back" value="list">{% endif %}
 <button type="submit" class="danger">确认删除</button>
-<a class="link" href="/s/{{ id }}">取消</a>
+<a class="link" href="{% if back_list %}/{% else %}/s/{{ id }}{% endif %}">取消</a>
 </form>
 </section>
 {% endblock %}

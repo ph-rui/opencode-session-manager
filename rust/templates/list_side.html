@@ -1,0 +1,38 @@
+<aside class="home-side" aria-label="会话列表">
+<div class="side-inner">
+{% if !flash_ok.is_empty() %}<p class="flash ok">{{ flash_ok }}</p>{% endif %}
+{% if !flash_err.is_empty() %}<p class="flash bad">{{ flash_err }}</p>{% endif %}
+<div class="side-scroll">
+{% if rows.is_empty() %}
+<p class="empty">没有匹配的会话。</p>
+{% else %}
+<table class="sessions">
+<colgroup><col class="c-title"><col class="c-upd"><col class="c-tok"><col class="c-ops"></colgroup>
+<thead>
+<tr><th>标题</th><th>更新</th><th class="num">Tokens</th><th class="ops" aria-label="操作"></th></tr>
+</thead>
+<tbody>
+{% for row in rows %}
+<tr{% if row.archived %} class="archived"{% endif %} data-id="{{ row.id }}" data-title="{{ row.title }}" data-dir="{{ row.directory }}" data-pinned="{% if row.pinned %}1{% else %}0{% endif %}" data-archived="{% if row.archived %}1{% else %}0{% endif %}">
+<td class="title"><a href="/s/{{ row.id }}{{ filter_suffix }}"><div class="tmain">{{ row.title }}{% if row.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if row.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ row.directory }}</div></a>{% if row.pinned %}<span class="badge pin">置顶</span>{% endif %}{% if row.archived %}<span class="badge">已归档</span>{% endif %}</td>
+<td class="upd">{{ row.updated }}</td>
+<td class="num">{{ row.tokens }}</td>
+<td class="ops"><button type="button" class="rowops" title="更多操作" aria-label="更多操作" aria-haspopup="menu">⋯</button></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if has_cursor || next_href.is_some() %}
+<nav class="pager">
+{% if has_cursor %}<a href="{{ latest_href }}">回到最新</a>{% endif %}
+{% match next_href %}
+{% when Some with (href) %}
+<a href="{{ href }}">下一页</a>
+{% when None %}
+{% endmatch %}
+</nav>
+{% endif %}
+</div>
+</div>
+</aside>

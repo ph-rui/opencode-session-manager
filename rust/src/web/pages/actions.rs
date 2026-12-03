@@ -43,6 +43,8 @@ pub struct ConfirmDeletePage {
     pub id: String,
     pub title: String,
     pub csrf: String,
+    /// 从列表行进入时，取消与返回都回列表；从会话页进入时回会话页。
+    pub back_list: bool,
 }
 
 enum Done {
@@ -105,10 +107,17 @@ pub async fn handle(
     }
 }
 
-pub async fn confirm(state: &AppState, session_id: &str, headers: &axum::http::HeaderMap) -> Response<Body> {
+pub async fn confirm(
+    state: &AppState,
+    session_id: &str,
+    query: &str,
+    headers: &axum::http::HeaderMap,
+) -> Response<Body> {
     if !valid_session_id(session_id) {
         return not_found();
     }
+    let pairs = forms::parse_urlencoded(query.as_bytes());
+    let back_list = forms::field(&pairs, "back") == Some("list");
     let value = match client::get_json(state, &format!("/api/session/{session_id}"), &[]).await {
         Ok(value) => value,
         Err(UpstreamError::Status(404, _)) => return not_found(),
@@ -134,6 +143,7 @@ pub async fn confirm(state: &AppState, session_id: &str, headers: &axum::http::H
         id: session_id.to_string(),
         title: title.to_string(),
         csrf: token.value.clone(),
+        back_list,
     };
     match page.render() {
         Ok(html) => {

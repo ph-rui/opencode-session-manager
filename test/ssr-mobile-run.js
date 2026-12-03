@@ -238,6 +238,7 @@ const BASE = `({
   tr: document.querySelector('table.sessions tbody tr') ? getComputedStyle(document.querySelector('table.sessions tbody tr')).display : null,
   numBefore: document.querySelector('table.sessions td.num') ? getComputedStyle(document.querySelector('table.sessions td.num'), '::before').content : null,
   titleColor: document.querySelector('table.sessions td.title a') ? getComputedStyle(document.querySelector('table.sessions td.title a')).color : null,
+  rowops: document.querySelector('table.sessions .rowops') ? (() => { const b = document.querySelector('table.sessions .rowops'); const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), op: getComputedStyle(b).opacity }; })() : null,
   tabsH: document.querySelector('#sessionTabs') ? Math.round(document.querySelector('#sessionTabs').getBoundingClientRect().height) : null,
   compHidden: document.querySelector('#composer') ? document.querySelector('#composer').classList.contains('collapsed') : null,
   ctx: document.querySelector('.chat-ctx') ? { disp: getComputedStyle(document.querySelector('.chat-ctx')).display, t: document.querySelector('.chat-ctx').textContent.trim() } : null,
@@ -308,6 +309,7 @@ const BASE = `({
     ck('竖屏次要筛选默认收起', s.nf, 'none');
     ck('竖屏列表行是 flex 卡片', s.tr, 'flex');
     ckTrue('竖屏 Tokens 行用「·」分隔', s.numBefore && s.numBefore.includes('·') && !s.numBefore.includes('Tokens'));
+    ckTrue('竖屏行操作常显', s.rowops && s.rowops.op === '1' && s.rowops.w >= 30 && s.rowops.h >= 30);
     await ev(`document.querySelector('#btnFilters').click()`);
     await sleep(200);
     s = await ev(BASE);
@@ -393,6 +395,8 @@ const BASE = `({
     ck('桌面不露出「筛选」按钮', s.btnFilters, 'none');
     ck('桌面次要筛选常显', s.nf, 'flex');
     ck('桌面列表行是表格行', s.tr, 'table-row');
+    // headless Chrome 报告 hover:none，悬停隐藏规则无法在此触发，只校验按钮在行尾。
+    ckTrue('桌面行尾有操作按钮', s.rowops && s.rowops.w >= 30 && s.rowops.h >= 30);
     await cdpD.send('Page.navigate', { url: base + '/s/' + SID });
     await sleep(2500);
     s = await evD(BASE);

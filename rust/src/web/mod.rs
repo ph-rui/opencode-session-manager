@@ -161,7 +161,7 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
                     pages::asks::handle(state, session_id, &query, req.headers()).await
                 }
                 [session_id, "delete"] => {
-                    pages::actions::confirm(state, session_id, req.headers()).await
+                    pages::actions::confirm(state, session_id, &query, req.headers()).await
                 }
                 [session_id, "family"] => pages::family::handle(state, session_id).await,
                 [session_id, "timeline"] => pages::timeline::handle(state, session_id).await,

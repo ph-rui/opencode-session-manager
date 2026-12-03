@@ -462,6 +462,7 @@ pub fn start() -> Result<(), JsValue> {
         setup_toast(&win, &doc)?;
         setup_tabs(&win, &doc, "")?;
         setup_row_menu(&win, &doc)?;
+        setup_list_live(&win, &doc)?;
         newdlg::setup(&win, &doc)?;
         return Ok(());
     }
@@ -680,7 +681,7 @@ fn setup_popstate(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// 顶栏：有脚本时隐藏「筛选」按钮，搜索输入防抖提交，下拉/勾选即时提交。
+/// 顶栏：有脚本时隐藏「筛选」按钮。列表页搜索与筛选原位刷新，会话页维持整页提交。
 fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
     if let Some(root) = doc.document_element() {
         let _ = root.class_list().add_1("js");
@@ -690,13 +691,23 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
         return Ok(());
     };
     let form: HtmlFormElement = form_el.dyn_into()?;
+    let list_mode =
+        doc.get_element_by_id("chat-shell").is_none() && doc.get_element_by_id("count").is_some();
+    let timer = Rc::new(Cell::new(0i32));
 
     if let Some(search) = doc.get_element_by_id("search") {
-        let timer = Rc::new(Cell::new(0i32));
         let submit = Rc::new(Closure::<dyn FnMut()>::new({
+            let win = win.clone();
+            let doc = doc.clone();
             let form = form.clone();
+            let timer = timer.clone();
             move || {
-                let _ = form.request_submit();
+                timer.set(0);
+                if list_mode {
+                    refresh_list_in_place(&win, &doc, &form, true);
+                } else {
+                    let _ = form.request_submit();
+                }
             }
         }));
         let handler = {
@@ -720,8 +731,31 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
         handler.forget();
     }
 
+    if list_mode {
+        // Enter 与「筛选」按钮：不再整页导航，避免丢焦点和新增历史条目。
+        let submit = {
+            let win = win.clone();
+            let doc = doc.clone();
+            let form = form.clone();
+            let timer = timer.clone();
+            Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+                ev.prevent_default();
+                let old = timer.replace(0);
+                if old != 0 {
+                    win.clear_timeout_with_handle(old);
+                }
+                refresh_list_in_place(&win, &doc, &form, true);
+            })
+        };
+        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+        submit.forget();
+    }
+
     let change = {
+        let win = win.clone();
+        let doc = doc.clone();
         let form = form.clone();
+        let timer = timer.clone();
         Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
                 return;
@@ -730,7 +764,15 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
             let is_checkbox =
                 tag == "INPUT" && target.get_attribute("type").as_deref() != Some("search");
             if tag == "SELECT" || is_checkbox {
-                let _ = form.request_submit();
+                if list_mode {
+                    let old = timer.replace(0);
+                    if old != 0 {
+                        win.clear_timeout_with_handle(old);
+                    }
+                    refresh_list_in_place(&win, &doc, &form, true);
+                } else {
+                    let _ = form.request_submit();
+                }
             }
         })
     };
@@ -738,6 +780,236 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
     change.forget();
     Ok(())
 }
+
+/// 把顶栏表单序列化成查询串；空值也保留，和原生 GET 提交一致。
+fn form_query(form: &HtmlFormElement) -> String {
+    let Ok(data) = web_sys::FormData::new_with_form(form) else {
+        return String::new();
+    };
+    let entries = web_sys::FormData::entries(&data);
+    let mut out = String::new();
+    loop {
+        let Ok(next) = js_sys::Iterator::next(&entries) else {
+            break;
+        };
+        if next.done() {
+            break;
+        }
+        let pair = js_sys::Array::from(&next.value());
+        let name = pair.get(0).as_string().unwrap_or_default();
+        let value = pair.get(1).as_string().unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('&');
+        }
+        out.push_str(&encode_component(&name));
+        out.push('=');
+        out.push_str(&encode_component(&value));
+    }
+    out
+}
+
+/// 列表页筛选地址。`partial` 为真时追加 `partial=1` 取左栏片段；
+/// 路径取当前地址，保留夹具挂在 `/list` 之类路径下的情况。
+fn list_url(win: &Window, form: &HtmlFormElement, partial: bool) -> String {
+    let path = win
+        .location()
+        .pathname()
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "/".to_string());
+    let query = form_query(form);
+    if query.is_empty() && !partial {
+        return path;
+    }
+    let mut url = path;
+    url.push('?');
+    if !query.is_empty() {
+        url.push_str(&query);
+    }
+    if partial {
+        if !query.is_empty() {
+            url.push('&');
+        }
+        url.push_str("partial=1");
+    }
+    url
+}
+
+/// 用片段替换左栏、计数、目录选项与「刷新」链接。返回 false 表示片段不可用。
+fn apply_list_partial(doc: &Document, value: &serde_json::Value) -> bool {
+    let Some(side) = value.get("side").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(old) = doc.query_selector("aside.home-side").ok().flatten() else {
+        return false;
+    };
+    let Ok(holder) = doc.create_element("div") else {
+        return false;
+    };
+    holder.set_inner_html(side);
+    let Some(fresh) = holder
+        .children()
+        .item(0)
+        .and_then(|node| node.dyn_into::<Element>().ok())
+    else {
+        return false;
+    };
+    let node: &web_sys::Node = fresh.unchecked_ref();
+    let _ = old.replace_with_with_node_1(node);
+    if let Some(count) = value.get("count").and_then(|v| v.as_str()) {
+        if let Some(el) = doc.get_element_by_id("count") {
+            let node: &web_sys::Node = el.unchecked_ref();
+            node.set_text_content(Some(count));
+        }
+    }
+    if let Some(dirs) = value.get("dirs").and_then(|v| v.as_str()) {
+        if let Some(sel) = doc.get_element_by_id("dirFilter") {
+            sel.set_inner_html(dirs);
+        }
+    }
+    if let Some(refresh) = value.get("refresh").and_then(|v| v.as_str()) {
+        if let Some(a) = doc.get_element_by_id("refreshLink") {
+            let _ = a.set_attribute("href", refresh);
+        }
+    }
+    true
+}
+
+/// 列表页原位刷新。地址用 `replaceState` 同步，不新增历史条目；
+/// 请求失败或响应期间用户又改了筛选时退回整页提交。
+fn refresh_list_in_place(
+    win: &Window,
+    doc: &Document,
+    form: &HtmlFormElement,
+    update_history: bool,
+) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let form = form.clone();
+    let shown = list_url(&win, &form, false);
+    let url = list_url(&win, &form, true);
+    wasm_bindgen_futures::spawn_local(async move {
+        let Some((200, text)) = fetch_get(&win, &url).await else {
+            let _ = form.submit();
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            let _ = form.submit();
+            return;
+        };
+        if list_url(&win, &form, false) != shown {
+            // 响应回来前输入框又变了，丢弃这次结果，等下一轮防抖。
+            return;
+        }
+        hide_menu_by_id(&doc, "rowMenu");
+        if !apply_list_partial(&doc, &value) {
+            let _ = form.submit();
+            return;
+        }
+        if update_history {
+            if let Ok(history) = win.history() {
+                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&shown));
+            }
+        }
+    });
+}
+
+/// 列表页实时更新：会话新建/删除/状态变化后，防抖重取左栏。
+/// 翻到更旧一页（`cursor=`）时不刷新，避免把当前分页换回第一页。
+fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    // 只给真正的列表页接事件流：会话页有自己的处理，别的页面没有可替换的左栏。
+    if doc.get_element_by_id("chat-shell").is_some()
+        || doc.get_element_by_id("count").is_none()
+        || doc.query_selector("aside.home-side").ok().flatten().is_none()
+    {
+        return Ok(());
+    }
+    let Ok(source) = web_sys::EventSource::new("/api/event") else {
+        return Ok(());
+    };
+    let timer = Rc::new(Cell::new(0i32));
+    let trigger = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let timer = timer.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            timer.set(0);
+            let Some(form_el) = doc.query_selector(".topbar-form").ok().flatten() else {
+                return;
+            };
+            let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+                return;
+            };
+            refresh_list_in_place(&win, &doc, &form, false);
+        })
+    };
+    let func = trigger
+        .as_ref()
+        .unchecked_ref::<js_sys::Function>()
+        .clone();
+    let connected = Rc::new(Cell::new(false));
+    let onmessage = {
+        let win = win.clone();
+        let timer = timer.clone();
+        let connected = connected.clone();
+        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+            let Ok(data) = ev.data().dyn_into::<js_sys::JsString>() else {
+                return;
+            };
+            let data = String::from(data);
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+                return;
+            };
+            let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "server.connected" {
+                if !connected.replace(true) {
+                    return;
+                }
+            } else if !matches!(
+                kind,
+                "session.created"
+                    | "session.updated"
+                    | "session.deleted"
+                    | "session.renamed"
+                    | "session.moved"
+                    | "session.agent.selected"
+                    | "session.model.selected"
+                    | "session.idle"
+                    | "session.error"
+                    | "shell.created"
+                    | "shell.exited"
+                    | "shell.deleted"
+            ) {
+                return;
+            }
+            if win
+                .location()
+                .search()
+                .map(|s| s.contains("cursor="))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let old = timer.replace(0);
+            if old != 0 {
+                win.clear_timeout_with_handle(old);
+            }
+            if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(&func, 500)
+            {
+                timer.set(handle);
+            }
+        })
+    };
+    source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    onmessage.forget();
+    trigger.forget();
+    track_source(&source);
+    Ok(())
+}
+
 
 /// 窄屏的「筛选」按钮：展开/收起工程目录、排序、已归档与计数。
 /// 没有脚本时按钮保持 `hidden`，这些字段照常显示，不影响提交。
@@ -1096,8 +1368,23 @@ fn row_menu_html(pinned: bool, archived: bool) -> String {
     )
 }
 
+fn open_row_menu(
+    menu: &HtmlElement,
+    target: &Rc<RefCell<Option<Element>>>,
+    tr: &Element,
+    x: f64,
+    y: f64,
+) {
+    let pinned = tr.get_attribute("data-pinned").as_deref() == Some("1");
+    let archived = tr.get_attribute("data-archived").as_deref() == Some("1");
+    let _ = menu.set_inner_html(&row_menu_html(pinned, archived));
+    *target.borrow_mut() = Some(tr.clone());
+    let _ = menu.remove_attribute("hidden");
+    place_menu(menu, x, y);
+}
+
 /// 会话行右键菜单：打开 / 改名 / 移动 / 分叉 / 置顶 / 复制 ID / 复制转录 /
-/// 归档 / 删除。列表页与会话页左栏共用；手机没有右键，仍走会话页「更多」。
+/// 归档 / 删除。列表页与会话页左栏共用；手机没有右键，行尾「⋯」用同一菜单。
 fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(body) = doc.body() else {
         return Ok(());
@@ -1152,16 +1439,47 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             ev.prevent_default();
             ev.stop_propagation();
             hide_menu_by_id(&doc, "tabMenu");
-            let pinned = tr.get_attribute("data-pinned").as_deref() == Some("1");
-            let archived = tr.get_attribute("data-archived").as_deref() == Some("1");
-            let _ = menu.set_inner_html(&row_menu_html(pinned, archived));
-            *target.borrow_mut() = Some(tr);
-            let _ = menu.remove_attribute("hidden");
-            place_menu(&menu, ev.client_x() as f64, ev.client_y() as f64);
+            open_row_menu(
+                &menu,
+                &target,
+                &tr,
+                ev.client_x() as f64,
+                ev.client_y() as f64,
+            );
         })
     };
     body.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
     ctx.forget();
+
+    // 行尾「⋯」：触屏没有右键，点按钮在按钮下沿展开同一份菜单。
+    let ops = {
+        let doc = doc.clone();
+        let menu = menu.clone();
+        let target = target.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(btn) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .and_then(|el| el.closest(".rowops").ok().flatten())
+            else {
+                return;
+            };
+            ev.prevent_default();
+            ev.stop_propagation();
+            let Some(tr) = btn.closest("tr[data-id]").ok().flatten() else {
+                return;
+            };
+            let id = tr.get_attribute("data-id").unwrap_or_default();
+            if id.is_empty() {
+                return;
+            }
+            hide_menu_by_id(&doc, "tabMenu");
+            let rect = btn.get_bounding_client_rect();
+            open_row_menu(&menu, &target, &tr, rect.left(), rect.bottom() + 2.0);
+        })
+    };
+    body.add_event_listener_with_callback("click", ops.as_ref().unchecked_ref())?;
+    ops.forget();
 
     let click = {
         let win = win.clone();
@@ -1230,13 +1548,23 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 "pin" => run_action(&win, &doc, &id, "pin", back, false),
                 "archive" => {
                     let archived = row.get_attribute("data-archived").as_deref() == Some("1");
+                    if !archived
+                        && !win
+                            .confirm_with_message(
+                                "归档后该会话默认从列表隐藏(仅本面板记录,OpenCode 本身不感知)。继续?",
+                            )
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
                     let action = if archived { "unarchive" } else { "archive" };
                     run_action(&win, &doc, &id, action, back, false);
                 }
                 "copyid" => copy_text(&win, &doc, id),
                 "transcript" => copy_transcript(&win, &doc, &id),
                 "del" => {
-                    let _ = win.location().set_href(&format!("/s/{id}/delete"));
+                    let suffix = if on_list { "?back=list" } else { "" };
+                    let _ = win.location().set_href(&format!("/s/{id}/delete{suffix}"));
                 }
                 _ => {}
             }
@@ -3814,6 +4142,11 @@ fn setup_action_guards(win: &Window, doc: &Document, session: &str) -> Result<()
             "",
             "会话正在运行，先中断或等它结束再重做",
         ),
+        (
+            "archive",
+            "归档后该会话默认从列表隐藏(仅本面板记录,OpenCode 本身不感知)。继续?",
+            "",
+        ),
     ] {
         let selector = format!("form[action=\"{base}/{action}\"]");
         let Some(form_el) = doc.query_selector(&selector).ok().flatten() else {
@@ -3826,7 +4159,7 @@ fn setup_action_guards(win: &Window, doc: &Document, session: &str) -> Result<()
         let doc = doc.clone();
         let form_for_submit = form.clone();
         let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
-            if running(&doc) {
+            if !busy_text.is_empty() && running(&doc) {
                 ev.prevent_default();
                 show_toast(&win, &doc, busy_text, "warn");
                 return;

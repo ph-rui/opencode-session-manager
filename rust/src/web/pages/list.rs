@@ -2,7 +2,7 @@
 
 use askama::Template;
 use axum::body::Body;
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{header, Request, Response, StatusCode};
 use serde_json::Value;
 
 use crate::web::client::{self, UpstreamError};
@@ -55,6 +55,25 @@ pub struct RowView {
     pub retry: bool,
     pub archived: bool,
     pub pinned: bool,
+}
+
+/// 列表左栏的独立模板：整页与会话页筛选后的局部刷新共用。
+#[derive(Template)]
+#[template(path = "list_side.html")]
+pub struct ListSide {
+    pub rows: Vec<RowView>,
+    pub next_href: Option<String>,
+    pub latest_href: String,
+    pub has_cursor: bool,
+    pub filter_suffix: String,
+    pub flash_ok: String,
+    pub flash_err: String,
+}
+
+#[derive(Template)]
+#[template(path = "list_dirs.html")]
+struct ListDirs {
+    filter_dirs: Vec<DirOption>,
 }
 
 pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
@@ -130,6 +149,18 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
     let next_href = next_cursor(&value)
         .map(|cursor| with_filters(list_href(&params, &[("cursor", &cursor)]), filters_open));
     let latest_href = with_filters(list_href(&params, &[("cursor", "")]), filters_open);
+    let filter_suffix = with_filters(params.suffix(), filters_open);
+    if crate::web::forms::field(&pairs, "partial") == Some("1") {
+        return partial_response(
+            rows,
+            dirs,
+            next_href,
+            latest_href,
+            params.cursor.is_some(),
+            filter_suffix,
+            count_text,
+        );
+    }
     let connection = status::connection(state).await;
     let skip = crate::web::forms::cookie(req.headers(), "ocs_update_skip").unwrap_or_default();
     crate::update::warm(state);
@@ -144,7 +175,7 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
         filter_action: "/".to_string(),
         show_archived: params.archived,
         filters_open,
-        filter_suffix: with_filters(params.suffix(), filters_open),
+        filter_suffix,
         next_href,
         latest_href: latest_href.clone(),
         has_cursor: params.cursor.is_some(),
@@ -177,6 +208,71 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
             Some("/"),
         ),
     }
+}
+
+/// 筛选/搜索的原位刷新：只回传左栏、计数、目录选项与刷新链接。
+/// 前端替换这些节点后不会重置输入焦点，也不新增浏览器历史。
+#[allow(clippy::too_many_arguments)]
+fn partial_response(
+    rows: Vec<RowView>,
+    dirs: Vec<DirOption>,
+    next_href: Option<String>,
+    latest_href: String,
+    has_cursor: bool,
+    filter_suffix: String,
+    count_text: String,
+) -> Response<Body> {
+    let side = ListSide {
+        rows,
+        next_href,
+        latest_href: latest_href.clone(),
+        has_cursor,
+        filter_suffix,
+        flash_ok: String::new(),
+        flash_err: String::new(),
+    };
+    let side = match side.render() {
+        Ok(html) => html,
+        Err(e) => {
+            return render::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "模板渲染失败",
+                &e.to_string(),
+                Some("/"),
+            )
+        }
+    };
+    let dirs = match (ListDirs { filter_dirs: dirs }).render() {
+        Ok(html) => html,
+        Err(e) => {
+            return render::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "模板渲染失败",
+                &e.to_string(),
+                Some("/"),
+            )
+        }
+    };
+    let body = serde_json::json!({
+        "side": side,
+        "count": count_text,
+        "dirs": dirs,
+        "refresh": latest_href,
+    })
+    .to_string();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| {
+            render::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "片段渲染失败",
+                "无法构造响应。",
+                Some("/"),
+            )
+        })
 }
 
 fn next_cursor(value: &Value) -> Option<String> {

@@ -605,6 +605,20 @@ async function waitReady(port, proc, timeoutMs) {
     const search = await request(port, 'GET', '/?q=beta');
     ckTrue('搜索只留 Beta', search.raw.includes('Beta 会话') && !search.raw.includes('Alpha 会话'));
 
+    /* 2a. 原位刷新片段 */
+    const partial = await request(port, 'GET', '/?q=beta&partial=1');
+    ck('片段接口 200', partial.status, 200);
+    ckTrue('片段是 JSON', (partial.headers['content-type'] || '').startsWith('application/json'));
+    const pv = JSON.parse(partial.raw);
+    ckTrue('片段含左栏与匹配行', pv.side.includes('class="home-side"') && pv.side.includes('Beta 会话'));
+    ckTrue('片段不含整页外壳', !pv.side.includes('<!doctype') && !pv.side.includes('home-chat'));
+    ckTrue('片段含行操作按钮', pv.side.includes('class="rowops"'));
+    ckTrue('片段含计数', pv.count.includes('共') && pv.count.includes('个会话'));
+    ckTrue('片段含目录选项', pv.dirs.includes('<option value="/proj/b"'));
+    ckTrue('片段刷新链接带当前筛选', pv.refresh.includes('q=beta'));
+    const partialDir = JSON.parse((await request(port, 'GET', '/?dir=%2Fproj%2Fa&partial=1')).raw);
+    ckTrue('片段保留目录选中', partialDir.dirs.includes('value="/proj/a" selected'));
+
     /* 3. 目录筛选 */
     const byDir = await request(port, 'GET', '/?dir=%2Fproj%2Fa');
     ckTrue('目录筛选含 Alpha', byDir.raw.includes('Alpha 会话'));
@@ -908,6 +922,10 @@ async function waitReady(port, proc, timeoutMs) {
     ck('删除确认页 200', confirmPage.status, 200);
     ckTrue('确认页含会话标题', confirmPage.raw.includes('Alpha 会话'));
     ckTrue('确认页表单指向删除', confirmPage.raw.includes('/s/ses_a1/delete'));
+    ckTrue('会话页进入时取消回会话', confirmPage.raw.includes('href="/s/ses_a1">取消</a>'));
+    const confirmBack = await request(port, 'GET', '/s/ses_a1/delete?back=list');
+    ckTrue('列表进入时返回列表', confirmBack.raw.includes('<a href="/">返回列表</a>'));
+    ckTrue('列表进入时取消回列表', confirmBack.raw.includes('href="/">取消</a>'));
     const deleted = await act('/s/ses_a1/delete');
     ck('删除 303 回列表', deleted.headers.location, '/?ok=%E5%B7%B2%E5%88%A0%E9%99%A4%E4%BC%9A%E8%AF%9D');
     ck('删除发 DELETE', upstream.state.lastRequest.method + ' ' + upstream.state.lastRequest.path, 'DELETE /api/session/ses_a1');
