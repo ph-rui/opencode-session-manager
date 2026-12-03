@@ -1,11 +1,11 @@
 {% extends "layout.html" %}
 {% block title %}会话变更 - OpenCode 会话管理器{% endblock %}
 {% block content %}
-<section class="card">
+<section class="card diff-scope">
 <p class="muted"><a href="/s/{{ id }}">返回会话</a></p>
 <h1>变更 <span class="muted count">{{ title }}</span></h1>
 <p class="muted">
-{% if split %}<a href="{{ unified_href }}">统一</a> · 并排{% else %}并排 · <a href="{{ split_href }}">统一</a>{% endif %}
+{% if mode == "auto" %}自动 · <a href="{{ split_href }}">并排</a> · <a href="{{ unified_href }}">统一</a>{% else if mode == "split" %}<a href="{{ auto_href }}">自动</a> · 并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ auto_href }}">自动</a> · <a href="{{ split_href }}">并排</a> · 统一{% endif %}
 · 共 {{ files.len() }} 个文件 <span class="dadd">+{{ additions }}</span> <span class="ddel">-{{ deletions }}</span>
 </p>
 {% if !modes.is_empty() %}
@@ -22,7 +22,32 @@
 {% for f in files %}
 <div class="diff-file">
 <div class="diff-head"><span class="tname">{{ f.path }}</span> <span class="badge">{{ f.status }}</span> <span class="dadd">+{{ f.additions }}</span> <span class="ddel">-{{ f.deletions }}</span></div>
-{% if split && f.status == "修改" %}
+{% if mode == "auto" && f.status == "修改" %}
+<div class="diff-auto">
+<table class="diff auto-unified">
+<tbody>
+{% for l in f.unified %}
+{% if l.kind == "hunk" || l.kind == "meta" %}
+<tr class="dhunk"><td colspan="3">{{ l.text }}</td></tr>
+{% else %}
+<tr class="{{ l.kind }}"><td class="no">{{ l.old_no }}</td><td class="no">{{ l.new_no }}</td><td class="code">{{ l.html|safe }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+<table class="diff split auto-split">
+<tbody>
+{% for r in f.split %}
+{% if r.kind == "hunk" || r.kind == "meta" %}
+<tr class="dhunk"><td colspan="4">{{ r.old_text }}</td></tr>
+{% else %}
+<tr class="{{ r.kind }}"><td class="no">{{ r.old_no }}</td><td class="code old">{{ r.old_html|safe }}</td><td class="no">{{ r.new_no }}</td><td class="code new">{{ r.new_html|safe }}</td></tr>
+{% endif %}
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else if mode != "unified" && f.status == "修改" %}
 <table class="diff split">
 <tbody>
 {% for r in f.split %}

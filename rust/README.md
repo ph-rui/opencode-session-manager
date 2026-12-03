@@ -160,6 +160,16 @@ worktree 删除若上游报有未提交改动(错误正文 `data.forceRequired`)
 版一致)。「仍然删除」带 `force` 重试删除,「取消」返回 worktree 管理页;文件清单拉
 不到时降级为纯文案确认。
 
+diff 视图默认 `auto`:按消息区容器宽度在统一与并排之间切换,阈值 760px(与 JS 版
+`DIFF_SPLIT_MIN_PX` 同值),窗口缩放与拖动分栏都跟随。auto 档下服务端同时输出两套
+表格,由 CSS 容器查询显示其一;新增/删除文件只出统一表。`cli.json` 的 `diffs.view`
+为 `split` 时同样按宽度切换(与 JS 版一致),为 `unified` 时固定统一;`?diff=split`
+或变更页 `?view=split` 为显式强制并排。无脚本时行为一致,三种状态都有切换链接。
+
+列表行在有待处理问询时显示 `⚑ n`:只由 `/api/event` 的 form / permission 事件增量
+维护,回复或取消后移除;左栏被片段替换后按内存状态重放。首帧不查上游历史,与 JS 版
+列表页一致——页面打开前已存在的问询不显示。
+
 会话页把待回答的表单与权限请求直接画在输入区上方;两套卡片与 `/form`、`/permission`
 页面共用 `form_card.html`、`perm_card.html`。
 
@@ -262,12 +272,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 145 项纯逻辑单测
+cargo test                                          # 146 项纯逻辑单测
 (cd wasm && cargo test)                             # 12 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 474 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 51 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 412 / 0(无头 Chromium)
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 480 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 57 / 0(窄屏/触控)
+node ../test/wasm-ui-run.js                         # 416 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -331,8 +341,6 @@ cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-c
 - 单元文件在上级目录 `systemd/`:默认单元跑 Rust/`49450`,另有 `opencode-session-manager-node.service` 跑 Node/`49451`。
 - 命令面板暂不做 `@` 文件补全与 `@技能` 插入。技能勾选原在 `#dlgCmd` 表单里,
   脚本就位后该对话框不再有打开入口;`/skills` 只打开技能列表页,不往正文插 `@技能`。
-- 列表行不显示 `⚑` 待处理问询徽标(需服务端逐行查 ask,成本高)。
-- diff 页显示宽度不跟随面板宽度,沿用 `cli.json` 的 TUI 偏好。
 
 真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
 120 / 240 / 360 条时中位 6 / 8 / 11 ms,与 Node 版同量级。

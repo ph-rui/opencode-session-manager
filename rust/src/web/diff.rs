@@ -12,6 +12,50 @@ const MAX_LINES_PER_FILE: usize = 300;
 const MAX_LINES_TOTAL: usize = 800;
 const MAX_FILES: usize = 20;
 
+/// diff 视图三态：`auto` 按容器宽度切换，`split` / `unified` 强制一种。
+///
+/// `auto` 时服务端同时输出两套表格，由 CSS 容器查询决定显示哪一套，
+/// 无脚本也能跟随窗口与分栏宽度；阈值与 JS 版 `DIFF_SPLIT_MIN_PX` 一致。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiffMode {
+    Auto,
+    Split,
+    Unified,
+}
+
+impl DiffMode {
+    pub fn parse(value: Option<&str>) -> Option<Self> {
+        match value? {
+            "auto" => Some(Self::Auto),
+            "split" => Some(Self::Split),
+            "unified" => Some(Self::Unified),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Split => "split",
+            Self::Unified => "unified",
+        }
+    }
+}
+
+/// 查询参数优先，其次 cli.json 的偏好，最后退回 `auto`。
+///
+/// 偏好里的 `split` 与 JS 版一致，只表示「允许并排」，仍按容器宽度决定；
+/// 只有 `unified` 固定为统一视图。查询参数 `split` 则是显式强制并排。
+pub fn mode_of(param: Option<&str>, pref: Option<&str>) -> DiffMode {
+    if let Some(mode) = DiffMode::parse(param) {
+        return mode;
+    }
+    match DiffMode::parse(pref) {
+        Some(DiffMode::Unified) => DiffMode::Unified,
+        _ => DiffMode::Auto,
+    }
+}
+
 pub struct DiffView {
     pub files: Vec<DiffFile>,
 }

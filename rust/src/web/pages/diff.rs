@@ -5,6 +5,8 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use serde_json::Value;
 
+use crate::config;
+use crate::health;
 use crate::web::client::{self, UpstreamError};
 use crate::web::diff::{self, DiffFile};
 use crate::web::forms;
@@ -19,7 +21,9 @@ pub struct DiffPage {
     pub id: String,
     pub title: String,
     pub files: Vec<DiffFile>,
-    pub split: bool,
+    /// `auto` / `split` / `unified`；模板按它决定渲染一套还是两套。
+    pub mode: String,
+    pub auto_href: String,
     pub unified_href: String,
     pub split_href: String,
     pub additions: u64,
@@ -56,7 +60,12 @@ pub async fn handle(state: &AppState, session_id: &str, query: &str) -> Response
             Some(&format!("/s/{session_id}/diff")),
         );
     }
-    let split = forms::field(&pairs, "view") == Some("split");
+    let view_mode = diff::mode_of(
+        forms::field(&pairs, "view"),
+        health::read_diff_view(&config::cli_config_file())
+            .view
+            .as_deref(),
+    );
     let info_path = format!("/api/session/{session_id}");
     let diff_path = format!("/api/session/{session_id}/diff");
     let (info_value, diff_value) = tokio::join!(
@@ -120,13 +129,15 @@ pub async fn handle(state: &AppState, session_id: &str, query: &str) -> Response
     let view = diff::from_files(items, true);
     let additions = view.files.iter().map(|f| f.additions).sum();
     let deletions = view.files.iter().map(|f| f.deletions).sum();
+    let auto_href = page_href(session_id, &from, &to, "auto");
     let unified_href = page_href(session_id, &from, &to, "unified");
     let split_href = page_href(session_id, &from, &to, "split");
     let page = DiffPage {
         id: session_id.to_string(),
         title,
         files: view.files,
-        split,
+        mode: view_mode.as_str().to_string(),
+        auto_href,
         unified_href,
         split_href,
         additions,
@@ -157,7 +168,12 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
         return not_found(session_id);
     }
     let pairs = forms::parse_urlencoded(query.as_bytes());
-    let split = forms::field(&pairs, "view") == Some("split");
+    let view_mode = diff::mode_of(
+        forms::field(&pairs, "view"),
+        health::read_diff_view(&config::cli_config_file())
+            .view
+            .as_deref(),
+    );
     let mode = match forms::field(&pairs, "mode") {
         Some("branch") => "branch",
         Some("working") => "working",
@@ -287,7 +303,7 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
                                     base_links.push(LinkView {
                                         label: short_ref(name),
                                         href: changes_href(
-                                            session_id, mode, name, split,
+                                            session_id, mode, name, view_mode.as_str(),
                                         ),
                                         active: false,
                                     });
@@ -336,8 +352,9 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
     let view = diff::from_files(&items, true);
     let additions = view.files.iter().map(|f| f.additions).sum();
     let deletions = view.files.iter().map(|f| f.deletions).sum();
-    let unified_href = changes_href(session_id, mode, &base_ref, false);
-    let split_href = changes_href(session_id, mode, &base_ref, true);
+    let auto_href = changes_href(session_id, mode, &base_ref, "auto");
+    let unified_href = changes_href(session_id, mode, &base_ref, "unified");
+    let split_href = changes_href(session_id, mode, &base_ref, "split");
     let modes = [
         ("turn", "整个会话"),
         ("branch", "全部"),
@@ -347,7 +364,7 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
     .iter()
     .map(|(key, label)| LinkView {
         label: (*label).to_string(),
-        href: changes_href(session_id, key, &base_ref, split),
+        href: changes_href(session_id, key, &base_ref, view_mode.as_str()),
         active: *key == mode,
     })
     .collect();
@@ -355,7 +372,8 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
         id: session_id.to_string(),
         title,
         files: view.files,
-        split,
+        mode: view_mode.as_str().to_string(),
+        auto_href,
         unified_href,
         split_href,
         additions,
@@ -380,7 +398,7 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
     }
 }
 
-fn changes_href(session_id: &str, mode: &str, base: &str, split: bool) -> String {
+fn changes_href(session_id: &str, mode: &str, base: &str, view: &str) -> String {
     let mut params: Vec<(&str, &str)> = Vec::new();
     if mode != "turn" {
         params.push(("mode", mode));
@@ -388,8 +406,8 @@ fn changes_href(session_id: &str, mode: &str, base: &str, split: bool) -> String
     if !base.is_empty() {
         params.push(("base", base));
     }
-    if split {
-        params.push(("view", "split"));
+    if view != "auto" {
+        params.push(("view", view));
     }
     let path = format!("/s/{session_id}/changes");
     if params.is_empty() {
@@ -415,8 +433,8 @@ fn page_href(session_id: &str, from: &str, to: &str, view: &str) -> String {
     if !to.is_empty() {
         params.push(("to", to));
     }
-    if view == "split" {
-        params.push(("view", "split"));
+    if view != "auto" {
+        params.push(("view", view));
     }
     let path = format!("/s/{session_id}/diff");
     if params.is_empty() {
@@ -459,15 +477,28 @@ mod tests {
 
     #[test]
     fn builds_changes_hrefs() {
-        let href = changes_href("ses_1", "working", "", false);
+        let href = changes_href("ses_1", "working", "", "auto");
         assert_eq!(href, "/s/ses_1/changes?mode=working");
-        let split = changes_href("ses_1", "branch", "refs/heads/main", true);
+        let split = changes_href("ses_1", "branch", "refs/heads/main", "split");
         assert!(split.contains("mode=branch"));
         assert!(split.contains("base=refs%2Fheads%2Fmain") || split.contains("base=refs/heads/main"));
         assert!(split.contains("view=split"));
-        assert_eq!(changes_href("ses_1", "turn", "", false), "/s/ses_1/changes");
+        assert_eq!(changes_href("ses_1", "turn", "", "auto"), "/s/ses_1/changes");
+        let unified = changes_href("ses_1", "turn", "", "unified");
+        assert_eq!(unified, "/s/ses_1/changes?view=unified");
         assert_eq!(short_ref("refs/heads/main"), "main");
         assert_eq!(short_ref("origin/dev"), "origin/dev");
+    }
+
+    #[test]
+    fn resolves_diff_mode() {
+        assert_eq!(diff::mode_of(None, None), diff::DiffMode::Auto);
+        assert_eq!(diff::mode_of(None, Some("split")), diff::DiffMode::Auto);
+        assert_eq!(diff::mode_of(None, Some("unified")), diff::DiffMode::Unified);
+        assert_eq!(diff::mode_of(Some("unified"), Some("split")), diff::DiffMode::Unified);
+        assert_eq!(diff::mode_of(Some("split"), Some("unified")), diff::DiffMode::Split);
+        assert_eq!(diff::mode_of(Some("bogus"), Some("auto")), diff::DiffMode::Auto);
+        assert_eq!(diff::mode_of(Some("auto"), Some("split")), diff::DiffMode::Auto);
     }
 
     #[test]

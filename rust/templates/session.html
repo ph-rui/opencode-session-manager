@@ -101,7 +101,7 @@
 </form>
 </div>
 <p class="muted small">差异视图：
-{% if diff_split %}并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ split_href }}">并排</a> · 统一{% endif %}
+{% if diff_mode == "auto" %}自动 · <a href="{{ split_href }}">并排</a> · <a href="{{ unified_href }}">统一</a>{% else if diff_mode == "split" %}<a href="{{ auto_href }}">自动</a> · 并排 · <a href="{{ unified_href }}">统一</a>{% else %}<a href="{{ auto_href }}">自动</a> · <a href="{{ split_href }}">并排</a> · 统一{% endif %}
 </p>
 </div>
 </details>

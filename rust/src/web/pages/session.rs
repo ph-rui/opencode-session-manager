@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::config;
 use crate::health;
 use crate::web::client::{self, UpstreamError};
+use crate::web::diff::{self, DiffMode};
 use crate::web::inbox::{self, InboxItem};
 use crate::web::list_query::{list_href, with_filters, ListParams};
 use crate::web::messages::{
@@ -49,7 +50,8 @@ pub struct SessionPage {
     pub older_href: Option<String>,
     pub latest_href: String,
     pub has_cursor: bool,
-    pub diff_split: bool,
+    pub diff_mode: String,
+    pub auto_href: String,
     pub unified_href: String,
     pub split_href: String,
     pub archived: bool,
@@ -177,16 +179,12 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         Some("show") => false,
         _ => forms::cookie(headers, "ocs_thinking").as_deref() != Some("show"),
     };
-    let diff_split = match forms::field(&pairs, "diff") {
-        Some("split") => true,
-        Some("unified") => false,
-        _ => {
-            health::read_diff_view(&config::cli_config_file())
-                .view
-                .as_deref()
-                == Some("split")
-        }
-    };
+    let diff_mode = diff::mode_of(
+        forms::field(&pairs, "diff"),
+        health::read_diff_view(&config::cli_config_file())
+            .view
+            .as_deref(),
+    );
     let side_param = forms::field(&pairs, "side").map(|v| v == "1" || v == "true");
     // 桌面默认展开左栏；只有显式收起（cookie=0）才折叠。
     let side_open = match side_param {
@@ -380,7 +378,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         home: &home,
         models: &model_infos,
         now_ms: now,
-        split: diff_split,
+        mode: diff_mode,
         thinking_open: !thinking_hide,
     };
     let views = messages_from(&messages, &render_ctx);
@@ -418,22 +416,25 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let older_href = older.map(|next| {
         let mut params = common.clone();
         params.push(("cursor", &next));
-        if diff_split {
-            params.push(("diff", "split"));
+        if diff_mode != DiffMode::Auto {
+            params.push(("diff", diff_mode.as_str()));
         }
         query_url(&format!("/s/{id}"), &params)
     });
     let mut latest_params = common.clone();
     latest_params.retain(|(k, _)| *k != "cursor");
-    if diff_split {
-        latest_params.push(("diff", "split"));
+    if diff_mode != DiffMode::Auto {
+        latest_params.push(("diff", diff_mode.as_str()));
     }
     let latest_href = if latest_params.is_empty() {
         format!("/s/{id}")
     } else {
         query_url(&format!("/s/{id}"), &latest_params)
     };
-    let unified_href = if common.is_empty() {
+    let mut unified_params = common.clone();
+    unified_params.push(("diff", "unified"));
+    let unified_href = query_url(&format!("/s/{id}"), &unified_params);
+    let auto_href = if common.is_empty() {
         format!("/s/{id}")
     } else {
         query_url(&format!("/s/{id}"), &common)
@@ -623,7 +624,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         newest,
     );
     let live_thinking = if thinking_hide { "hide" } else { "show" }.to_string();
-    let live_diff = if diff_split { "split" } else { "unified" }.to_string();
+    let live_diff = diff_mode.as_str().to_string();
     let page = SessionPage {
         id: row.id,
         title: row.title,
@@ -646,7 +647,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         older_href,
         latest_href,
         has_cursor: cursor.is_some(),
-        diff_split,
+        diff_mode: diff_mode.as_str().to_string(),
+        auto_href,
         unified_href,
         split_href,
         archived: at_root,

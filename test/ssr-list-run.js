@@ -825,7 +825,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('工具行有行首标记', convo.raw.includes('class="tmark"') && convo.raw.includes('$'));
     ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
     ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('1 read, 1 search'));
-    ckTrue('改动卡片含 diff 表', convo.raw.includes('class="diff"') && convo.raw.includes('+1') && convo.raw.includes('-1'));
+    ckTrue('改动卡片默认按宽度输出两套', convo.raw.includes('class="diff-auto"') && convo.raw.includes('diff auto-unified') && convo.raw.includes('diff split auto-split'));
     ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
     ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('new.txt'));
@@ -844,6 +844,12 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('并排视图表格', split.raw.includes('class="diff split"'));
     ckTrue('并排把删增配成一行', split.raw.includes('<tr class="change">'));
     ckTrue('并排保留统一入口', split.raw.includes('统一'));
+    ckTrue('显式并排不再输出自动双套', !split.raw.includes('diff-auto'));
+    const unifiedDiff = await request(port, 'GET', '/s/ses_a1?diff=unified');
+    ckTrue('显式统一只输出统一表', unifiedDiff.raw.includes('class="diff"') && !unifiedDiff.raw.includes('diff split') && !unifiedDiff.raw.includes('diff-auto'));
+    const autoDiff = await request(port, 'GET', '/s/ses_a1?diff=auto');
+    ckTrue('显式 auto 输出两套', autoDiff.raw.includes('diff-auto') && autoDiff.raw.includes('auto-split'));
+    ckTrue('自动档视图链接不锁定', autoDiff.raw.includes('自动 ·'))
 
     const older = await request(port, 'GET', '/s/ses_a1?cursor=older');
     ckTrue('翻到更早一页', older.raw.includes('更早的消息内容'));
@@ -994,9 +1000,12 @@ async function waitReady(port, proc, timeoutMs) {
     const diffPage = await request(port, 'GET', '/s/ses_a1/diff');
     ck('变更页 200', diffPage.status, 200);
     ckTrue('变更页列出文件', diffPage.raw.includes('src/a.txt') && diffPage.raw.includes('+1'));
-    ckTrue('变更页统一视图', diffPage.raw.includes('<table class="diff">') && diffPage.raw.includes('class="hl">new</span>'));
+    ckTrue('变更页默认自动输出两套', diffPage.raw.includes('diff-scope') && diffPage.raw.includes('diff auto-unified') && diffPage.raw.includes('diff split auto-split') && diffPage.raw.includes('class="hl">new</span>'));
+    const unifiedDiffPage = await request(port, 'GET', '/s/ses_a1/diff?view=unified');
+    ckTrue('变更页显式统一单套', unifiedDiffPage.raw.includes('<table class="diff">') && !unifiedDiffPage.raw.includes('diff-auto'));
     const splitDiff = await request(port, 'GET', '/s/ses_a1/diff?view=split&from=msg_u');
     ckTrue('变更页并排视图', splitDiff.raw.includes('table class="diff split"') && splitDiff.raw.includes('class="hl">old</span>'));
+    ckTrue('变更页显式并排单套', !splitDiff.raw.includes('diff-auto'));
     ckTrue('并排切换保留区间', splitDiff.raw.includes('from=msg_u') && splitDiff.raw.includes('区间'));
     ckTrue('变更查询带上游 from', upstream.state.requests.some((r) => r.includes('/diff?') && r.includes('from=msg_u')));
     const changes = await request(port, 'GET', '/s/ses_a1/changes');
@@ -1301,7 +1310,7 @@ async function waitReady(port, proc, timeoutMs) {
     const settingsAfter = await request(port, 'GET', '/settings');
     ckTrue('设置页显示已保存视图', settingsAfter.raw.includes('value="split" selected'));
     const splitSession = await request(port, 'GET', '/s/ses_a1');
-    ckTrue('会话页沿用 Diff 视图设置', splitSession.raw.includes('table class="diff split"'));
+    ckTrue('会话页沿用 Diff 视图设置', splitSession.raw.includes('table class="diff split auto-split"') && splitSession.raw.includes('diff-auto'));
     const badDiffPref = await request(port, 'POST', '/settings/diff', {
       headers: {
         'content-type': 'application/x-www-form-urlencoded',

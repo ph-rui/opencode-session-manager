@@ -1288,6 +1288,14 @@ td.ops form {
   color: #b8860b;
 }
 
+/* 列表行待处理问询徽标；数字由脚本按 SSE 事件维护。 */
+.ask-badge {
+  margin-left: 6px;
+  color: #b8860b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .empty {
   padding: 12px 0;
   color: var(--muted);
@@ -1955,6 +1963,27 @@ table.diff.split td.code {
 
 table.diff.split td.code.old {
   border-right: 1px solid var(--line);
+}
+
+/* 自动视图：服务端同时输出统一与并排两套表格，由容器宽度决定显示哪套。
+   阈值与 JS 版 DIFF_SPLIT_MIN_PX 一致；容器查询不支持时按统一视图显示。 */
+.chat-body,
+.diff-scope {
+  container-type: inline-size;
+}
+
+.diff-auto .auto-split {
+  display: none;
+}
+
+@container (min-width: 760px) {
+  .diff-auto .auto-unified {
+    display: none;
+  }
+
+  .diff-auto .auto-split {
+    display: table;
+  }
 }
 
 .diff.code {

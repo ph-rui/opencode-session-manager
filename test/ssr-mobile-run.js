@@ -139,12 +139,31 @@ function startUpstream() {
                   type: 'tool', name: 'bash',
                   state: { status: 'completed', title: 'echo', input: { command: LONG_CMD }, output: 'ok' },
                 },
+                {
+                  type: 'tool', name: 'edit',
+                  state: {
+                    status: 'completed',
+                    input: { filePath: '/tmp/a.txt' },
+                    metadata: {
+                      files: [{
+                        file: 'a.txt',
+                        status: 'modified',
+                        additions: 1,
+                        deletions: 1,
+                        patch: '@@ -1 +1 @@\n-old\n+new\n',
+                      }],
+                    },
+                  },
+                },
                 { type: 'text', text: LONG_TEXT },
               ],
             },
           ],
           cursor: { next: 'older-page' },
         });
+      }
+      if (u === '/api/session/' + SID + '/diff') {
+        return j(200, { data: [{ file: 'a.txt', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-old\n+new\n' }] });
       }
       if (u === '/api/session/' + SID) return j(200, { data: SESSION });
       if (u.startsWith('/api/session/' + SID)) return j(200, { data: [] }); // form / permission / inbox
@@ -329,6 +348,12 @@ const BASE = `({
     ck('竖屏操作行收进开关', s.opsBody, 'none');
     ck('竖屏「操作」开关可见', s.opsBtn, 'flex');
     ckTrue('超长命令被省略不撑页 (tnameMax=' + Math.round(s.tnameMax) + ')', s.tnameMax <= 420);
+    const diffM = await ev(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('竖屏 diff 自动用统一视图', diffM, { u: 'table', sp: 'none' });
     // 用中间位置测「离底」：滚到 120px 顶区会触发自动翻页，不属于这里。
     await ev(`document.querySelector('#messages').scrollTop = 400`);
     await sleep(500);
@@ -368,6 +393,14 @@ const BASE = `({
     await ev(`document.querySelector('#messages').scrollTop = 0`);
     await sleep(1000);
     ck('最旧的页不再反复翻页', await ev(`document.body.textContent.includes('OLDER-PAGE') && location.search.includes('cursor=')`), true);
+    await cdp.send('Page.navigate', { url: base + '/s/' + SID + '/diff' });
+    await sleep(1200);
+    const dpageM = await ev(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('竖屏变更页自动用统一视图', dpageM, { u: 'table', sp: 'none' });
     cdp.close();
 
     /* ---------- 手机横屏 894x393（高度断点） ---------- */
@@ -409,6 +442,47 @@ const BASE = `({
     ck('桌面上下文用量不进标题行', s.ctx && s.ctx.disp, 'none');
     ck('桌面静态跳转链接隐藏', s.jumpMobile, 'none');
     ckTrue('桌面贴底时浮动跳转不可见', s.jump && (s.jump.hidden || s.jump.disp === 'none'));
+    const diffD = await evD(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('桌面 diff 自动用并排视图', diffD, { u: 'none', sp: 'table' });
+    await evD(`(() => {
+      const el = document.getElementById('resizer-mid');
+      const r = el.getBoundingClientRect();
+      const y = r.top + 120;
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + 4, clientY: y, pointerId: 5 }));
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + 304, clientY: y, pointerId: 5 }));
+      el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + 304, clientY: y, pointerId: 5 }));
+    })()`);
+    await sleep(300);
+    const diffNarrow = await evD(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('加宽左栏后 diff 翻回统一', diffNarrow, { u: 'table', sp: 'none' });
+    await evD(`(() => {
+      const el = document.getElementById('resizer-mid');
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: r.left + 4, clientY: r.top + 120 }));
+    })()`);
+    await sleep(300);
+    const diffBack = await evD(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('复位左栏后 diff 回到并排', diffBack, { u: 'none', sp: 'table' });
+    await cdpD.send('Page.navigate', { url: base + '/s/' + SID + '/diff' });
+    await sleep(1200);
+    const dpageD = await evD(`(() => {
+      const u = document.querySelector('.diff-auto .auto-unified');
+      const sp = document.querySelector('.diff-auto .auto-split');
+      return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
+    })()`);
+    ck('桌面变更页自动用并排视图', dpageD, { u: 'none', sp: 'table' });
     cdpD.close();
   } finally {
     proc.child.kill();

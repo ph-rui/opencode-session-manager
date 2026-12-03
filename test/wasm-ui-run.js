@@ -244,9 +244,9 @@ const FIXTURE_LIST = `<!doctype html>
 <div class="side-inner">
 <div id="listState" class="liststate" hidden><span id="listStateText"></span><button type="button" id="lsRetry" hidden>重试</button></div>
 <table class="side-table"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
-<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
-<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
-<tr data-id="ses_2" data-title="乙" data-dir="/tmp/proj2" data-pinned="0" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_2">乙</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test"><div class="tmain">夹具</div></a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a class="row-link" href="/s/ses_1"><div class="tmain">甲</div></a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_2" data-title="乙" data-dir="/tmp/proj2" data-pinned="0" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_2"><div class="tmain">乙</div></a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
 </tbody></table>
 </div>
 </aside>
@@ -264,7 +264,7 @@ const FIXTURE_LIST = `<!doctype html>
 // 片段接口的返回：左栏结构与真实模板同构，data-probe 用来确认替换确实发生。
 const PARTIAL_SIDE = `<aside class="home-side" id="listpane" data-probe="1" aria-label="会话列表">
 <div class="side-inner"><div id="listState" class="liststate" hidden><span id="listStateText"></span><button type="button" id="lsRetry" hidden>重试</button></div><div class="side-scroll"><table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th><th class="ops"></th></tr></thead><tbody>
-<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a href="/s/ses_1?q=abc">甲</a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
+<tr data-id="ses_1" data-title="甲" data-dir="/tmp/proj1" data-pinned="0" data-archived="1"><td class="title"><a href="/s/ses_1?q=abc"><div class="tmain">甲</div></a></td><td>刚刚</td><td>1</td><td class="ops"><button type="button" class="rowops" aria-label="更多操作">⋯</button></td></tr>
 </tbody></table></div></div></aside>`;
 
 // 新建 / 导入 / 选择目录弹窗的独立夹具：只保留这些流程要用的节点与顶栏入口。
@@ -280,7 +280,7 @@ const FIXTURE_DLG = `<!doctype html>
 <aside class="home-side" aria-label="会话列表">
 <div class="side-inner"><div class="side-scroll">
 <table class="sessions"><thead><tr><th>标题</th><th>更新</th><th>Tokens</th></tr></thead><tbody>
-<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test">夹具</a></td><td>刚刚</td><td>1</td></tr>
+<tr data-id="ses_test" data-title="夹具" data-dir="/tmp/proj" data-pinned="1" data-archived="0"><td class="title"><a class="row-link" href="/s/ses_test"><div class="tmain">夹具</div></a></td><td>刚刚</td><td>1</td></tr>
 </tbody></table>
 </div></div>
 </aside>
@@ -449,6 +449,21 @@ function serveFixture() {
           timers.push(setTimeout(() => {
             res.write('data: ' + JSON.stringify({ type: 'session.updated', data: { sessionID: 'ses_live' } }) + '\n\n');
           }, 900));
+        }
+        // 列表页夹具追加问询事件：验证行内 ⚑ 计数与回复后移除。
+        if (String(req.headers.referer || '').includes('/list')) {
+          const asks = [
+            [200, { type: 'form.created', data: { sessionID: 'ses_1', form: { id: 'form_a', sessionID: 'ses_1' } } }],
+            [300, { type: 'permission.asked', data: { id: 'perm_a', sessionID: 'ses_2' } }],
+            [400, { type: 'form.created', data: { sessionID: 'ses_1', form: { id: 'form_b', sessionID: 'ses_1' } } }],
+            [520, { type: 'form.replied', data: { id: 'form_a', sessionID: 'ses_1' } }],
+            [620, { type: 'permission.replied', data: { requestID: 'perm_a', sessionID: 'ses_2' } }],
+          ];
+          for (const [at, ev] of asks) {
+            timers.push(setTimeout(() => {
+              res.write('data: ' + JSON.stringify(ev) + '\n\n');
+            }, at));
+          }
         }
         res.on('close', () => timers.forEach(clearTimeout));
         return;
@@ -1606,6 +1621,22 @@ async function startChrome() {
     // 点击时先隐藏状态行再发请求，故以「左栏被片段替换」作为重试完成信号，再断言状态行收起。
     ckTrue('重试原位替换左栏', await waitFor(`(() => { const a = document.querySelector('aside.home-side'); return a && a.dataset.probe === '1'; })()`, 8000));
     ckTrue('重试成功后状态行收起', await evalv(`(() => { const el = document.getElementById('listState'); return !el || el.hidden; })()`));
+
+    /* 8o. 列表行 ⚑ 问询徽标：SSE 增量计入、回复后移除、片段替换后重放 */
+    await open(base + '/list');
+    ckTrue('问询事件后行内出现计数', await waitFor(`(() => {
+      const el = document.querySelector('tr[data-id="ses_1"] .ask-badge');
+      return !!el && el.textContent.trim() === '⚑ 1';
+    })()`, 8000));
+    ck('已回复的行不留徽标', await evalv(`document.querySelectorAll('tr[data-id="ses_2"] .ask-badge').length`), 0);
+    ck('徽标带说明 title', await evalv(`document.querySelector('tr[data-id="ses_1"] .ask-badge').getAttribute('title')`), '有待处理问询');
+    await evalv(`(() => { const s = document.getElementById('search'); s.value = 'x1'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ckTrue('片段替换后重放徽标', await waitFor(`(() => {
+      const a = document.querySelector('aside.home-side');
+      if (!a || a.dataset.probe !== '1') return false;
+      const el = a.querySelector('tr[data-id="ses_1"] .ask-badge');
+      return !!el && el.textContent.trim() === '⚑ 1';
+    })()`, 8000));
 
     const manyTabs = Array.from({ length: 8 }, (_, i) => `ses_${i + 1}\t标签${i + 1}`).join('\n');
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify(manyTabs)})`);

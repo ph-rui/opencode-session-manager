@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::config;
 use crate::web::client;
+use crate::web::diff;
 use crate::web::inbox;
 use crate::web::messages::{
     last_is_retry, messages_with_hidden, MessageView, ModelInfo, RenderCtx,
@@ -102,7 +103,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         .map(|v| v.clamp(10, MAX_MESSAGES))
         .unwrap_or(DEFAULT_MESSAGES);
     let thinking_open = forms::field(&pairs, "thinking") == Some("show");
-    let split = forms::field(&pairs, "diff") == Some("split");
+    let view_mode = diff::mode_of(forms::field(&pairs, "diff"), None);
     // 页面把现有消息的 id.hash 一起带上来，只回传变了的条目；
     // 整段 HTML 每 2.5 秒解析一次会让运行中的页面掉帧。
     let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
@@ -191,7 +192,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         home: &home,
         models: &model_infos,
         now_ms: now,
-        split,
+        mode: view_mode,
         thinking_open,
     };
     let (views, dropped) = messages_with_hidden(&messages, &ctx);

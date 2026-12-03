@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::Value;
 
-use super::diff::{self, DiffView};
+use super::diff::{self, DiffMode, DiffView};
 use super::markdown;
 
 const TRUNCATE_CHARS: usize = 2000;
@@ -31,7 +31,7 @@ pub struct RenderCtx<'a> {
     pub home: &'a str,
     pub models: &'a [ModelInfo],
     pub now_ms: u64,
-    pub split: bool,
+    pub mode: DiffMode,
     pub thinking_open: bool,
 }
 
@@ -1022,7 +1022,7 @@ fn diff_badge(status: &str) -> (&'static str, &'static str) {
 
 fn render_diff(
     files: &[Value],
-    split: bool,
+    mode: DiffMode,
     truncate: bool,
     dir: &str,
     home: &str,
@@ -1058,24 +1058,13 @@ fn render_diff(
             ));
             continue;
         }
-        if split && file.status == "修改" {
-            html.push_str("<table class=\"diff split\"><tbody>");
-            for row in &file.split {
-                if row.kind == "hunk" || row.kind == "meta" {
-                    html.push_str(&format!(
-                        "<tr class=\"dhunk\"><td colspan=\"4\">{}</td></tr>",
-                        esc(&row.old_text)
-                    ));
-                } else {
-                    html.push_str(&format!(
-                        "<tr class=\"{}\"><td class=\"no\">{}</td><td class=\"code old\">{}</td><td class=\"no\">{}</td><td class=\"code new\">{}</td></tr>",
-                        row.kind, row.old_no, row.old_html, row.new_no, row.new_html
-                    ));
-                }
-            }
-            html.push_str("</tbody></table>");
-        } else {
-            html.push_str("<table class=\"diff\"><tbody>");
+        let both = mode == DiffMode::Auto && file.status == "修改";
+        if both {
+            html.push_str("<div class=\"diff-auto\">");
+        }
+        if mode != DiffMode::Split || file.status != "修改" {
+            let class = if both { "diff auto-unified" } else { "diff" };
+            html.push_str(&format!("<table class=\"{class}\"><tbody>"));
             for line in &file.unified {
                 if line.kind == "hunk" || line.kind == "meta" {
                     html.push_str(&format!(
@@ -1090,6 +1079,27 @@ fn render_diff(
                 }
             }
             html.push_str("</tbody></table>");
+        }
+        if file.status == "修改" && mode != DiffMode::Unified {
+            let class = if both { "diff split auto-split" } else { "diff split" };
+            html.push_str(&format!("<table class=\"{class}\"><tbody>"));
+            for row in &file.split {
+                if row.kind == "hunk" || row.kind == "meta" {
+                    html.push_str(&format!(
+                        "<tr class=\"dhunk\"><td colspan=\"4\">{}</td></tr>",
+                        esc(&row.old_text)
+                    ));
+                } else {
+                    html.push_str(&format!(
+                        "<tr class=\"{}\"><td class=\"no\">{}</td><td class=\"code old\">{}</td><td class=\"no\">{}</td><td class=\"code new\">{}</td></tr>",
+                        row.kind, row.old_no, row.old_html, row.new_no, row.new_html
+                    ));
+                }
+            }
+            html.push_str("</tbody></table>");
+        }
+        if both {
+            html.push_str("</div>");
         }
     }
     (html, omitted)
@@ -1191,7 +1201,7 @@ fn tool_body(part: &Value, ctx: &RenderCtx<'_>) -> (String, bool) {
                 return (String::new(), false);
             }
             let (mut html, omitted) =
-                render_diff(&files, ctx.split, true, ctx.directory, ctx.home);
+                render_diff(&files, ctx.mode, true, ctx.directory, ctx.home);
             html.push_str(&render_diagnostics(&metadata, &path));
             (html, omitted)
         }
@@ -2367,7 +2377,7 @@ mod tests {
             home: "/home/u",
             models: &[],
             now_ms: 10_000,
-            split: true,
+            mode: DiffMode::Split,
             thinking_open: false,
         }
     }

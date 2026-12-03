@@ -66,6 +66,9 @@ thread_local! {
     static AGENT_PREV: RefCell<String> = RefCell::new(String::new());
     /// 上一次 /__health 轮询是否还在飞：SSE onopen 与 15s 轮询可能撞车。
     static STATUS_POLLING: Cell<bool> = Cell::new(false);
+    /// 待处理问询：键 `form:<id>` / `permission:<id>`，值是对应会话 ID。
+    /// 与 JS 版 `store.asks` 同源，只由 SSE 增量维护，不查上游历史。
+    static ASKS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
 /// 命令面板的一条命令；`panel=true` 是界面内置动作，否则是工程命令。
@@ -594,6 +597,9 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     };
     let session = shell.get_attribute("data-session-id").unwrap_or_default();
 
+    // 同文档切标签后左栏是新渲染的行，按内存里的待处理问询补回 ⚑ 徽标。
+    repaint_asks(doc);
+
     // 顶栏也在 body 里，换页后同样要重绑。
     setup_topbar(win, doc)?;
     setup_status(win, doc);
@@ -1034,6 +1040,8 @@ fn refresh_list_in_place(
             let _ = form.submit();
             return;
         }
+        // 片段整块替换后，按内存里的待处理问询重放行内徽标。
+        repaint_asks(&doc);
         if update_history {
             if let Ok(history) = win.history() {
                 let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&shown));
@@ -1088,6 +1096,112 @@ fn setup_list_retry(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// 问询徽标：与 JS 版 `store.asks` 同源，只由 SSE 增量维护。
+///
+/// `form.created` 加入、`form.replied/cancelled` 移除；`permission.asked`
+/// 加入、`permission.replied/rejected` 移除。键带 kind，避免两类 id 撞车。
+/// 返回受影响的会话 ID；事件与本页无关时返回 `None`。
+fn ask_event(kind: &str, payload: Option<&serde_json::Value>) -> Option<String> {
+    let data = payload?;
+    let key = match kind {
+        "form.created" => {
+            let form = data.get("form")?;
+            let id = form.get("id").and_then(|v| v.as_str())?;
+            let sid = form
+                .get("sessionID")
+                .and_then(|v| v.as_str())
+                .or_else(|| data.get("sessionID").and_then(|v| v.as_str()))?;
+            let key = format!("form:{id}");
+            ASKS.with(|asks| {
+                asks.borrow_mut().insert(key, sid.to_string());
+            });
+            return Some(sid.to_string());
+        }
+        "permission.asked" => {
+            let id = data.get("id").and_then(|v| v.as_str())?;
+            let sid = data.get("sessionID").and_then(|v| v.as_str())?;
+            let key = format!("permission:{id}");
+            ASKS.with(|asks| {
+                asks.borrow_mut().insert(key, sid.to_string());
+            });
+            return Some(sid.to_string());
+        }
+        "form.replied" | "form.cancelled" => format!("form:{}", data.get("id")?.as_str()?),
+        "permission.replied" | "permission.rejected" => {
+            let id = data
+                .get("requestID")
+                .and_then(|v| v.as_str())
+                .or_else(|| data.get("id").and_then(|v| v.as_str()))?;
+            format!("permission:{id}")
+        }
+        _ => return None,
+    };
+    ASKS.with(|asks| asks.borrow_mut().remove(&key))
+}
+
+fn ask_count(session: &str) -> usize {
+    ASKS.with(|asks| {
+        asks
+            .borrow()
+            .values()
+            .filter(|sid| sid.as_str() == session)
+            .count()
+    })
+}
+
+fn drop_asks_for(session: &str) {
+    ASKS.with(|asks| asks.borrow_mut().retain(|_, sid| sid != session));
+}
+
+/// 按当前集合重画某一行的 ⚑ 徽标；行不存在时安静退出。
+fn paint_ask_badge(doc: &Document, session: &str) {
+    let selector = format!("tr[data-id=\"{session}\"]");
+    let Some(row) = doc.query_selector(&selector).ok().flatten() else {
+        return;
+    };
+    let Some(holder) = row
+        .query_selector(".tmain")
+        .ok()
+        .flatten()
+        .or_else(|| row.query_selector("td.title").ok().flatten())
+    else {
+        return;
+    };
+    if let Ok(list) = holder.query_selector_all(".ask-badge") {
+        for i in 0..list.length() {
+            if let Some(node) = list.item(i) {
+                if let Some(parent) = node.parent_node() {
+                    let _ = parent.remove_child(&node);
+                }
+            }
+        }
+    }
+    let count = ask_count(session);
+    if count == 0 {
+        return;
+    }
+    let Ok(badge) = doc.create_element("span") else {
+        return;
+    };
+    let _ = badge.set_attribute("class", "ask-badge");
+    let _ = badge.set_attribute("title", "有待处理问询");
+    badge.set_text_content(Some(&format!("⚑ {count}")));
+    let _ = holder.append_child(&badge);
+}
+
+/// 左栏被片段整块替换后重放已知徽标。
+fn repaint_asks(doc: &Document) {
+    let sessions: Vec<String> = ASKS.with(|asks| {
+        let mut list: Vec<String> = asks.borrow().values().cloned().collect();
+        list.sort();
+        list.dedup();
+        list
+    });
+    for session in sessions {
+        paint_ask_badge(doc, &session);
+    }
+}
+
 /// 列表页实时更新：会话新建/删除/状态变化后，防抖重取左栏。
 /// 翻到更旧一页（`cursor=`）时不刷新，避免把当前分页换回第一页。
 fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
@@ -1125,6 +1239,7 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let connected = Rc::new(Cell::new(false));
     let onmessage = {
         let win = win.clone();
+        let doc = doc.clone();
         let timer = timer.clone();
         let connected = connected.clone();
         Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
@@ -1136,6 +1251,12 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 return;
             };
             let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let payload = value.get("data");
+            // 问询事件只改行内徽标，不重取左栏。
+            if let Some(hit) = ask_event(kind, payload) {
+                paint_ask_badge(&doc, &hit);
+                return;
+            }
             if kind == "server.connected" {
                 if !connected.replace(true) {
                     return;
@@ -1156,6 +1277,16 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     | "shell.deleted"
             ) {
                 return;
+            }
+            if kind == "session.deleted" {
+                let sid = payload.and_then(|d| {
+                    d.get("id")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| d.get("sessionID").and_then(|v| v.as_str()))
+                });
+                if let Some(sid) = sid {
+                    drop_asks_for(sid);
+                }
             }
             if win
                 .location()
@@ -5931,6 +6062,11 @@ fn setup_events(
             };
             let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let payload = value.get("data");
+            // 问询事件只改左栏行内徽标；其他会话的事件也要处理（当前会话的消息区不受影响）。
+            if let Some(hit) = ask_event(kind, payload) {
+                paint_ask_badge(&doc, &hit);
+                return;
+            }
             let sid = payload
                 .and_then(|d| d.get("sessionID"))
                 .and_then(|v| v.as_str())
