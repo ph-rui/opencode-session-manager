@@ -102,6 +102,7 @@ pub struct SessionPage {
     pub live_n: usize,
     pub live_thinking: String,
     pub live_diff: String,
+    pub explore_group: bool,
     pub state_text: String,
     pub state_class: &'static str,
     pub show_progress: bool,
@@ -191,6 +192,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         Some(open) => open,
         None => forms::cookie(headers, "ocs_side").as_deref() != Some("0"),
     };
+    // 探索工具组默认折叠；cookie 里记的是用户显式关掉的状态。
+    let explore_group = forms::cookie(headers, "ocs_explore").as_deref() != Some("0");
     let flag = |name: &str| {
         matches!(
             forms::field(&pairs, name),
@@ -380,6 +383,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         now_ms: now,
         mode: diff_mode,
         thinking_open: !thinking_hide,
+        explore_group,
     };
     let views = messages_from(&messages, &render_ctx);
     let older = messages
@@ -697,6 +701,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         live_n: limit,
         live_thinking,
         live_diff,
+        explore_group,
         state_text,
         state_class,
         show_progress,

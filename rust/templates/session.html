@@ -7,7 +7,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-csrf="{{ csrf }}" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" hidden></div>
+<div id="ocsSession" data-csrf="{{ csrf }}" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" data-explore="{% if explore_group %}1{% else %}0{% endif %}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -241,13 +241,23 @@
 <kbd>Ctrl+P</kbd><div>随时打开命令面板</div>
 <kbd>↑ / ↓</kbd><div>面板里移动；光标在首行/末行时取输入历史</div>
 <kbd>Enter / Tab</kbd><div>选中并执行面板项</div>
+<kbd>/fork</kbd><div>从完整会话或某条用户消息分叉</div>
+<kbd>/models</kbd><div>选择模型与推理档位</div>
+<kbd>/agents</kbd><div>选择智能体</div>
+<kbd>/exploration</kbd><div>折叠 / 逐条显示探索工具组</div>
 <div class="keys-sec">会话</div>
-<kbd>Esc</kbd><div>关命令面板；连按两下中断当前回合</div>
+<kbd>Esc</kbd><div>关命令面板 → 关 @ 补全 → 连按两下中断当前回合</div>
 <kbd>End</kbd><div>跳回最新消息</div>
 <kbd>Shift+Tab</kbd><div>切换到下一个智能体</div>
 <kbd>Enter</kbd><div>发送（Shift+Enter 换行）</div>
-<kbd>Ctrl+C</kbd><div>清空输入框</div>
+<kbd>Ctrl+C</kbd><div>清空输入框；有选区时仍是复制</div>
+<kbd>@</kbd><div>补全工程内的文件</div>
 </div>
+</dialog>
+<dialog id="dlgPick" class="dlgcmd dlgpick" aria-label="选择">
+<div class="pick-head"><b id="pickTitle">选择</b><button type="button" class="chip" id="pickClose">关闭</button></div>
+<input type="search" id="pickFilter" class="pick-filter" placeholder="输入以过滤…" autocomplete="off">
+<div id="pickList" class="pick-list" role="listbox" aria-label="选项"></div>
 </dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">

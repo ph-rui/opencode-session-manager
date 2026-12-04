@@ -255,7 +255,15 @@ async fn run(
             }
         }
         "fork" => {
-            let value = post(state, &format!("/api/session/{id}/fork"), Some(json!({})))
+            let before = forms::field(pairs, "before").unwrap_or("").trim();
+            let body = if before.is_empty() {
+                json!({})
+            } else if valid_message_id(before) {
+                json!({ "before": before })
+            } else {
+                return Err("分叉位置不合法".to_string());
+            };
+            let value = post(state, &format!("/api/session/{id}/fork"), Some(body))
                 .await
                 .map_err(|e| format!("分叉失败：{e}"))?;
             let new_id = value
@@ -450,6 +458,16 @@ fn valid_variant_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
+/// 分叉点用上游的消息 ID（`msg_` 前缀）。只挡明显不合法的值。
+fn valid_message_id(value: &str) -> bool {
+    value.len() > 4
+        && value.starts_with("msg_")
+        && value.chars().count() <= 120
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {
     let mut params: Vec<(&str, &str)> = Vec::new();
     if let Some(message) = ok {
@@ -536,6 +554,16 @@ mod tests {
         let body = archive_body(&json!({}), false, 99);
         assert_eq!(body["archived"], false);
         assert_eq!(body["metadata"], json!({}));
+    }
+
+    #[test]
+    fn validates_message_ids() {
+        for value in ["msg_abc", "msg_a-b_c", "msg_0123456789"] {
+            assert!(valid_message_id(value), "{value}");
+        }
+        for value in ["", "msg_", "ses_abc", "msg_a b", "msg_a/b", "msg_a\nb"] {
+            assert!(!valid_message_id(value), "{value:?}");
+        }
     }
 
     #[test]

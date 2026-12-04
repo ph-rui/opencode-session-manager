@@ -742,6 +742,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('轮询片段含队列行', liveInboxBody.inbox.includes('2 queued') && liveInboxBody.inbox.includes('id="inbox"'));
     const liveInboxSame = await request(port, 'GET', '/s/ses_a1/live?since=stale&ib=' + inboxHash);
     ckTrue('队列未变不重传片段', JSON.parse(liveInboxSame.raw).inbox === '');
+    const liveGrouped = await request(port, 'GET', '/s/ses_a1/live?since=stale&ex=1');
+    ckTrue('轮询沿用探索并组', JSON.parse(liveGrouped.raw).html.includes('class="explore"'));
+    const liveFlat = await request(port, 'GET', '/s/ses_a1/live?since=stale&ex=0');
+    ckTrue('轮询可逐条显示探索', !JSON.parse(liveFlat.raw).html.includes('class="explore"'));
     upstream.state.inbox = upstream.state.inbox.slice(1);
     const liveInboxOne = await request(port, 'GET', '/s/ses_a1/live?since=stale&ib=' + inboxHash);
     ckTrue('队列变化后重传一条', JSON.parse(liveInboxOne.raw).inbox.includes('1 queued') && !JSON.parse(liveInboxOne.raw).inbox.includes('msg_q1'));
@@ -825,6 +829,11 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('工具行有行首标记', convo.raw.includes('class="tmark"') && convo.raw.includes('$'));
     ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
     ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('1 read, 1 search'));
+    ckTrue('页面带探索并组偏好', convo.raw.includes('data-explore="1"'));
+    const noExplore = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_explore=0' } });
+    ckTrue('cookie 关闭探索并组', !noExplore.raw.includes('class="explore"') && !noExplore.raw.includes('1 read, 1 search'));
+    ckTrue('关闭后逐条显示探索工具', noExplore.raw.includes('>Read<') && noExplore.raw.includes('>Grep<'));
+    ckTrue('关闭后页面记下偏好', noExplore.raw.includes('data-explore="0"'));
     ckTrue('改动卡片默认按宽度输出两套', convo.raw.includes('class="diff-auto"') && convo.raw.includes('diff auto-unified') && convo.raw.includes('diff split auto-split'));
     ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
@@ -960,6 +969,16 @@ async function waitReady(port, proc, timeoutMs) {
     const fork = await act('/s/ses_a1/fork');
     ck('分叉 303', fork.status, 303);
     ckTrue('分叉跳到新会话', fork.headers.location.startsWith('/s/ses_fork1?ok='));
+    ckTrue('整段分叉不带 before', !('before' in JSON.parse(upstream.state.lastRequest.body)));
+
+    const forkBefore = await act('/s/ses_a1/fork', { before: 'msg_u' });
+    ck('按消息分叉 303', forkBefore.status, 303);
+    ck('按消息分叉带 before', JSON.parse(upstream.state.lastRequest.body).before, 'msg_u');
+
+    upstream.state.lastRequest = null;
+    const badFork = await act('/s/ses_a1/fork', { before: 'https://evil.example/x' });
+    ckTrue('非法分叉点被拒', badFork.headers.location.includes('err='));
+    ck('非法分叉点不打上游', upstream.state.lastRequest, null);
 
     upstream.state.force409 = true;
     const busy = await act('/s/ses_a1/compact');
@@ -1221,6 +1240,35 @@ async function waitReady(port, proc, timeoutMs) {
     const commandBody = JSON.parse(upstream.state.lastRequest.body);
     ck('命令名', commandBody.name, 'compact');
     ck('命令参数', commandBody.text, 'keep 3');
+
+    const cmdBoundary = '----ocscmd' + Date.now();
+    const cmdText = '看 @src/a.txt';
+    const cmdParts = [];
+    for (const [k, v] of Object.entries({ csrf: token, name: 'review', args: cmdText, next: '/s/ses_a1' })) {
+      cmdParts.push(Buffer.from('--' + cmdBoundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n'));
+    }
+    cmdParts.push(Buffer.from('--' + cmdBoundary + '\r\nContent-Disposition: form-data; name="files"; filename="cmd.txt"\r\nContent-Type: text/plain\r\n\r\n'));
+    cmdParts.push(Buffer.from('命令附件'));
+    cmdParts.push(Buffer.from('\r\n--' + cmdBoundary + '\r\nContent-Disposition: form-data; name="mentions"\r\n\r\n'));
+    cmdParts.push(Buffer.from(JSON.stringify([{ path: 'src/a.txt', abs: '/proj/src/a.txt' }])));
+    cmdParts.push(Buffer.from('\r\n--' + cmdBoundary + '--\r\n'));
+    const cmdFilesBefore = fs.readdirSync(uploadDir).length;
+    const cmdWithFile = await request(port, 'POST', '/s/ses_a1/command', {
+      headers: {
+        'content-type': 'multipart/form-data; boundary=' + cmdBoundary,
+        origin: 'http://127.0.0.1:' + port,
+        cookie,
+      },
+      body: Buffer.concat(cmdParts),
+    });
+    ck('命令带附件 303', cmdWithFile.status, 303);
+    const cmdFileBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('命令名与参数', cmdFileBody.name + '|' + cmdFileBody.text, 'review|' + cmdText);
+    ck('命令附件与引用合并', cmdFileBody.files.length, 2);
+    ck('命令附件落盘', cmdFileBody.files[0].name, 'cmd.txt');
+    ck('命令暂存目录多一个文件', fs.readdirSync(uploadDir).length, cmdFilesBefore + 1);
+    ck('命令引用用 file:// URI', cmdFileBody.files[1].uri, 'file:///proj/src/a.txt');
+    ck('命令引用偏移按参数正文计算', JSON.stringify(cmdFileBody.files[1].mention), JSON.stringify({ start: 2, end: 12, text: '@src/a.txt' }));
 
     upstream.state.lastRequest = null;
     const badCommand = await act('/s/ses_a1/command', { name: 'rm -rf', args: '' });

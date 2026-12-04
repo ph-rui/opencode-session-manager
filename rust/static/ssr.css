@@ -2252,6 +2252,81 @@ pre.error {
   background: rgba(0, 0, 0, 0.25);
 }
 
+/* 通用选择弹层：模型 / 智能体 / 分叉点 */
+.dlgpick[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: 80vh;
+}
+
+.pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.pick-filter {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg, #fff);
+  color: var(--fg);
+  font: inherit;
+}
+
+.pick-list {
+  margin-top: 8px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.pick-group {
+  padding: 8px 8px 2px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.pick-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pick-item.active {
+  background: #eef6ff;
+}
+
+.pick-item.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pick-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-sub {
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.88em;
+}
+
+.pick-empty {
+  padding: 8px;
+  color: var(--muted);
+}
+
 .help-head {
   display: flex;
   align-items: center;

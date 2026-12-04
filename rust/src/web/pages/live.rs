@@ -104,6 +104,8 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         .unwrap_or(DEFAULT_MESSAGES);
     let thinking_open = forms::field(&pairs, "thinking") == Some("show");
     let view_mode = diff::mode_of(forms::field(&pairs, "diff"), None);
+    // 与首屏同一个探索并组偏好；页面按 data-explore 带上，缺省折叠。
+    let explore_group = forms::field(&pairs, "ex") != Some("0");
     // 页面把现有消息的 id.hash 一起带上来，只回传变了的条目；
     // 整段 HTML 每 2.5 秒解析一次会让运行中的页面掉帧。
     let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
@@ -194,6 +196,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         now_ms: now,
         mode: view_mode,
         thinking_open,
+        explore_group,
     };
     let (views, dropped) = messages_with_hidden(&messages, &ctx);
     let changed: Vec<MessageView> = views

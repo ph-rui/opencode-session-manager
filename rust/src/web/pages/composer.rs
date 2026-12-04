@@ -463,7 +463,17 @@ async fn run_command(state: &AppState, session_id: &str, input: &Input) -> Resul
     if text.chars().count() > TEXT_MAX {
         return Err("命令参数过长".to_string());
     }
-    let body = json!({ "name": name, "text": text });
+    let mentions = resolve_mentions(text, &input.mentions)?;
+    let mut files: Vec<Value> = input
+        .files
+        .iter()
+        .map(|file| json!({ "uri": file.uri, "name": file.name }))
+        .collect();
+    files.extend(mentions);
+    let mut body = json!({ "name": name, "text": text });
+    if !files.is_empty() {
+        body["files"] = Value::Array(files);
+    }
     client::send_json(
         state,
         reqwest::Method::POST,

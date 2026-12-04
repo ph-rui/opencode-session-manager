@@ -14,7 +14,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{
     Document, Element, Event, HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement,
-    HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, PointerEvent, Window,
+    HtmlOptionElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent,
+    PointerEvent, Window,
 };
 
 use logic::{
@@ -79,6 +80,29 @@ thread_local! {
     /// 待处理问询：键 `form:<id>` / `permission:<id>`，值是对应会话 ID。
     /// 与 JS 版 `store.asks` 同源，只由 SSE 增量维护，不查上游历史。
     static ASKS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// 选择弹层：当前用途、全部条目、过滤后的下标、高亮位置与查询词。
+    static PICK_KIND: RefCell<String> = RefCell::new(String::new());
+    static PICK_ITEMS: RefCell<Vec<PickItem>> = RefCell::new(Vec::new());
+    static PICK_FILTERED: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    static PICK_AT: Cell<usize> = Cell::new(0);
+    static PICK_INIT: Cell<bool> = Cell::new(false);
+    static PICK_QUERY: RefCell<String> = RefCell::new(String::new());
+    /// 打开弹层时的当前值（高亮它，不改变过滤结果）。
+    static PICK_CURRENT: RefCell<String> = RefCell::new(String::new());
+    /// 模型→档位两步选择时，第一步选中的模型 key。
+    static PICK_MODEL: RefCell<String> = RefCell::new(String::new());
+    /// 同文档换页后要补的一条提示（探索组开关用）。
+    static PENDING_TOAST: RefCell<Option<(String, String)>> = RefCell::new(None);
+}
+
+#[derive(Clone)]
+struct PickItem {
+    key: String,
+    label: String,
+    sub: String,
+    group: String,
+    disabled: bool,
+    variants: String,
 }
 
 /// 命令面板的一条命令；`panel=true` 是界面内置动作，否则是工程命令。
@@ -646,6 +670,10 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     restore_reasoning(win, doc, &session);
     setup_scroll(win, doc, &session)?;
     setup_toast(win, doc)?;
+    if let Some((text, kind)) = take_pending_toast() {
+        show_toast(win, doc, &text, &kind);
+    }
+    setup_picker(win, doc)?;
     setup_tabs(win, doc, &session)?;
     setup_row_menu(win, doc)?;
     // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
@@ -3364,7 +3392,7 @@ fn panel_commands() -> Vec<CmdItem> {
         ("compact", "压缩当前会话的上下文"),
         ("undo", "撤销到最后一条用户消息"),
         ("redo", "重做：清除已暂存的撤销"),
-        ("fork", "从当前会话分叉"),
+        ("fork", "从完整会话或某条用户消息分叉"),
         ("archive", "归档 / 取消归档当前会话"),
         ("rename", "重命名当前会话"),
         ("delete", "删除当前会话（需确认）"),
@@ -3375,6 +3403,7 @@ fn panel_commands() -> Vec<CmdItem> {
         ("export", "导出当前会话为 Markdown"),
         ("worktrees", "管理工作树"),
         ("status", "连接 / 配置 / Provider 摘要"),
+        ("exploration", "折叠 / 逐条显示探索工具组"),
         ("skills", "技能列表"),
         ("mcps", "MCP 服务器与连接状态"),
         ("tui", "在 TUI 中打开当前会话"),
@@ -3383,8 +3412,8 @@ fn panel_commands() -> Vec<CmdItem> {
         ("copyid", "复制当前会话 ID"),
         ("clear", "清空输入框"),
         ("help", "命令与快捷键"),
-        ("models", "选择模型（工具栏）"),
-        ("agents", "选择智能体（工具栏）"),
+        ("models", "选择模型（含推理档位）"),
+        ("agents", "选择智能体"),
         ("subagents", "查看当前会话的子会话"),
         ("parent", "回到父会话"),
     ]
@@ -3914,8 +3943,8 @@ fn repaint_attach(doc: &Document) {
     paint_attach(doc, &list, &input, 0);
 }
 
-/// 把正文里仍存在的已确认引用写进隐藏字段 `mentions`，供服务端转成 files[]。
-fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option<Element> {
+/// 把正文里仍存在的已确认引用序列化成隐藏字段的值；没有引用时返回 `None`。
+fn mentions_json(text: &str) -> Option<String> {
     let hits = MENTION_HITS.with(|h| h.borrow().clone());
     let refs = logic::mention_refs(text, &hits);
     if refs.is_empty() {
@@ -3928,7 +3957,15 @@ fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option
                 .map(|abs| serde_json::json!({ "path": path, "abs": abs }))
         })
         .collect();
-    let json = serde_json::to_string(&items).ok()?;
+    if items.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&items).ok()
+}
+
+/// 把正文里仍存在的已确认引用写进隐藏字段 `mentions`，供服务端转成 files[]。
+fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option<Element> {
+    let json = mentions_json(text)?;
     let el = doc.create_element("input").ok()?;
     let _ = el.set_attribute("type", "hidden");
     let _ = el.set_attribute("name", "mentions");
@@ -4515,13 +4552,536 @@ fn open_help(doc: &Document, push: bool) {
     }
 }
 
-fn focus_control(doc: &Document, id: &str) {
-    if let Some(el) = doc.get_element_by_id(id) {
-        el.scroll_into_view_with_bool(false);
-        if let Some(el) = el.dyn_ref::<HtmlElement>() {
-            let _ = el.focus();
+/* ---------------- 通用选择弹层：模型 / 智能体 / 分叉点 ---------------- */
+
+fn pick_open(doc: &Document, kind: &str, title: &str, items: Vec<PickItem>, current: &str, filter: bool) {
+    PICK_KIND.with(|k| *k.borrow_mut() = kind.to_string());
+    PICK_ITEMS.with(|i| *i.borrow_mut() = items);
+    PICK_QUERY.with(|q| q.borrow_mut().clear());
+    PICK_CURRENT.with(|c| *c.borrow_mut() = current.to_string());
+    PICK_AT.set(0);
+    PICK_INIT.set(true);
+    let Some(dlg) = doc
+        .get_element_by_id("dlgPick")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    else {
+        return;
+    };
+    if let Some(el) = doc.get_element_by_id("pickTitle") {
+        let _ = el.set_text_content(Some(title));
+    }
+    if let Some(input) = doc
+        .get_element_by_id("pickFilter")
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    {
+        let _ = input.set_value("");
+        if filter {
+            let _ = input.remove_attribute("hidden");
+        } else {
+            let _ = input.set_attribute("hidden", "");
         }
     }
+    if !dlg.open() {
+        let _ = dlg.show_modal();
+    }
+    render_picker(doc);
+    if filter {
+        if let Some(input) = doc.get_element_by_id("pickFilter") {
+            if let Some(input) = input.dyn_ref::<HtmlElement>() {
+                let _ = input.focus();
+            }
+        }
+    }
+}
+
+fn pick_close(doc: &Document) {
+    if let Some(dlg) = doc
+        .get_element_by_id("dlgPick")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    {
+        if dlg.open() {
+            let _ = dlg.close();
+        }
+    }
+    PICK_ITEMS.with(|i| i.borrow_mut().clear());
+    PICK_FILTERED.with(|i| i.borrow_mut().clear());
+    PICK_QUERY.with(|q| q.borrow_mut().clear());
+}
+
+fn pick_match(item: &PickItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    item.label.to_lowercase().contains(query)
+        || item.sub.to_lowercase().contains(query)
+        || item.group.to_lowercase().contains(query)
+        || item.key.to_lowercase().contains(query)
+}
+
+fn render_picker(doc: &Document) {
+    let Some(list) = doc.get_element_by_id("pickList") else {
+        return;
+    };
+    let items = PICK_ITEMS.with(|i| i.borrow().clone());
+    let query = PICK_QUERY.with(|q| q.borrow().to_lowercase());
+    let filtered: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| pick_match(item, &query))
+        .map(|(i, _)| i)
+        .collect();
+    if filtered.is_empty() {
+        PICK_FILTERED.with(|i| i.borrow_mut().clear());
+        let _ = list.set_inner_html("<div class=\"pick-empty\">没有匹配项</div>");
+        return;
+    }
+    let mut at = PICK_AT.get().min(filtered.len() - 1);
+    if PICK_INIT.replace(false) && query.is_empty() {
+        // 打开时高亮当前值；之后上下移动不再被它拉回。
+        let current = PICK_CURRENT.with(|c| c.borrow().clone());
+        if let Some(pos) = filtered
+            .iter()
+            .position(|idx| items[*idx].key == current)
+        {
+            at = pos;
+        }
+    }
+    PICK_AT.set(at);
+    let mut html = String::new();
+    let mut last_group = String::new();
+    for (pos, idx) in filtered.iter().enumerate() {
+        let item = &items[*idx];
+        if !item.group.is_empty() && item.group != last_group {
+            html.push_str(&format!(
+                "<div class=\"pick-group\">{}</div>",
+                escape_html(&item.group)
+            ));
+            last_group = item.group.clone();
+        }
+        html.push_str(&format!(
+            "<div class=\"pick-item{}{}\" role=\"option\" data-i=\"{}\" aria-selected=\"{}\"{}>\
+             <span class=\"pick-label\">{}</span>{}</div>",
+            if pos == at { " active" } else { "" },
+            if item.disabled { " disabled" } else { "" },
+            pos,
+            if pos == at { "true" } else { "false" },
+            if item.disabled {
+                " aria-disabled=\"true\""
+            } else {
+                ""
+            },
+            escape_html(&item.label),
+            if item.sub.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"pick-sub\">{}</span>", escape_html(&item.sub))
+            }
+        ));
+    }
+    PICK_FILTERED.with(|i| *i.borrow_mut() = filtered);
+    let _ = list.set_inner_html(&html);
+    if let Ok(Some(active)) = list.query_selector(".pick-item.active") {
+        active.scroll_into_view_with_bool(false);
+    }
+}
+
+fn pick_move(doc: &Document, delta: isize) {
+    let n = PICK_FILTERED.with(|i| i.borrow().len());
+    if n == 0 {
+        return;
+    }
+    let at = PICK_AT.get();
+    let next = if delta < 0 {
+        (at + n - 1) % n
+    } else {
+        (at + 1) % n
+    };
+    PICK_AT.set(next);
+    render_picker(doc);
+}
+
+fn pick_accept(win: &Window, doc: &Document) {
+    let at = PICK_AT.get();
+    let Some(idx) = PICK_FILTERED.with(|i| i.borrow().get(at).copied()) else {
+        return;
+    };
+    let Some(item) = PICK_ITEMS.with(|i| i.borrow().get(idx).cloned()) else {
+        return;
+    };
+    if item.disabled {
+        return;
+    }
+    let kind = PICK_KIND.with(|k| k.borrow().clone());
+    match kind.as_str() {
+        "model" => {
+            let variants: Vec<&str> = item.variants.split_whitespace().collect();
+            if variants.is_empty() {
+                pick_close(doc);
+                apply_model_selection(win, doc, &item.key, "");
+                return;
+            }
+            PICK_MODEL.with(|m| *m.borrow_mut() = item.key.clone());
+            let current = if item.key.is_empty() {
+                String::new()
+            } else {
+                doc.get_element_by_id("variantSel")
+                    .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+                    .map(|sel| sel.value())
+                    .unwrap_or_default()
+            };
+            let mut items = vec![PickItem {
+                key: String::new(),
+                label: "默认".to_string(),
+                sub: String::new(),
+                group: String::new(),
+                disabled: false,
+                variants: String::new(),
+            }];
+            for variant in variants {
+                items.push(PickItem {
+                    key: variant.to_string(),
+                    label: variant.to_string(),
+                    sub: String::new(),
+                    group: String::new(),
+                    disabled: false,
+                    variants: String::new(),
+                });
+            }
+            let title = format!("选择变体 · {}", item.label);
+            pick_open(doc, "variant", &title, items, &current, false);
+        }
+        "variant" => {
+            let model = PICK_MODEL.with(|m| m.borrow().clone());
+            pick_close(doc);
+            apply_model_selection(win, doc, &model, &item.key);
+        }
+        "agent" => {
+            pick_close(doc);
+            if let Some(select) = doc
+                .get_element_by_id("agentSel")
+                .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            {
+                let _ = select.set_value(&item.key);
+            }
+            if let Some(form) = doc
+                .query_selector("form.agentctl")
+                .ok()
+                .flatten()
+                .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+            {
+                apply_control(win, doc, &form, format!("已切换到智能体 {}", item.label));
+            }
+        }
+        "fork" => {
+            pick_close(doc);
+            submit_fork(doc, &item.key);
+        }
+        _ => pick_close(doc),
+    }
+}
+
+fn apply_model_selection(win: &Window, doc: &Document, model: &str, variant: &str) {
+    if let Some(select) = doc
+        .get_element_by_id("modelSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    {
+        let _ = select.set_value(model);
+        rebuild_variants(doc, &select);
+    }
+    if let Some(select) = doc
+        .get_element_by_id("variantSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    {
+        let _ = select.set_value(variant);
+    }
+    if let Some(form) = doc
+        .query_selector("form.modelctl")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    {
+        apply_control(win, doc, &form, model_message(doc));
+    }
+}
+
+fn submit_fork(doc: &Document, before: &str) {
+    let Some(form) = doc
+        .query_selector("form[action$=\"/fork\"]")
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    if let Ok(Some(old)) = form.query_selector("input[name=\"before\"]") {
+        old.remove();
+    }
+    if !before.is_empty() {
+        if let Ok(input) = doc.create_element("input") {
+            let _ = input.set_attribute("type", "hidden");
+            let _ = input.set_attribute("name", "before");
+            let _ = input.set_attribute("value", before);
+            let _ = form.append_child(&input);
+        }
+    }
+    if let Some(form) = form.dyn_ref::<HtmlFormElement>() {
+        let _ = form.request_submit();
+    }
+}
+
+fn select_options(select: &HtmlSelectElement) -> Vec<HtmlOptionElement> {
+    let mut out = Vec::new();
+    let Ok(list) = select.query_selector_all("option") else {
+        return out;
+    };
+    for i in 0..list.length() {
+        if let Some(option) = list.item(i).and_then(|el| el.dyn_into::<HtmlOptionElement>().ok()) {
+            out.push(option);
+        }
+    }
+    out
+}
+
+fn open_model_picker(doc: &Document) {
+    let Some(select) = doc
+        .get_element_by_id("modelSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    else {
+        return;
+    };
+    let current = select.value();
+    let mut items = Vec::new();
+    for option in select_options(&select) {
+        let key = option.value();
+        if key.is_empty() {
+            continue;
+        }
+        let group = option
+            .parent_element()
+            .filter(|el| el.tag_name().eq_ignore_ascii_case("optgroup"))
+            .and_then(|el| el.get_attribute("label"))
+            .unwrap_or_default();
+        items.push(PickItem {
+            label: option.text().trim().to_string(),
+            sub: key.clone(),
+            group,
+            disabled: option.disabled(),
+            variants: option.get_attribute("data-variants").unwrap_or_default(),
+            key,
+        });
+    }
+    pick_open(doc, "model", "选择模型", items, &current, true);
+}
+
+fn open_agent_picker(doc: &Document) {
+    let Some(select) = doc
+        .get_element_by_id("agentSel")
+        .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+    else {
+        return;
+    };
+    let current = select.value();
+    let mut items = Vec::new();
+    for option in select_options(&select) {
+        let key = option.value();
+        if key.is_empty() {
+            continue;
+        }
+        items.push(PickItem {
+            label: option.text().trim().to_string(),
+            sub: key.clone(),
+            group: String::new(),
+            disabled: option.disabled(),
+            variants: String::new(),
+            key,
+        });
+    }
+    pick_open(doc, "agent", "选择智能体", items, &current, false);
+}
+
+fn user_message_label(el: &Element) -> String {
+    let text = el
+        .query_selector(".content")
+        .ok()
+        .flatten()
+        .and_then(|c| c.text_content())
+        .or_else(|| el.text_content())
+        .unwrap_or_default();
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(80).collect();
+    if collapsed.chars().count() > 80 {
+        out.push('…');
+    }
+    if out.is_empty() {
+        "(空消息)".to_string()
+    } else {
+        out
+    }
+}
+
+fn open_fork_picker(doc: &Document) {
+    let mut items = vec![PickItem {
+        key: String::new(),
+        label: "完整会话".to_string(),
+        sub: "从末尾分叉".to_string(),
+        group: String::new(),
+        disabled: false,
+        variants: String::new(),
+    }];
+    let mut users = Vec::new();
+    if let Ok(list) = doc.query_selector_all("article.msg.user") {
+        for i in 0..list.length() {
+            let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                continue;
+            };
+            let key = el.id();
+            if key.is_empty() {
+                continue;
+            }
+            users.push(PickItem {
+                key,
+                label: user_message_label(&el),
+                sub: String::new(),
+                group: String::new(),
+                disabled: false,
+                variants: String::new(),
+            });
+        }
+    }
+    users.reverse();
+    items.extend(users);
+    pick_open(doc, "fork", "分叉会话", items, "", true);
+}
+
+fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(dlg) = doc
+        .get_element_by_id("dlgPick")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    else {
+        return Ok(());
+    };
+    if let Some(btn) = doc.get_element_by_id("pickClose") {
+        let dlg = dlg.clone();
+        let close = Closure::<dyn FnMut()>::new(move || {
+            let _ = dlg.close();
+        });
+        let _ = btn.add_event_listener_with_callback("click", close.as_ref().unchecked_ref());
+        close.forget();
+    }
+    if let Some(input) = doc
+        .get_element_by_id("pickFilter")
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    {
+        let doc2 = doc.clone();
+        let input2 = input.clone();
+        let change = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            PICK_QUERY.with(|q| *q.borrow_mut() = input2.value().to_lowercase());
+            PICK_AT.set(0);
+            render_picker(&doc2);
+        });
+        input.add_event_listener_with_callback("input", change.as_ref().unchecked_ref())?;
+        change.forget();
+    }
+    {
+        let win = win.clone();
+        let doc2 = doc.clone();
+        let key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            match ev.key().as_str() {
+                "ArrowDown" => {
+                    ev.prevent_default();
+                    pick_move(&doc2, 1);
+                }
+                "ArrowUp" => {
+                    ev.prevent_default();
+                    pick_move(&doc2, -1);
+                }
+                "Enter" => {
+                    ev.prevent_default();
+                    pick_accept(&win, &doc2);
+                }
+                "Escape" => {
+                    ev.prevent_default();
+                    pick_close(&doc2);
+                }
+                _ => {}
+            }
+        });
+        dlg.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
+        key.forget();
+    }
+    {
+        let win = win.clone();
+        let doc2 = doc.clone();
+        let dlg_el: Element = dlg.clone().into();
+        let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let target = ev.target().and_then(|t| t.dyn_into::<Element>().ok());
+            let Some(target) = target else {
+                return;
+            };
+            if target == dlg_el {
+                let _ = dlg_el.dyn_ref::<HtmlDialogElement>().map(|d| d.close());
+                return;
+            }
+            let Ok(Some(item)) = target.closest(".pick-item") else {
+                return;
+            };
+            let pos = item
+                .get_attribute("data-i")
+                .and_then(|v| v.parse::<usize>().ok());
+            if let Some(pos) = pos {
+                PICK_AT.set(pos);
+                render_picker(&doc2);
+                pick_accept(&win, &doc2);
+            }
+        });
+        dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+    Ok(())
+}
+
+/// 换页后补一条提示；`setup_toast` 会先处理地址栏里的 ok/err。
+fn take_pending_toast() -> Option<(String, String)> {
+    PENDING_TOAST.with(|t| t.borrow_mut().take())
+}
+
+fn refresh_page(win: &Window, doc: &Document) {
+    let path = win.location().pathname().unwrap_or_default();
+    let search = win.location().search().unwrap_or_default();
+    let href = format!("{path}{search}");
+    let seq = NAV_SEQ.with(|s| {
+        let next = s.get() + 1;
+        s.set(next);
+        next
+    });
+    let w = win.clone();
+    let d = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_get(&w, &href).await {
+            Some((200, text)) => apply_page(&w, &d, &href, &text, false, seq),
+            _ => {
+                let _ = w.location().reload();
+            }
+        }
+    });
+}
+
+fn toggle_explore(win: &Window, doc: &Document) {
+    let current = doc
+        .get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-explore"))
+        .unwrap_or_else(|| "1".to_string());
+    let next = if current == "1" { "0" } else { "1" };
+    let _ = write_cookie(
+        doc,
+        &format!("ocs_explore={next}; Path=/; SameSite=Lax; Max-Age=31536000"),
+    );
+    let message = if next == "1" {
+        "已折叠探索工具组"
+    } else {
+        "探索工具已改为逐条显示"
+    };
+    PENDING_TOAST.with(|t| *t.borrow_mut() = Some((message.to_string(), "ok".to_string())));
+    refresh_page(win, doc);
 }
 
 fn open_details_by_class(doc: &Document, selector: &str) -> bool {
@@ -4551,11 +5111,12 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
         "sessions" => {
             let _ = win.location().set_href("/");
         }
-        "compact" | "undo" | "redo" | "fork" => {
+        "compact" | "undo" | "redo" => {
             if !submit_form(&format!("form[action=\"{base}/{name}\"]")) {
                 show_toast(win, doc, "当前页面没有这个操作", "warn");
             }
         }
+        "fork" => open_fork_picker(doc),
         "archive" => {
             if !submit_form(&format!("form[action=\"{base}/archive\"]"))
                 && !submit_form(&format!("form[action=\"{base}/unarchive\"]"))
@@ -4640,11 +5201,9 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
             clear_input(win, doc, session);
         }
         "help" => open_help(doc, true),
-        "models" => focus_control(doc, "modelSel"),
-        "agents" => {
-            focus_control(doc, "agentSel");
-            show_toast(win, doc, "Shift+Tab 可循环切换智能体", "ok");
-        }
+        "exploration" => toggle_explore(win, doc),
+        "models" => open_model_picker(doc),
+        "agents" => open_agent_picker(doc),
         _ => {}
     }
 }
@@ -4664,21 +5223,91 @@ fn parse_command(text: &str) -> Option<(String, String)> {
 }
 
 fn execute_server_command(win: &Window, doc: &Document, session: &str, name: &str, args: &str) {
-    let url = format!("/api/session/{session}/command");
-    let body = serde_json::json!({ "name": name, "text": args }).to_string();
-    let win2 = win.clone();
-    let doc2 = doc.clone();
-    let session2 = session.to_string();
-    let name2 = name.to_string();
-    wasm_bindgen_futures::spawn_local(async move {
-        match send_json(&win2, "POST", &url, Some(&body)).await {
-            Some(true) => {
-                clear_input(&win2, &doc2, &session2);
-                show_toast(&win2, &doc2, &format!("已执行 /{name2}"), "ok");
-                trigger_live();
-            }
-            _ => show_toast(&win2, &doc2, &format!("命令失败：/{name2}"), "bad"),
+    let Some(form) = doc
+        .query_selector("#sendform")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    else {
+        show_toast(win, doc, &format!("命令失败：/{name}"), "bad");
+        return;
+    };
+    let Ok(data) = web_sys::FormData::new() else {
+        show_toast(win, doc, &format!("命令失败：/{name}"), "bad");
+        return;
+    };
+    let csrf = doc
+        .get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-csrf"))
+        .unwrap_or_default();
+    let path = win.location().pathname().unwrap_or_default();
+    let search = win.location().search().unwrap_or_default();
+    let next = format!("{path}{search}");
+    for (key, value) in [
+        ("csrf", csrf.as_str()),
+        ("name", name),
+        ("args", args),
+        ("next", next.as_str()),
+    ] {
+        if data.append_with_str(key, value).is_err() {
+            show_toast(win, doc, &format!("命令失败：/{name}"), "bad");
+            return;
         }
+    }
+    if let Some(json) = mentions_json(args) {
+        let _ = data.append_with_str("mentions", &json);
+    }
+    if let Some(files) = form
+        .query_selector("input[type=file]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    {
+        for file in collect_files(&files) {
+            let blob: &web_sys::Blob = file.as_ref();
+            let _ = data.append_with_blob_and_filename("files", blob, &file.name());
+        }
+    }
+
+    let action = format!("/s/{session}/command");
+    let win = win.clone();
+    let doc = doc.clone();
+    let session = session.to_string();
+    let name = name.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Some(resp) = post_form_data(&win, &action, data).await else {
+            show_toast(&win, &doc, &format!("命令失败：/{name}"), "bad");
+            return;
+        };
+        let url = web_sys::Url::new(&resp.url()).ok();
+        let err = url
+            .as_ref()
+            .and_then(|u| u.search_params().get("err"))
+            .filter(|text| !text.is_empty());
+        let ok = url
+            .as_ref()
+            .and_then(|u| u.search_params().get("ok"))
+            .filter(|text| !text.is_empty());
+        if !resp.ok() || err.is_some() {
+            show_toast(
+                &win,
+                &doc,
+                err.as_deref().unwrap_or(&format!("命令失败：/{name}")),
+                "bad",
+            );
+            return;
+        }
+        clear_input(&win, &doc, &session);
+        clear_attachments(&doc);
+        MENTION_HITS.with(|h| h.borrow_mut().clear());
+        repaint_attach(&doc);
+        show_toast(
+            &win,
+            &doc,
+            ok.as_deref().unwrap_or(&format!("已执行 /{name}")),
+            "ok",
+        );
+        trigger_live();
     });
 }
 
@@ -5245,7 +5874,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
         pick.forget();
     }
 
-    // 正文就是一条已知命令时走命令通道；带附件则拒绝，避免静默丢文件。
+    // 正文就是一条已知命令时走命令通道；附件与 @ 引用随命令一起提交。
     if let Some(form) = input
         .closest("form")
         .ok()
@@ -5276,18 +5905,6 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 send_message(&win, &doc, &session, &form_el, &input, &send_busy);
                 return;
             };
-            let has_files = form_el
-                .query_selector("input[type=file]")
-                .ok()
-                .flatten()
-                .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-                .map(|el| !collect_files(&el).is_empty())
-                .unwrap_or(false);
-            if has_files {
-                ev.prevent_default();
-                show_toast(&win, &doc, "命令暂不支持附件，请先移除附件", "warn");
-                return;
-            }
             ev.prevent_default();
             let panel = item.panel;
             let name = item.name.clone();
@@ -5524,6 +6141,9 @@ fn setup_live(
     let diff = meta
         .get_attribute("data-diff")
         .unwrap_or_else(|| "unified".to_string());
+    let explore = meta
+        .get_attribute("data-explore")
+        .unwrap_or_else(|| "1".to_string());
     let busy = Rc::new(Cell::new(false));
     let dirty = Rc::new(Cell::new(false));
     let last = Rc::new(Cell::new(0.0f64));
@@ -5545,6 +6165,7 @@ fn setup_live(
         let session = session_id.clone();
         let thinking = thinking.clone();
         let diff = diff.clone();
+        let explore = explore.clone();
         let n = n.clone();
         let gen = epoch();
         Rc::new(move || {
@@ -5594,6 +6215,7 @@ fn setup_live(
             let session = session.clone();
             let thinking = thinking.clone();
             let diff = diff.clone();
+            let explore = explore.clone();
             let n = n.clone();
             let guard = gen;
             let since = js_sys::encode_uri_component(&fp.borrow())
@@ -5607,7 +6229,7 @@ fn setup_live(
                 .unwrap_or_default();
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!(
-                    "/s/{session}/live?since={since}&ib={since_ib}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}"
+                    "/s/{session}/live?since={since}&ib={since_ib}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}&ex={explore}"
                 );
                 if let Some((status, body)) = fetch_get(&win, &url).await {
                     if epoch() != guard {

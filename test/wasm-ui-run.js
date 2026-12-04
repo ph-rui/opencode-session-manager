@@ -141,7 +141,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="status ok" id="status">已连接</span>
 </form></header>
 <div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
-<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -150,7 +150,7 @@ ${SIDE_ROWS}
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
 </code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
@@ -171,7 +171,7 @@ ${SIDE_ROWS}
 </form>
 <form method="post" action="/model" class="ctl modelctl">
 <input type="hidden" name="csrf" value="test-csrf">
-<select name="model" id="modelSel"><option value="a/m1" data-variants="low high" selected>M1</option><option value="a/m2" data-variants="">M2</option></select>
+<select name="model" id="modelSel"><optgroup label="a"><option value="a/m1" data-variants="low high" selected>M1</option><option value="a/m2" data-variants="">M2</option></optgroup></select>
 <label class="ctl" id="variantWrap"><select name="variant" id="variantSel"><option value="">默认</option><option value="low">low</option><option value="high" selected>high</option></select></label>
 <button type="submit" class="chip apply">应用</button>
 </form>
@@ -184,7 +184,7 @@ ${SIDE_ROWS}
 <form method="post" action="/s/ses_test/compact" id="compactForm"><button type="submit">压缩上下文</button></form>
 <form method="post" action="/s/ses_test/undo" id="undoForm"><button type="submit">撤销</button></form>
 <form method="post" action="/s/ses_test/redo" id="redoForm"><button type="submit">重做</button></form>
-<div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form></div>
+<div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form><form method="post" action="/s/ses_test/fork" id="forkForm"><input type="hidden" name="csrf" value="test-csrf"></form></div>
 </div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
 <label class="attach" hidden>📎<input type="file" name="files" multiple></label>
@@ -205,6 +205,11 @@ ${SIDE_ROWS}
 <div class="help-head"><b>命令与快捷键</b><button type="button" class="chip" id="helpClose">关闭</button></div>
 <div class="keys-grid"><div class="keys-sec">命令</div><kbd>/</kbd><div>打开命令面板</div><kbd>Ctrl+P</kbd><div>随时打开命令面板</div>
 <div class="keys-sec">会话</div><kbd>Esc</kbd><div>关命令面板；连按两下中断</div><kbd>End</kbd><div>跳回最新消息</div></div>
+</dialog>
+<dialog id="dlgPick" class="dlgcmd dlgpick" aria-label="选择">
+<div class="pick-head"><b id="pickTitle">选择</b><button type="button" class="chip" id="pickClose">关闭</button></div>
+<input type="search" id="pickFilter" class="pick-filter" placeholder="输入以过滤…" autocomplete="off">
+<div id="pickList" class="pick-list" role="listbox" aria-label="选项"></div>
 </dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
@@ -529,6 +534,9 @@ function serveFixture() {
             .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
             .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
         }
+        if (String(req.headers.cookie || '').includes('ocs_explore=0')) {
+          html = html.replace('data-explore="1"', 'data-explore="0"');
+        }
         // ses_a / ses_b 只用于标签悬停预取与拖拽，不参与「切换加载态」用例，直接返回。
         return setTimeout(() => ok('text/html; charset=utf-8', html), /^ses_(a|b)$/.test(sid) ? 0 : 700);
       }
@@ -644,16 +652,15 @@ function serveFixture() {
           ] : [],
         })), 300);
       }
-      if (url.pathname === '/api/session/ses_test/command' && req.method === 'POST') {
+      if (url.pathname === '/s/ses_test/command' && req.method === 'POST') {
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
-          try {
-            cmdRequests.push(JSON.parse(body));
-          } catch (_) {
-            cmdRequests.push({ bad: body });
-          }
-          res.writeHead(204, { 'cache-control': 'no-store' });
+          cmdRequests.push({ path: url.pathname, type: req.headers['content-type'] || '', body });
+          res.writeHead(303, {
+            location: '/s/ses_test?ok=' + encodeURIComponent('已执行 /review'),
+            'cache-control': 'no-store',
+          });
           res.end();
         });
         return;
@@ -2093,15 +2100,97 @@ async function startChrome() {
     ck('/clear 清空输入', await evalv(`document.querySelector('#input').value`), '');
     ck('/clear 清空待发送附件', await evalv(`document.querySelector('#attachList').childElementCount`), 0);
 
-    // 服务端命令：走 JSON 通道，成功后清空输入并提示。
+    /* 10i-b. 模型 / 智能体 / 分叉选择弹层与探索组开关 */
+    await open(base + '/');
+    // 探索偏好用 cookie 记：先固定成折叠，翻页后从确定状态开始切。
+    await evalv(`document.cookie = 'ocs_explore=1; Path=/; Max-Age=31536000'`);
+    await open(base + '/');
+    await sleep(400);
+    await evalv(`fetch('/debug/controls?clear=1').then(() => true)`);
+    const pickList = () => evalv(`[...document.querySelectorAll('#pickList .pick-item')].map((e) => e.textContent.trim())`);
+    const pickKey = async (key) => evalv(`document.querySelector('#dlgPick').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
+
+    await typeIn('/models', 7);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('打开模型选择弹层', await evalv(`document.querySelector('#dlgPick').open`), true);
+    ck('模型弹层标题', await evalv(`document.querySelector('#pickTitle').textContent`), '选择模型');
+    ck('模型弹层有过滤框', await evalv(`!document.querySelector('#pickFilter').hidden`), true);
+    ck('模型按 provider 分组', await evalv(`[...document.querySelectorAll('#pickList .pick-group')].map((e) => e.textContent).join(',')`), 'a');
+    await pickKey('Enter');
+    await sleep(100);
+    ck('有变体的模型再选档位', await evalv(`document.querySelector('#pickTitle').textContent`), '选择变体 · M1');
+    await pickKey('ArrowUp');
+    await pickKey('Enter');
+    await sleep(300);
+    const modelPick = await evalv(`fetch('/debug/controls').then((r) => r.json()).then((a) => a[a.length - 1])`);
+    const modelPickBody = new URLSearchParams(modelPick.body);
+    ck('模型两步选择只提交一次', modelPick.path, '/model');
+    ck('模型与档位一起提交', modelPickBody.get('model') + '|' + modelPickBody.get('variant'), 'a/m1|low');
+
+    await typeIn('/models', 7);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    await evalv(`(() => { const f = document.querySelector('#pickFilter'); f.value = 'm2'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ck('模型弹层可过滤', (await pickList()).length, 1);
+    ck('过滤后只剩 M2', (await pickList())[0].includes('M2'), true);
+    await evalv(`document.querySelector('#pickFilter').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(300);
+    const modelPick2 = await evalv(`fetch('/debug/controls').then((r) => r.json()).then((a) => a[a.length - 1])`);
+    const modelPickBody2 = new URLSearchParams(modelPick2.body);
+    ck('无档位的模型直接提交', modelPickBody2.get('model') + '|' + modelPickBody2.get('variant'), 'a/m2|');
+
+    await typeIn('/agents', 7);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('打开智能体弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '选择智能体');
+    ck('智能体弹层无过滤框', await evalv(`document.querySelector('#pickFilter').hidden`), true);
+    await pickKey('ArrowDown');
+    await pickKey('Enter');
+    await sleep(300);
+    const agentPick = await evalv(`fetch('/debug/controls').then((r) => r.json()).then((a) => a[a.length - 1])`);
+    ck('智能体选择提交', agentPick.path, '/agent');
+    ck('选中的智能体', new URLSearchParams(agentPick.body).get('agent'), 'plan');
+
+    await evalv(`window.__forkBefore = 'unset'; document.addEventListener('submit', (e) => { if (e.target && e.target.id === 'forkForm') { e.preventDefault(); window.__forkBefore = new FormData(e.target).get('before'); } }, true)`);
+    await typeIn('/fork', 5);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('打开分叉弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '分叉会话');
+    ck('分叉选项含完整会话与两条用户消息', (await pickList()).length, 3);
+    await evalv(`(() => { const f = document.querySelector('#pickFilter'); f.value = '第二条'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ck('分叉弹层可按消息内容过滤', (await pickList()).length, 1);
+    await evalv(`document.querySelector('#pickFilter').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    await sleep(120);
+    ck('选中消息后把分叉点放进表单', await evalv(`window.__forkBefore`), 'msg_u2');
+    ck('分叉后关闭弹层', await evalv(`document.querySelector('#dlgPick').open`), false);
+
+    // 探索开关换页要命中会话页路径（真实入口是 /s/{id}），夹具按 cookie 渲染偏好。
+    await open(base + '/s/ses_test');
+    await sleep(400);
+    await typeIn('/exploration', 12);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    ckTrue('探索开关同文档换页', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.explore === '0'`, 4000));
+    ck('探索开关写入 cookie', (await evalv(`document.cookie`)).includes('ocs_explore=0'), true);
+    ckTrue('探索开关给出提示', await evalv(`document.querySelector('#toast').textContent.includes('逐条显示')`));
+    await typeIn('/exploration', 12);
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    ckTrue('再切一次恢复折叠', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.explore === '1'`, 4000));
+    await sleep(400);
+
+    // 服务端命令：走本站命令接口（multipart），成功后清空输入并提示。
     await typeIn('/review 重点', 10);
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
     ckTrue('服务端命令提示已执行', await waitFor(`document.querySelector('#toast').textContent.includes('已执行 /review')`, 3000));
     const cmdBodies = await (await fetch(base + '/debug/cmd')).json();
-    ck('服务端命令走 JSON 命令通道', JSON.stringify(cmdBodies[cmdBodies.length - 1]), JSON.stringify({ name: 'review', text: '重点' }));
+    const cmd1 = cmdBodies[cmdBodies.length - 1];
+    ck('服务端命令走页面命令接口', cmd1.path, '/s/ses_test/command');
+    ckTrue('命令请求是 multipart', String(cmd1.type).startsWith('multipart/form-data'));
+    ckTrue('命令请求带命令名', cmd1.body.includes('name="name"') && cmd1.body.includes('review'));
+    ckTrue('命令请求带参数', cmd1.body.includes('name="args"') && cmd1.body.includes('重点'));
     ck('服务端命令执行后清空输入', await evalv(`document.querySelector('#input').value`), '');
 
-    // 带附件时不执行命令，也不发请求。
+    // 带附件时一起提交，不再拒绝。
     const beforeAttachCmds = cmdBodies.length;
     await evalv(`(() => {
       const dt = new DataTransfer();
@@ -2113,10 +2202,12 @@ async function startChrome() {
       i.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
-    await sleep(200);
-    ck('命令带附件时给出提示', await evalv(`document.querySelector('#toast').textContent.includes('命令暂不支持附件')`), true);
+    await sleep(400);
     const afterAttachCmds = await (await fetch(base + '/debug/cmd')).json();
-    ck('命令带附件时不发请求', afterAttachCmds.length, beforeAttachCmds);
+    ck('命令带附件时照常发送', afterAttachCmds.length, beforeAttachCmds + 1);
+    const cmd2 = afterAttachCmds[afterAttachCmds.length - 1];
+    ckTrue('命令附件进 multipart', cmd2.body.includes('name="files"; filename="x.txt"'));
+    ckTrue('命令发送后清空附件', await waitFor(`document.querySelector('#attachList').childElementCount === 0`, 4000));
     // 这一组用例把消息区拉回过顶部：离开前放回底部，别把「置顶」状态带给下一组。
     await evalv(`(() => { const b = document.querySelector('#messages'); b.scrollTop = b.scrollHeight; })()`);
 

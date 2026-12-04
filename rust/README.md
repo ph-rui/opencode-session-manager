@@ -87,11 +87,17 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 
 命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;列表合并工程命令
 (`/api/command`,按目录缓存)与内置面板命令,同名以服务端为准,最多 12 条,↑↓ 移动、
-Enter/Tab 选中、Esc 只关面板不中断。服务端命令走 `/api/session/{id}/command`,
-成功后原位刷新;面板命令复用页面已有表单与页面(`/new`、`/worktrees`、`/status`、
+Enter/Tab 选中、Esc 只关面板不中断。服务端命令走本站 `/s/{id}/command`(multipart),
+附件与参数里的 `@` 引用合并进 `files[]` 后转给上游,成功后清空输入、附件与引用并原位刷新;
+面板命令复用页面已有表单与页面(`/new`、`/worktrees`、`/status`、
 `/mcps` 等)。输入历史按会话保留 50 条(内存,刷新即清),↑↓ 在首行/末行取用;
 `Ctrl+C` 清空输入与草稿,`Tab`/`Shift+Tab` 切智能体,`End` 在页面焦点下跳回最新,
-`/help` 打开键位说明。命令暂不支持带附件执行。
+`/help` 打开键位说明。
+
+`/fork` 先列出「完整会话」与当前页的用户消息(新→旧),选中后把 `before` 随分叉请求发给
+上游;`/models` 先选模型,模型带推理档位时再选一档,最后一次性提交;`/agents` 从工具栏
+下拉里选智能体;`/exploration` 在折叠与逐条显示之间切换,偏好记在 cookie `ocs_explore`
+(缺省折叠),增量轮询按 `ex` 沿用同一偏好。
 
 视图与浮层状态写进查询参数，刷新、复制链接、收藏都还原到同一视图。列表页用
 `q`、`dir`、`project`、`order`、`archived`、`cursor` 与 `filters`；会话页沿用这组筛选
@@ -278,12 +284,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 150 项纯逻辑单测
+cargo test                                          # 152 项纯逻辑单测
 (cd wasm && cargo test)                             # 15 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 492 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 510 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 432 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 459 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -301,7 +307,8 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放、消息与附件图片预览、
 SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
-与原地进度及 What's new 弹窗。标签排序用 CDP
+与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
+换页)、带附件的服务端命令(multipart)。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
 与「关闭其他标签」。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
 的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:

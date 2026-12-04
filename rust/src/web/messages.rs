@@ -33,6 +33,8 @@ pub struct RenderCtx<'a> {
     pub now_ms: u64,
     pub mode: DiffMode,
     pub thinking_open: bool,
+    /// 探索工具是否并成一组；关闭时每个工具单独一行，也不跨消息吸收。
+    pub explore_group: bool,
 }
 
 pub struct MessageView {
@@ -1745,7 +1747,7 @@ fn render_assistant(
             continue;
         }
         if field(part, "type") == "tool" {
-            if is_explore_tool(part) {
+            if is_explore_tool(part) && ctx.explore_group {
                 let start = i;
                 let mut run: Vec<&Value> = vec![part];
                 while i + 1 < content.len()
@@ -2053,40 +2055,43 @@ pub fn messages_with_hidden(value: &Value, ctx: &RenderCtx<'_>) -> (Vec<MessageV
     let info = turn_info(&raw, legacy);
 
     // 跨消息探索并组：只吸收「纯探索的非终步」到上一段最后一个探索组。
+    // 用户关掉并组时整段跳过，每条探索工具各占一行。
     let mut hidden: HashSet<usize> = HashSet::new();
     let mut absorbed_by_owner: HashMap<usize, Vec<(Value, String, usize)>> = HashMap::new();
-    let mut owner: Option<usize> = None;
-    for (i, message) in raw.iter().enumerate() {
-        if message_type(message) == "idle" || msg_hidden(message) {
-            continue;
-        }
-        if message_type(message) != "assistant" {
-            owner = None;
-            continue;
-        }
-        if let Some(owner_index) = owner {
-            if is_pure_explore_step(message) {
-                hidden.insert(i);
-                let content = message
-                    .get("content")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let entry = absorbed_by_owner.entry(owner_index).or_default();
-                let message_id = field(message, "id").to_string();
-                for (index, part) in content.iter().enumerate() {
-                    if field(part, "type") == "tool" && is_explore_tool(part) {
-                        entry.push((part.clone(), message_id.clone(), index));
-                    }
-                }
+    if ctx.explore_group {
+        let mut owner: Option<usize> = None;
+        for (i, message) in raw.iter().enumerate() {
+            if message_type(message) == "idle" || msg_hidden(message) {
                 continue;
             }
+            if message_type(message) != "assistant" {
+                owner = None;
+                continue;
+            }
+            if let Some(owner_index) = owner {
+                if is_pure_explore_step(message) {
+                    hidden.insert(i);
+                    let content = message
+                        .get("content")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let entry = absorbed_by_owner.entry(owner_index).or_default();
+                    let message_id = field(message, "id").to_string();
+                    for (index, part) in content.iter().enumerate() {
+                        if field(part, "type") == "tool" && is_explore_tool(part) {
+                            entry.push((part.clone(), message_id.clone(), index));
+                        }
+                    }
+                    continue;
+                }
+            }
+            owner = if can_start_explore_absorb(message) {
+                Some(i)
+            } else {
+                None
+            };
         }
-        owner = if can_start_explore_absorb(message) {
-            Some(i)
-        } else {
-            None
-        };
     }
 
     let mut out = Vec::new();
@@ -2379,6 +2384,14 @@ mod tests {
             now_ms: 10_000,
             mode: DiffMode::Split,
             thinking_open: false,
+            explore_group: true,
+        }
+    }
+
+    fn ctx_flat() -> RenderCtx<'static> {
+        RenderCtx {
+            explore_group: false,
+            ..ctx()
         }
     }
 
@@ -2603,6 +2616,38 @@ mod tests {
         let hashes: Vec<&str> = views.iter().map(|v| v.hash.as_str()).collect();
         let twice: Vec<&str> = again.iter().map(|v| v.hash.as_str()).collect();
         assert_eq!(hashes, twice);
+    }
+
+    #[test]
+    fn explore_group_can_be_turned_off() {
+        let value = json!({
+            "data": [
+                {"id": "m3", "type": "assistant", "finish": "stop",
+                 "time": {"created": 3, "completed": 4},
+                 "content": [{"type": "text", "text": "完成"}]},
+                {"id": "m2", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 2, "completed": 3},
+                 "content": [{"type": "tool", "name": "read",
+                              "state": {"status": "completed", "input": {"filePath": "/p/x"}, "content": []}}]},
+                {"id": "m1", "type": "assistant", "finish": "tool-calls",
+                 "time": {"created": 1, "completed": 2},
+                 "content": [
+                     {"type": "tool", "name": "read",
+                      "state": {"status": "completed", "input": {"filePath": "/p/a"}, "content": []}},
+                     {"type": "tool", "name": "grep",
+                      "state": {"status": "completed", "input": {"pattern": "x"}, "content": []}},
+                 ]},
+            ]
+        });
+        let (views, dropped) = messages_with_hidden(&value, &ctx_flat());
+        // 关掉并组后不吸收跨消息探索步，每条工具各自成行。
+        assert!(dropped.is_empty());
+        assert!(views.iter().any(|v| v.id == "m2"));
+        let body = &views.iter().find(|v| v.id == "m1").unwrap().body;
+        assert!(!body.contains("class=\"explore\""));
+        assert!(!body.contains("read, 1 grep"));
+        assert!(body.contains(">Read<"));
+        assert!(body.contains(">Grep<"));
     }
 
     #[test]
