@@ -473,7 +473,7 @@ fn set_default_dir(doc: &Document) {
     }
 }
 
-fn open_new(win: &Window, doc: &Document) {
+pub(crate) fn open_new(win: &Window, doc: &Document) {
     show_err(doc, "newErr", "");
     if let Some(input) = input(doc, "newTitle") {
         input.set_value("");

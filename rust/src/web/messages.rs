@@ -45,6 +45,8 @@ pub struct MessageView {
     pub body: String,
     /// 类名与正文的摘要；轮询时据此判断这条消息是否要重绘。
     pub hash: String,
+    /// 创建时刻（epoch 毫秒）；页内时间线据此显示时刻并定位。
+    pub created_ms: u64,
 }
 
 pub struct Block {
@@ -2037,6 +2039,11 @@ fn render_message(
         kind: class.to_string(),
         body,
         hash,
+        created_ms: message
+            .get("time")
+            .and_then(|time| time.get("created"))
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0),
     })
 }
 

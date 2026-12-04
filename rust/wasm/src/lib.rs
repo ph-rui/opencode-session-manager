@@ -59,6 +59,13 @@ thread_local! {
     static MENTION_RANGE: Cell<Option<(u32, u32)>> = Cell::new(None);
     static MENTION_OPEN: Cell<bool> = Cell::new(false);
     static MENTION_HITS: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new());
+    /// `/skills` 选过的技能：id → 显示名。只认正文里仍在的 `@id`。
+    static SKILL_HITS: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new());
+    /// SKILL_HITS 属于哪个会话；换会话时按会话留档，切回来再认回。
+    static SKILL_SESSION: RefCell<String> = RefCell::new(String::new());
+    /// 各会话选择过的技能：与 JS 版 `skillCache` 一致，只在内存里留到页面刷新。
+    static SKILL_CACHE: RefCell<BTreeMap<String, BTreeMap<String, String>>> =
+        RefCell::new(BTreeMap::new());
     static MENTION_SEQ: Cell<u32> = Cell::new(0);
     static MENTION_TIMER: Cell<i32> = Cell::new(0);
     /// `@` 补全的防抖回调：随页面创建一次，定时器只换句柄，避免每次按键泄漏闭包。
@@ -655,6 +662,15 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     // 同文档切标签后左栏是新渲染的行，按内存里的待处理问询补回 ⚑ 徽标。
     repaint_asks(doc);
 
+    // 技能选择跟着会话走：切走时存回原会话，切回来再认回（与 JS 版 skillCache 一致）。
+    let prev_skill_session = SKILL_SESSION.with(|s| s.borrow().clone());
+    if prev_skill_session != session {
+        if !prev_skill_session.is_empty() {
+            stash_skill_hits();
+        }
+        restore_skill_hits(&session);
+    }
+
     // 顶栏也在 body 里，换页后同样要重绑。
     setup_topbar(win, doc)?;
     setup_status(win, doc);
@@ -674,6 +690,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
         show_toast(win, doc, &text, &kind);
     }
     setup_picker(win, doc)?;
+    setup_export(win, doc)?;
     setup_tabs(win, doc, &session)?;
     setup_row_menu(win, doc)?;
     // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
@@ -3388,7 +3405,7 @@ fn resize_input(input: &HtmlTextAreaElement) {
 fn panel_commands() -> Vec<CmdItem> {
     [
         ("new", "新建会话"),
-        ("sessions", "切换会话（会话列表）"),
+        ("sessions", "切换会话（页内选择）"),
         ("compact", "压缩当前会话的上下文"),
         ("undo", "撤销到最后一条用户消息"),
         ("redo", "重做：清除已暂存的撤销"),
@@ -3397,14 +3414,14 @@ fn panel_commands() -> Vec<CmdItem> {
         ("rename", "重命名当前会话"),
         ("delete", "删除当前会话（需确认）"),
         ("diff", "查看最近一轮变更"),
-        ("timeline", "跳到某条用户消息"),
+        ("timeline", "跳到某条用户消息（页内定位）"),
         ("family", "查看会话家族与子会话"),
         ("transcript", "查看纯文本转录"),
-        ("export", "导出当前会话为 Markdown"),
+        ("export", "导出当前会话（Markdown / JSON）"),
         ("worktrees", "管理工作树"),
         ("status", "连接 / 配置 / Provider 摘要"),
         ("exploration", "折叠 / 逐条显示探索工具组"),
-        ("skills", "技能列表"),
+        ("skills", "插入技能（@技能，随下一条消息发送）"),
         ("mcps", "MCP 服务器与连接状态"),
         ("tui", "在 TUI 中打开当前会话"),
         ("interrupt", "中断当前正在执行的回合"),
@@ -3414,7 +3431,7 @@ fn panel_commands() -> Vec<CmdItem> {
         ("help", "命令与快捷键"),
         ("models", "选择模型（含推理档位）"),
         ("agents", "选择智能体"),
-        ("subagents", "查看当前会话的子会话"),
+        ("subagents", "选择子会话（页内）"),
         ("parent", "回到父会话"),
     ]
     .iter()
@@ -3972,6 +3989,62 @@ fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option
     let _ = el.set_attribute("value", &json);
     form.append_child(&el).ok()?;
     Some(el)
+}
+
+/// 把正文里仍存在的已选技能写进隐藏字段 `skill`，供服务端按正文计算 mention。
+fn attach_skills(doc: &Document, form: &HtmlFormElement, text: &str) -> Vec<Element> {
+    let hits = SKILL_HITS.with(|h| h.borrow().clone());
+    let mut ids: Vec<String> = Vec::new();
+    for id in logic::mention_refs(text, &hits) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        let Ok(el) = doc.create_element("input") else {
+            continue;
+        };
+        let _ = el.set_attribute("type", "hidden");
+        let _ = el.set_attribute("name", "skill");
+        let _ = el.set_attribute("value", &id);
+        if form.append_child(&el).is_ok() {
+            out.push(el);
+        }
+    }
+    out
+}
+
+/// 换会话时把当前技能选择存回它所属的会话（与 JS 版 `skillCache` 同口径）。
+fn stash_skill_hits() {
+    let sid = SKILL_SESSION.with(|s| s.borrow().clone());
+    if sid.is_empty() {
+        return;
+    }
+    let hits = SKILL_HITS.with(|h| h.borrow().clone());
+    SKILL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if hits.is_empty() {
+            cache.remove(&sid);
+        } else {
+            cache.insert(sid, hits);
+        }
+    });
+}
+
+/// 切到另一个会话时认回它自己的技能选择；没有就清空。
+fn restore_skill_hits(session: &str) {
+    let hits = SKILL_CACHE.with(|cache| cache.borrow().get(session).cloned());
+    SKILL_HITS.with(|h| *h.borrow_mut() = hits.unwrap_or_default());
+    SKILL_SESSION.with(|s| *s.borrow_mut() = session.to_string());
+}
+
+/// 正文已发送 / 已清空：当前技能选择作废，缓存里那份也一起撤掉。
+fn drop_skill_hits(session: &str) {
+    SKILL_CACHE.with(|cache| {
+        cache.borrow_mut().remove(session);
+    });
+    SKILL_HITS.with(|h| h.borrow_mut().clear());
 }
 
 /// 这条命令能否按 Enter 直接执行（只在行里没有其他正文时）。
@@ -4536,6 +4609,214 @@ fn setup_whats_new(_win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+/* ---------------- 导出弹窗 ---------------- */
+
+fn export_json(doc: &Document) -> bool {
+    doc.get_element_by_id("exportFormatJson")
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+        .map(|el| el.checked())
+        .unwrap_or(false)
+}
+
+fn sync_export_form(doc: &Document) {
+    let json = export_json(doc);
+    if let Some(row) = doc.get_element_by_id("exportSanitizeRow") {
+        if json {
+            let _ = row.remove_attribute("hidden");
+        } else {
+            let _ = row.set_attribute("hidden", "");
+        }
+    }
+    if let Some(hint) = doc.get_element_by_id("exportHint") {
+        let _ = hint.set_text_content(Some(if json {
+            "下载为 JSON；脱敏会隐藏标题、目录与 metadata。"
+        } else {
+            "下载为 Markdown 转录（用户 + 助手正文 + 工具摘要，不含思考）。"
+        }));
+    }
+}
+
+/// 文件名与 JS 版 `safeName` 同口径：只留字母数字与 `_`、`-`，最长 60 字符。
+fn safe_name(text: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(60).collect()
+}
+
+fn download_text(doc: &Document, name: &str, text: &str) {
+    let parts = js_sys::Array::new();
+    parts.push(&JsValue::from_str(text));
+    let Ok(blob) = web_sys::Blob::new_with_str_sequence(&parts) else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+        return;
+    };
+    let Ok(link) = doc.create_element("a") else {
+        return;
+    };
+    let _ = link.set_attribute("href", &url);
+    let _ = link.set_attribute("download", name);
+    let _ = link.set_attribute("hidden", "");
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&link);
+    }
+    if let Some(link) = link.dyn_ref::<HtmlElement>() {
+        link.click();
+    }
+    link.remove();
+    if let Some(win) = web_sys::window() {
+        let url = url.clone();
+        let revoke = Closure::<dyn FnMut()>::new(move || {
+            let _ = web_sys::Url::revoke_object_url(&url);
+        });
+        if let Ok(id) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+            revoke.as_ref().unchecked_ref(),
+            4000,
+        ) {
+            track_timer(id);
+            revoke.forget();
+        }
+    }
+}
+
+fn open_export(doc: &Document) {
+    set_checked(doc, "exportFormatMarkdown", true);
+    set_checked(doc, "exportFormatJson", false);
+    set_checked(doc, "exportSanitize", true);
+    if let Some(err) = doc.get_element_by_id("exportErr") {
+        let _ = err.set_text_content(Some(""));
+        let _ = err.set_attribute("hidden", "");
+    }
+    sync_export_form(doc);
+    if let Some(dlg) = doc
+        .get_element_by_id("dlgExport")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    {
+        if !dlg.open() {
+            let _ = dlg.show_modal();
+        }
+    }
+}
+
+fn show_export_error(doc: &Document, text: &str) {
+    if let Some(err) = doc.get_element_by_id("exportErr") {
+        let _ = err.set_text_content(Some(text));
+        let _ = err.remove_attribute("hidden");
+    }
+}
+
+fn submit_export(win: &Window, doc: &Document) {
+    let session = current_session(doc);
+    if session.is_empty() {
+        return;
+    }
+    if let Some(err) = doc.get_element_by_id("exportErr") {
+        let _ = err.set_text_content(Some(""));
+        let _ = err.set_attribute("hidden", "");
+    }
+    let json = export_json(doc);
+    let sanitize = json
+        && doc
+            .get_element_by_id("exportSanitize")
+            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+            .map(|el| el.checked())
+            .unwrap_or(true);
+    if let Some(btn) = doc.get_element_by_id("exportOk") {
+        let _ = btn.set_text_content(Some("导出中…"));
+    }
+    let title = doc
+        .get_element_by_id("ocsSession")
+        .and_then(|el| el.get_attribute("data-title"))
+        .unwrap_or_default();
+    let win = win.clone();
+    let doc = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = if json {
+            format!(
+                "/s/{session}/export.json{}",
+                if sanitize { "" } else { "?raw=1" }
+            )
+        } else {
+            format!("/s/{session}/export.md")
+        };
+        let fetched = fetch_get(&win, &url).await;
+        if let Some(btn) = doc.get_element_by_id("exportOk") {
+            let _ = btn.set_text_content(Some("导出"));
+        }
+        let Some((status, body)) = fetched else {
+            show_export_error(&doc, "导出失败：网络错误");
+            return;
+        };
+        if status != 200 {
+            show_export_error(&doc, &format!("导出失败：HTTP {status}"));
+            return;
+        }
+        if body.trim().is_empty() {
+            show_export_error(&doc, "这个会话还没有可导出的正文");
+            return;
+        }
+        let stem = safe_name(&title);
+        let name = if json {
+            if sanitize {
+                format!("{session}.json")
+            } else {
+                format!("{}-{session}.json", if stem.is_empty() { "session" } else { &stem })
+            }
+        } else {
+            format!(
+                "{}-{session}.md",
+                if stem.is_empty() { "session" } else { &stem }
+            )
+        };
+        download_text(&doc, &name, &body);
+        if let Some(dlg) = doc
+            .get_element_by_id("dlgExport")
+            .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+        {
+            let _ = dlg.close();
+        }
+        show_toast(&win, &doc, &format!("已导出 {name}"), "ok");
+    });
+}
+
+fn setup_export(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    for id in ["exportFormatMarkdown", "exportFormatJson"] {
+        let Some(input) = doc
+            .get_element_by_id(id)
+            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+        else {
+            continue;
+        };
+        let doc2 = doc.clone();
+        let change = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            sync_export_form(&doc2);
+        });
+        input.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
+        change.forget();
+    }
+    if let Some(btn) = doc.get_element_by_id("exportOk") {
+        let win = win.clone();
+        let doc = doc.clone();
+        let click = Closure::<dyn FnMut(MouseEvent)>::new(move |_ev: MouseEvent| {
+            submit_export(&win, &doc);
+        });
+        btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+        click.forget();
+    }
+    sync_export_form(doc);
+    Ok(())
+}
+
 fn open_help(doc: &Document, push: bool) {
     let mut was_open = false;
     if let Some(dlg) = doc
@@ -4776,6 +5057,24 @@ fn pick_accept(win: &Window, doc: &Document) {
             pick_close(doc);
             submit_fork(doc, &item.key);
         }
+        "session" | "subagent" => {
+            pick_close(doc);
+            if item.key == current_session(doc) {
+                return;
+            }
+            let href = merge_layout(win, &format!("/s/{}", item.key));
+            go(win.clone(), doc.clone(), href, true);
+        }
+        "timeline" => {
+            pick_close(doc);
+            let session = current_session(doc);
+            jump_to_message(win, doc, &session, &item.key);
+        }
+        "skill" => {
+            pick_close(doc);
+            let session = current_session(doc);
+            insert_skill(win, doc, &session, &item.key, &item.label);
+        }
         _ => pick_close(doc),
     }
 }
@@ -4952,6 +5251,367 @@ fn open_fork_picker(doc: &Document) {
     pick_open(doc, "fork", "分叉会话", items, "", true);
 }
 
+/// 路径末尾一段，用作会话 / 目录的短标签。
+fn dir_base(dir: &str) -> String {
+    dir.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// epoch 毫秒 → 本地 HH:MM；与 JS 版 `fmtClock` 的显示粒度一致。
+fn clock_text(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let date = js_sys::Date::new(&JsValue::from_f64(ms as f64));
+    format!("{:02}:{:02}", date.get_hours(), date.get_minutes())
+}
+
+/// epoch 毫秒 → 相对时刻；与 JS 版 `rel` 的分档一致。
+fn rel_text(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let now = js_sys::Date::now();
+    let diff = now - ms as f64;
+    if diff < 0.0 {
+        return "刚刚".to_string();
+    }
+    let seconds = (diff / 1000.0).floor();
+    if seconds < 60.0 {
+        return format!("{} 秒前", seconds as u64);
+    }
+    let minutes = (seconds / 60.0).floor();
+    if minutes < 60.0 {
+        return format!("{} 分钟前", minutes as u64);
+    }
+    let hours = (minutes / 60.0).floor();
+    if hours < 24.0 {
+        return format!("{} 小时前", hours as u64);
+    }
+    let days = (hours / 24.0).floor();
+    if days < 30.0 {
+        return format!("{} 天前", days as u64);
+    }
+    let date = js_sys::Date::new(&JsValue::from_f64(ms as f64));
+    format!(
+        "{}/{}/{}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date()
+    )
+}
+
+fn open_session_picker(win: &Window, doc: &Document) {
+    let current = current_session(doc);
+    let mut items = Vec::new();
+    if let Ok(list) = doc.query_selector_all("#listpane tr[data-id]") {
+        for i in 0..list.length() {
+            let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                continue;
+            };
+            let key = el.get_attribute("data-id").unwrap_or_default();
+            if key.is_empty() {
+                continue;
+            }
+            let mut title = el
+                .get_attribute("data-title")
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if title.is_empty() {
+                title = "(无标题)".to_string();
+            }
+            let updated = el
+                .query_selector("td.upd")
+                .ok()
+                .flatten()
+                .and_then(|cell| cell.text_content())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let dir = dir_base(&el.get_attribute("data-dir").unwrap_or_default());
+            let sub = [dir, updated]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            items.push(PickItem {
+                key,
+                label: title,
+                sub,
+                group: String::new(),
+                disabled: false,
+                variants: String::new(),
+            });
+        }
+    }
+    if items.is_empty() {
+        show_toast(win, doc, "左栏没有可切换的会话", "warn");
+        return;
+    }
+    pick_open(doc, "session", "切换会话", items, &current, true);
+}
+
+fn open_timeline_picker(win: &Window, doc: &Document) {
+    let mut items = Vec::new();
+    if let Ok(list) = doc.query_selector_all("#messages article.msg.user") {
+        for i in 0..list.length() {
+            let Some(el) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+                continue;
+            };
+            let key = el.id();
+            if key.is_empty() {
+                continue;
+            }
+            let created = el
+                .get_attribute("data-created")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            items.push(PickItem {
+                key,
+                label: user_message_label(&el),
+                sub: clock_text(created),
+                group: String::new(),
+                disabled: false,
+                variants: String::new(),
+            });
+        }
+    }
+    items.reverse();
+    if items.is_empty() {
+        show_toast(win, doc, "这个会话还没有用户消息", "warn");
+        return;
+    }
+    pick_open(doc, "timeline", "时间线", items, "", true);
+}
+
+fn open_subagent_picker(win: &Window, doc: &Document, session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    let win = win.clone();
+    let doc = doc.clone();
+    let session = session.to_string();
+    let gen = epoch();
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = format!("/api/session?parentID={session}&limit=200");
+        let Some((status, body)) = fetch_get(&win, &url).await else {
+            show_toast(&win, &doc, "子会话列表拉取失败：网络错误", "bad");
+            return;
+        };
+        if epoch() != gen {
+            return;
+        }
+        if status != 200 {
+            show_toast(&win, &doc, "子会话列表拉取失败", "bad");
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            show_toast(&win, &doc, "子会话列表解析失败", "bad");
+            return;
+        };
+        let mut items = Vec::new();
+        if let Some(list) = value.get("data").and_then(|v| v.as_array()) {
+            for item in list {
+                if item.get("parentID").and_then(|v| v.as_str()) != Some(session.as_str()) {
+                    continue;
+                }
+                let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("(无标题)")
+                    .to_string();
+                let updated = item
+                    .get("time")
+                    .and_then(|v| v.get("updated"))
+                    .and_then(|v| v.as_u64())
+                    .map(rel_text)
+                    .unwrap_or_default();
+                let busy = item
+                    .get("time")
+                    .and_then(|v| v.get("busy"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let idle = item
+                    .get("time")
+                    .and_then(|v| v.get("idle"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let status = if busy > idle { "运行中" } else { "" };
+                let sub = [status, updated.as_str()]
+                    .iter()
+                    .filter(|part| !part.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                items.push(PickItem {
+                    key: id.to_string(),
+                    label: title,
+                    sub,
+                    group: String::new(),
+                    disabled: false,
+                    variants: String::new(),
+                });
+            }
+        }
+        if items.is_empty() {
+            show_toast(&win, &doc, "当前会话没有子会话", "warn");
+            return;
+        }
+        pick_open(&doc, "subagent", "子会话", items, &session, true);
+    });
+}
+
+fn open_skill_picker(win: &Window, doc: &Document, dir: &str) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let dir = dir.to_string();
+    let gen = epoch();
+    wasm_bindgen_futures::spawn_local(async move {
+        let encoded = js_sys::encode_uri_component(&dir)
+            .as_string()
+            .unwrap_or_default();
+        let url = if dir.is_empty() {
+            "/api/skill".to_string()
+        } else {
+            format!("/api/skill?location%5Bdirectory%5D={encoded}")
+        };
+        let Some((status, body)) = fetch_get(&win, &url).await else {
+            show_toast(&win, &doc, "加载技能失败：网络错误", "bad");
+            return;
+        };
+        if epoch() != gen {
+            return;
+        }
+        if status != 200 {
+            show_toast(&win, &doc, "加载技能失败", "bad");
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            show_toast(&win, &doc, "技能列表解析失败", "bad");
+            return;
+        };
+        let mut items = Vec::new();
+        if let Some(list) = value.get("data").and_then(|v| v.as_array()) {
+            for item in list {
+                let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(id);
+                let sub = item
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(id)
+                    .to_string();
+                items.push(PickItem {
+                    key: id.to_string(),
+                    label: name.to_string(),
+                    sub,
+                    group: String::new(),
+                    disabled: false,
+                    variants: String::new(),
+                });
+            }
+        }
+        if items.is_empty() {
+            show_toast(&win, &doc, "这个工程没有可用技能", "warn");
+            return;
+        }
+        pick_open(&doc, "skill", "选择技能", items, "", true);
+    });
+}
+
+/// 把选中的技能插到光标处；同一个技能已经在正文里就不重复插。
+fn insert_skill(win: &Window, doc: &Document, session: &str, id: &str, name: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        return;
+    };
+    let value = input.value();
+    let hits = SKILL_HITS.with(|h| h.borrow().clone());
+    if logic::mention_refs(&value, &hits).iter().any(|key| key == id) {
+        show_toast(
+            win,
+            doc,
+            &format!("技能已在正文里：{}", if name.is_empty() { id } else { name }),
+            "warn",
+        );
+        return;
+    }
+    let len = utf16_len(&value);
+    let caret = input.selection_start().ok().flatten().unwrap_or(len).min(len);
+    let end = input.selection_end().ok().flatten().unwrap_or(caret).max(caret).min(len);
+    let before = utf16_slice(&value, 0, caret);
+    let after = utf16_slice(&value, end, len);
+    let pad = if before
+        .chars()
+        .last()
+        .map(|c| !c.is_whitespace())
+        .unwrap_or(false)
+    {
+        " "
+    } else {
+        ""
+    };
+    let inserted = format!("{pad}@{id} ");
+    let next = format!("{before}{inserted}{after}");
+    let pos = caret + inserted.encode_utf16().count() as u32;
+    input.set_value(&next);
+    let _ = input.set_selection_range(pos, pos);
+    SKILL_HITS.with(|h| {
+        h.borrow_mut()
+            .insert(id.to_string(), if name.is_empty() { id } else { name }.to_string());
+    });
+    save_draft(win, session, &next);
+    resize_input(&input);
+    repaint_attach(doc);
+    let _ = input.focus();
+}
+
+/// 页内时间线：把目标消息滚到消息区顶端并退出跟随。
+fn jump_to_message(win: &Window, doc: &Document, session: &str, id: &str) {
+    let Some(box_el) = doc.get_element_by_id("messages") else {
+        return;
+    };
+    let Some(el) = doc.get_element_by_id(id) else {
+        show_toast(win, doc, "这条消息不在当前已加载的消息里", "warn");
+        return;
+    };
+    if el.closest("#messages").ok().flatten().is_none() {
+        show_toast(win, doc, "这条消息不在当前已加载的消息里", "warn");
+        return;
+    }
+    let top = box_el.get_bounding_client_rect().top();
+    let target = el.get_bounding_client_rect().top();
+    let next = (box_el.scroll_top() as f64 + target - top).max(0.0);
+    set_following(false);
+    box_el.set_scroll_top(next.round() as i32);
+    set_last_top(box_el.scroll_top() as f64);
+    update_jump(doc.query_selector(".jump").ok().flatten().as_ref());
+    save_scroll(win, &format!("ocs.scroll.{session}"), &box_el);
+}
+
 fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(dlg) = doc
         .get_element_by_id("dlgPick")
@@ -5105,12 +5765,8 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
         false
     };
     match name {
-        "new" => {
-            let _ = win.location().set_href("/new");
-        }
-        "sessions" => {
-            let _ = win.location().set_href("/");
-        }
+        "new" => newdlg::open_new(win, doc),
+        "sessions" => open_session_picker(win, doc),
         "compact" | "undo" | "redo" => {
             if !submit_form(&format!("form[action=\"{base}/{name}\"]")) {
                 show_toast(win, doc, "当前页面没有这个操作", "warn");
@@ -5150,27 +5806,34 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
         "diff" => {
             let _ = win.location().set_href(&format!("{base}/diff"));
         }
-        "timeline" => {
-            let _ = win.location().set_href(&format!("{base}/timeline"));
-        }
-        "family" | "subagents" | "parent" => {
+        "timeline" => open_timeline_picker(win, doc),
+        "family" => {
             let _ = win.location().set_href(&format!("{base}/family"));
+        }
+        "subagents" => open_subagent_picker(win, doc, session),
+        "parent" => {
+            let parent = doc
+                .get_element_by_id("ocsSession")
+                .and_then(|el| el.get_attribute("data-parent"))
+                .unwrap_or_default();
+            if parent.is_empty() {
+                show_toast(win, doc, "当前是顶层会话", "warn");
+            } else {
+                let href = merge_layout(win, &format!("/s/{parent}"));
+                go(win.clone(), doc.clone(), href, true);
+            }
         }
         "transcript" => {
             let _ = win.location().set_href(&format!("{base}/transcript"));
         }
-        "export" => {
-            let _ = win.location().set_href(&format!("{base}/export.md"));
-        }
+        "export" => open_export(doc),
         "worktrees" => {
             let _ = win.location().set_href("/worktrees");
         }
         "status" => {
             let _ = win.location().set_href("/status");
         }
-        "skills" => {
-            let _ = win.location().set_href("/skills");
-        }
+        "skills" => open_skill_picker(win, doc, &current_dir(doc)),
         "mcps" => {
             let _ = win.location().set_href("/mcps");
         }
@@ -5199,6 +5862,8 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
         "clear" => {
             clear_attachments(doc);
             clear_input(win, doc, session);
+            MENTION_HITS.with(|h| h.borrow_mut().clear());
+            drop_skill_hits(session);
         }
         "help" => open_help(doc, true),
         "exploration" => toggle_explore(win, doc),
@@ -5300,6 +5965,7 @@ fn execute_server_command(win: &Window, doc: &Document, session: &str, name: &st
         clear_input(&win, &doc, &session);
         clear_attachments(&doc);
         MENTION_HITS.with(|h| h.borrow_mut().clear());
+        drop_skill_hits(&session);
         repaint_attach(&doc);
         show_toast(
             &win,
@@ -5364,6 +6030,7 @@ fn command_key(ev: &KeyboardEvent, win: &Window, doc: &Document, session: &str) 
                 clear_input(win, doc, session);
                 if panel {
                     run_panel_command(win, doc, session, &name);
+                    drop_skill_hits(session);
                 } else {
                     execute_server_command(win, doc, session, &name, "");
                 }
@@ -5457,6 +6124,7 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 clear_input(&win, &doc, &session);
                 if !name.is_empty() {
                     run_panel_command(&win, &doc, &session, &name);
+                    drop_skill_hits(&session);
                 }
             } else {
                 accept_command(&win, &doc, idx);
@@ -5622,16 +6290,23 @@ fn send_message(
     let action = form.get_attribute("action").unwrap_or_default();
     // FormData 是快照：隐藏字段挂上取完就摘掉，失败回填时表单保持原样。
     let mention_field = attach_mentions(doc, form, &raw);
+    let skill_fields = attach_skills(doc, form, &raw);
     let data = match web_sys::FormData::new_with_form(form) {
         Ok(data) => data,
         Err(_) => {
             if let Some(el) = mention_field {
                 el.remove();
             }
+            for el in skill_fields {
+                el.remove();
+            }
             return;
         }
     };
     if let Some(el) = mention_field {
+        el.remove();
+    }
+    for el in skill_fields {
         el.remove();
     }
     busy.set(true);
@@ -5676,6 +6351,7 @@ fn send_message(
         clear_attachments(&doc);
         // 正文已消费：未确认的引用记录也作废，避免之后重打同一段文字又悄悄带上文件。
         MENTION_HITS.with(|h| h.borrow_mut().clear());
+        drop_skill_hits(&session);
         repaint_attach(&doc);
         let queued = ok
             .as_deref()
@@ -5911,6 +6587,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             clear_input(&win, &doc, &session);
             if panel {
                 run_panel_command(&win, &doc, &session, &name);
+                drop_skill_hits(&session);
             } else {
                 execute_server_command(&win, &doc, &session, &name, &args);
             }
@@ -8510,8 +9187,20 @@ fn paint_attach(doc: &Document, list: &Element, input: &HtmlInputElement, skippe
         .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
         .map(|el| el.value())
         .unwrap_or_default();
+    let skill_hits = SKILL_HITS.with(|h| h.borrow().clone());
+    for id in logic::mention_refs(&text, &skill_hits) {
+        let name = skill_hits.get(&id).cloned().unwrap_or(id);
+        html.push_str(&format!(
+            "<span class=\"achip ref skill\" title=\"正文里的 @ 技能,发送时会作为 skills 带上(删掉正文里的那个 @ 即取消)\"><span class=\"aname\">{}</span><span class=\"asize\">技能</span></span>",
+            escape_html(&name)
+        ));
+    }
     let refs = MENTION_HITS.with(|h| logic::mention_refs(&text, &h.borrow()));
     for path in refs {
+        // 同名时技能优先，不再重复显示成文件引用。
+        if skill_hits.contains_key(&path) {
+            continue;
+        }
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         html.push_str(&format!(
             "<span class=\"achip ref\" title=\"正文里的 @ 引用,发送时会作为文件一起带上(删掉正文里的那个 @ 即取消)\"><span class=\"aname\">{}</span><span class=\"asize\">@ 引用</span></span>",

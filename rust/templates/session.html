@@ -7,7 +7,7 @@
 {% block status %}{% include "conn_status.html" %}{% endblock %}
 {% block banner %}{% include "update_bar.html" %}{% endblock %}
 {% block content %}
-<div id="ocsSession" data-csrf="{{ csrf }}" data-id="{{ id }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" data-explore="{% if explore_group %}1{% else %}0{% endif %}" hidden></div>
+<div id="ocsSession" data-csrf="{{ csrf }}" data-id="{{ id }}" data-parent="{{ parent }}" data-title="{{ title }}" data-dir="{{ directory }}" data-fp="{{ live_fp }}" data-ib="{{ inbox_hash }}" data-n="{{ live_n }}" data-thinking="{{ live_thinking }}" data-diff="{{ live_diff }}" data-explore="{% if explore_group %}1{% else %}0{% endif %}" hidden></div>
 <div class="chat-shell{% if side_open %} side-open{% endif %}" id="chat-shell" data-session-id="{{ id }}">
 <aside class="side" id="listpane">
 <div class="side-inner">
@@ -245,19 +245,47 @@
 <kbd>/models</kbd><div>选择模型与推理档位</div>
 <kbd>/agents</kbd><div>选择智能体</div>
 <kbd>/exploration</kbd><div>折叠 / 逐条显示探索工具组</div>
+<kbd>/new</kbd><div>新建会话（页内弹窗）</div>
+<kbd>/sessions</kbd><div>切换会话（页内选择）</div>
+<kbd>/timeline</kbd><div>跳到某条用户消息</div>
+<kbd>/subagents</kbd><div>选择当前会话的子会话</div>
+<kbd>/parent</kbd><div>回到父会话</div>
+<kbd>/skills</kbd><div>插入技能（@技能，随下一条消息发送）</div>
+<kbd>/export</kbd><div>导出 Markdown 或 JSON</div>
+<kbd>/copy</kbd><div>复制当前会话转录</div>
+<kbd>/copyid</kbd><div>复制当前会话 ID</div>
+<kbd>/mcps</kbd><div>查看 MCP 服务器与连接状态</div>
+<kbd>/status</kbd><div>连接 / 配置 / Provider 摘要</div>
+<kbd>/worktrees</kbd><div>管理工作树</div>
 <div class="keys-sec">会话</div>
 <kbd>Esc</kbd><div>关命令面板 → 关 @ 补全 → 连按两下中断当前回合</div>
 <kbd>End</kbd><div>跳回最新消息</div>
 <kbd>Shift+Tab</kbd><div>切换到下一个智能体</div>
 <kbd>Enter</kbd><div>发送（Shift+Enter 换行）</div>
 <kbd>Ctrl+C</kbd><div>清空输入框；有选区时仍是复制</div>
-<kbd>@</kbd><div>补全工程内的文件</div>
+<kbd>@</kbd><div>补全工程内的文件；/skills 插入的 @技能 随消息发送</div>
 </div>
 </dialog>
 <dialog id="dlgPick" class="dlgcmd dlgpick" aria-label="选择">
 <div class="pick-head"><b id="pickTitle">选择</b><button type="button" class="chip" id="pickClose">关闭</button></div>
 <input type="search" id="pickFilter" class="pick-filter" placeholder="输入以过滤…" autocomplete="off">
 <div id="pickList" class="pick-list" role="listbox" aria-label="选项"></div>
+</dialog>
+<dialog id="dlgExport" class="dlg" aria-label="导出会话">
+<div class="dlgform">
+<h3>导出会话</h3>
+<div class="fldrow" id="exportFormats">
+<label class="chkfld"><input type="radio" name="exportFormat" id="exportFormatMarkdown" value="markdown" checked><span>Markdown（转录）</span></label>
+<label class="chkfld"><input type="radio" name="exportFormat" id="exportFormatJson" value="json"><span>JSON（原始数据）</span></label>
+</div>
+<label class="chkfld" id="exportSanitizeRow"><input type="checkbox" id="exportSanitize" checked><span>脱敏（隐藏标题、目录与 metadata）</span></label>
+<p class="dlghint" id="exportHint">下载为 Markdown 转录（用户 + 助手正文 + 工具摘要，不含思考）。</p>
+<p class="dlgerr" id="exportErr" hidden></p>
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="button" class="chip primary" id="exportOk">导出</button>
+</div>
+</div>
 </dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">

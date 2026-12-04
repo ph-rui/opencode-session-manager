@@ -507,4 +507,17 @@ mod mention_tests {
         assert!(mention_refs("@src/a.txtx", &hits).is_empty());
         assert!(mention_refs("@other", &hits).is_empty());
     }
+
+    #[test]
+    fn refs_accept_skill_ids() {
+        let mut hits = BTreeMap::new();
+        hits.insert("sk_1".to_string(), "技能一".to_string());
+        hits.insert("pkg:tool.x".to_string(), "工具".to_string());
+        assert_eq!(
+            mention_refs("先 @sk_1，再 @pkg:tool.x。", &hits),
+            vec!["sk_1".to_string(), "pkg:tool.x".to_string()]
+        );
+        // 前缀相同但后面紧跟正文时不算命中。
+        assert!(mention_refs("@sk_1x", &hits).is_empty());
+    }
 }

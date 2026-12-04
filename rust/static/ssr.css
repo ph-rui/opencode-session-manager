@@ -895,6 +895,23 @@ html.js .apply {
   flex: none;
 }
 
+.achip.ref {
+  padding-right: 8px;
+}
+
+.achip.ref.skill .asize {
+  color: var(--accent);
+}
+
+#exportFormats {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+#exportFormats .chkfld {
+  margin-bottom: 0;
+}
+
 .achip button {
   width: 18px;
   height: 18px;

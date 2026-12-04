@@ -444,6 +444,10 @@ function startUpstream() {
           send(200, body);
           return;
         }
+        if (u.pathname === '/api/session/ses_child/message') {
+          send(200, { data: [] });
+          return;
+        }
         if (u.pathname === '/api/session/ses_a1/message/msg_a') {
           send(200, { data: MSG_ASSISTANT });
           return;
@@ -1092,17 +1096,62 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 15. 发送与命令 */
     ckTrue('会话页有发送表单', convo.raw.includes('/s/ses_a1/send') && convo.raw.includes('<textarea name="text"'));
+    ckTrue('顶层会话的父会话为空', convo.raw.includes('data-parent=""'));
+    ckTrue('用户消息带创建时刻', convo.raw.includes('data-created="' + (now - 600000) + '"'));
+    const childPage = await request(port, 'GET', '/s/ses_child');
+    ck('子会话页 200', childPage.status, 200);
+    ckTrue('子会话页带父会话 ID', childPage.raw.includes('data-parent="ses_a1"'));
+
+    /* 13c. 页内导出与技能界面 */
+    const exportDlg = convo.raw.includes('id="dlgExport"') &&
+      convo.raw.includes('id="exportFormatMarkdown"') &&
+      convo.raw.includes('id="exportFormatJson"') &&
+      convo.raw.includes('id="exportSanitize"');
+    ckTrue('会话页有导出弹窗', exportDlg);
+    ckTrue('帮助里有页内命令', ['/new', '/sessions', '/timeline', '/subagents', '/parent', '/skills', '/export']
+      .every((name) => convo.raw.includes('>' + name + '<')));
+
+    upstream.state.lastRequest = null;
+    await request(port, 'GET', '/s/ses_a1/export.json?raw=1');
+    ck('原样导出请求 sanitize=false',
+      new URLSearchParams(upstream.state.lastRequest.query).get('sanitize'), 'false');
+    upstream.state.lastRequest = null;
+    await request(port, 'GET', '/s/ses_a1/export.json');
+    ck('默认脱敏请求 sanitize=true',
+      new URLSearchParams(upstream.state.lastRequest.query).get('sanitize'), 'true');
     ckTrue('会话页有引用补全容器', convo.raw.includes('id="mentions"'));
     ckTrue('运行中显示投递方式', convo.raw.includes('name="delivery"'));
     ckTrue('会话页有命令表单', convo.raw.includes('/s/ses_a1/command'));
 
-    const sent = await act('/s/ses_a1/send', { text: '你好，**世界**', delivery: 'queue', skill: 'sk1' });
+    const sent = await act('/s/ses_a1/send', { text: '你好 @sk1 ，**世界**', delivery: 'queue', skill: 'sk1' });
     ck('发送 303', sent.status, 303);
     ck('发送打到 prompt', upstream.state.lastRequest.path, '/api/session/ses_a1/prompt');
     const sentBody = JSON.parse(upstream.state.lastRequest.body);
-    ck('发送保留 Markdown 原文', sentBody.text, '你好，**世界**');
+    ck('发送保留 Markdown 原文', sentBody.text, '你好 @sk1 ，**世界**');
     ck('发送带投递方式', sentBody.delivery, 'queue');
     ck('发送带技能', sentBody.skills[0].id, 'sk1');
+    ck('技能带 UTF-16 偏移', JSON.stringify(sentBody.skills[0].mention), JSON.stringify({ start: 3, end: 7, text: '@sk1' }));
+
+    const noSkill = await act('/s/ses_a1/send', { text: '正文没提技能', skill: 'sk1' });
+    ck('未出现在正文的技能不发送', noSkill.status, 303);
+    const noSkillBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('未出现在正文时没有 skills 字段', noSkillBody.skills, undefined);
+
+    const skillWins = await act('/s/ses_a1/send', {
+      text: '看 @sk1 就好',
+      skill: 'sk1',
+      mentions: JSON.stringify([{ path: 'sk1', abs: '/proj/sk1' }]),
+    });
+    ck('技能优先发送 303', skillWins.status, 303);
+    const skillWinsBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('同名时只发技能', skillWinsBody.skills.length, 1);
+    ck('同名时不再进 files', skillWinsBody.files, undefined);
+
+    const beforeBadSkill = upstream.state.requests.length;
+    const badSkill = await act('/s/ses_a1/send', { text: 'x @bad skill', skill: 'bad/skill' });
+    ck('非法技能仍回会话页', badSkill.status, 303);
+    ckTrue('非法技能带错误提示', decodeURIComponent(badSkill.headers.location).includes('技能标识不合法'));
+    ck('非法技能不请求上游', upstream.state.requests.length, beforeBadSkill);
 
     // 输入区补全确认过的 @ 引用：服务端按 trim 后的正文计算偏移，合并进 files[]。
     const mentionSent = await act('/s/ses_a1/send', {

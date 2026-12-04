@@ -32,6 +32,8 @@ pub struct SessionPage {
     pub id: String,
     pub title: String,
     pub directory: String,
+    /// 父会话 ID；顶层会话为空。
+    pub parent: String,
     pub model: String,
     pub agent: String,
     pub created: String,
@@ -633,6 +635,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         id: row.id,
         title: row.title,
         directory: row.directory,
+        parent: info
+            .get("parentID")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         model: row.model,
         agent,
         created: rel_time(now, created_ms),

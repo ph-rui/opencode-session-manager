@@ -311,23 +311,37 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
         .map(|file| json!({ "uri": file.uri, "name": file.name }))
         .collect();
     files.extend(mentions);
-    if !files.is_empty() {
-        body["files"] = Value::Array(files);
-    }
     if !input.skills.is_empty() {
-        let mut skills: Vec<Value> = Vec::new();
+        let mut ids: Vec<String> = Vec::new();
         for skill in &input.skills {
             if !valid_skill_id(skill) {
                 return Err("技能标识不合法".to_string());
             }
-            if !skills.iter().any(|item| item.get("id").and_then(|v| v.as_str()) == Some(skill.as_str())) {
-                skills.push(json!({ "id": skill }));
+            if !ids.iter().any(|id| id == skill) {
+                ids.push(skill.clone());
             }
         }
-        if skills.len() > 20 {
+        if ids.len() > 20 {
             return Err("一次最多附加 20 个技能".to_string());
         }
-        body["skills"] = Value::Array(skills);
+        let skills = resolve_skills(text, &ids);
+        if !skills.is_empty() {
+            // 同名时技能优先：正文里的 `@id` 只进 skills[]，不再当文件引用发一次。
+            let texts: Vec<String> = skills
+                .iter()
+                .filter_map(|item| item["mention"]["text"].as_str().map(str::to_string))
+                .collect();
+            files.retain(|file| {
+                file["mention"]["text"]
+                    .as_str()
+                    .map(|text| !texts.iter().any(|t| t == text))
+                    .unwrap_or(true)
+            });
+            body["skills"] = Value::Array(skills);
+        }
+    }
+    if !files.is_empty() {
+        body["files"] = Value::Array(files);
     }
     if input.delivery == "steer" || input.delivery == "queue" {
         body["delivery"] = json!(input.delivery);
@@ -423,6 +437,55 @@ fn resolve_mentions(text: &str, raw: &str) -> Result<Vec<Value>, String> {
         u16_pos += ch.len_utf16() as u32;
     }
     Ok(out)
+}
+
+/// 把 `/skills` 面板选过的技能按正文里的 `@id` 转成上游 `skills[]` 条目。
+///
+/// 只认正文里仍然存在的 `@id`：选过之后把那段删掉就不再发送。`mention` 偏移是
+/// UTF-16 下标，与 JS 版 `resolveSkills` 一致；同名文件引用在调用方被跳过。
+fn resolve_skills(text: &str, ids: &[String]) -> Vec<Value> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    // 长 ID 优先，避免一个 ID 是另一个前缀时匹配错项。
+    let mut keys: Vec<&str> = ids.iter().map(String::as_str).collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()));
+
+    let mut out: Vec<Value> = Vec::new();
+    let mut u16_pos: u32 = 0;
+    for (byte, ch) in text.char_indices() {
+        if ch == '@' {
+            let after = byte + 1;
+            for id in &keys {
+                if !text[after..].starts_with(*id) {
+                    continue;
+                }
+                let tail = text[after + id.len()..].chars().next();
+                if !tail.map_or(true, mention_tail) {
+                    continue;
+                }
+                if out
+                    .iter()
+                    .any(|item| item.get("id").and_then(|v| v.as_str()) == Some(*id))
+                {
+                    break;
+                }
+                let start = u16_pos;
+                let end = start + 1 + id.encode_utf16().count() as u32;
+                out.push(json!({
+                    "id": id,
+                    "mention": {
+                        "start": start,
+                        "end": end,
+                        "text": format!("@{id}"),
+                    },
+                }));
+                break;
+            }
+        }
+        u16_pos += ch.len_utf16() as u32;
+    }
+    out
 }
 
 /// 路径后面允许紧跟的收尾字符，与 JS 版 `MENTION_TAIL` 一致。
@@ -566,6 +629,42 @@ mod tests {
         let out = resolve_mentions("🙂 @a.txt", raw).unwrap();
         assert_eq!(out[0]["mention"]["start"], 3);
         assert_eq!(out[0]["mention"]["end"], 9);
+    }
+
+    #[test]
+    fn resolves_selected_skills() {
+        let ids = vec!["sk1".to_string(), "sk2".to_string()];
+        let out = resolve_skills("先用 @sk1，再用 @sk2 收尾", &ids);
+        ck_skills(&out, &[("sk1", 3, 7), ("sk2", 11, 15)]);
+        // 重复出现只发一次。
+        let dup = resolve_skills("@sk1 和 @sk1", &ids);
+        ck_skills(&dup, &[("sk1", 0, 4)]);
+        // 没选过的、或后面紧跟正文的不认。
+        assert!(resolve_skills("@sk3", &ids).is_empty());
+        assert!(resolve_skills("@sk1x", &ids).is_empty());
+        // 没出现在正文里的选中技能不发送。
+        assert!(resolve_skills("正文没有引用", &ids).is_empty());
+    }
+
+    #[test]
+    fn skill_offsets_are_utf16() {
+        let ids = vec!["sk1".to_string()];
+        let out = resolve_skills("🙂 @sk1", &ids);
+        ck_skills(&out, &[("sk1", 3, 7)]);
+    }
+
+    fn ck_skills(out: &[Value], want: &[(&str, u32, u32)]) {
+        let got: Vec<(&str, u32, u32)> = out
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap_or(""),
+                    item["mention"]["start"].as_u64().unwrap() as u32,
+                    item["mention"]["end"].as_u64().unwrap() as u32,
+                )
+            })
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]

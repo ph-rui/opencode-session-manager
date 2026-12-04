@@ -83,16 +83,26 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 ↑/↓ 移动,Enter/Tab 或鼠标点击插入 `@相对路径 `。只有补全确认过的路径才会在发送时转成
 `files[]` 条目(`uri`、`name`、`mention{start,end,text}`),与上传附件合并;正文里删掉对应
 的 `@` 即取消,附件栏同步显示「@ 引用」。`mention` 偏移按 `trim()` 后的正文、以 UTF-16
-计算,与 JS 版一致。`@技能` 插入仍未实现。
+计算,与 JS 版一致。
+
+`/skills` 打开页内技能选择层,选中后把 `@技能ID ` 插到光标处,附件栏显示「技能」chip;
+正文里删掉对应的 `@` 即取消。发送时只把正文中仍存在的技能转成
+`skills:[{id,mention{start,end,text}}]`,`mention` 偏移按 UTF-16 计算;同一 ID 只发一次,
+同名文件引用不再重复计入 `files[]`。技能选择与草稿一样按会话留在内存里,发送或清空正文后
+作废,刷新后只保留草稿文字。
 
 命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;列表合并工程命令
 (`/api/command`,按目录缓存)与内置面板命令,同名以服务端为准,最多 12 条,↑↓ 移动、
 Enter/Tab 选中、Esc 只关面板不中断。服务端命令走本站 `/s/{id}/command`(multipart),
 附件与参数里的 `@` 引用合并进 `files[]` 后转给上游,成功后清空输入、附件与引用并原位刷新;
 面板命令复用页面已有表单与页面(`/new`、`/worktrees`、`/status`、
-`/mcps` 等)。输入历史按会话保留 50 条(内存,刷新即清),↑↓ 在首行/末行取用;
-`Ctrl+C` 清空输入与草稿,`Tab`/`Shift+Tab` 切智能体,`End` 在页面焦点下跳回最新,
-`/help` 打开键位说明。
+`/mcps` 等)。导航类命令在当前页完成:`/new` 复用新建弹窗;`/sessions` 从当前左栏行生成
+选择层;`/timeline` 列出当前页的用户消息并按 `data-created` 显示时刻,选中后滚到该条;
+`/subagents` 按 `parentID` 拉取子会话;`/parent` 按 `data-parent` 切回父会话;`/skills`
+打开技能选择层;`/export` 打开导出弹窗,可选 Markdown 或 JSON,JSON 默认脱敏,取消脱敏后
+以 `?raw=1` 取原始数据,下载文件名为安全标题加会话 ID。输入历史按会话保留 50 条
+(内存,刷新即清),↑↓ 在首行/末行取用;`Ctrl+C` 清空输入与草稿,`Tab`/`Shift+Tab`
+切智能体,`End` 在页面焦点下跳回最新,`/help` 打开键位说明。
 
 `/fork` 先列出「完整会话」与当前页的用户消息(新→旧),选中后把 `before` 随分叉请求发给
 上游;`/models` 先选模型,模型带推理档位时再选一档,最后一次性提交;`/agents` 从工具栏
@@ -284,12 +294,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 152 项纯逻辑单测
-(cd wasm && cargo test)                             # 15 项交互逻辑单测
+cargo test                                          # 154 项纯逻辑单测
+(cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 510 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 527 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 459 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 490 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -308,7 +318,8 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
 与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
-换页)、带附件的服务端命令(multipart)。标签排序用 CDP
+换页)、带附件的服务端命令(multipart)、页内导航(新建、切换会话、时间线定位、子会话、
+父会话)、技能插入与技能 chip、导出弹窗(Markdown / JSON)。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
 与「关闭其他标签」。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
 的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:
@@ -352,8 +363,6 @@ cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-c
   HTTP 级只覆盖真实事件流的透传(`e2e-stream`)。
 - `POST /__update` 未实跑:它会真的升级 `opencode` 并重启服务,验证留到需要真更新时人工执行。
 - 单元文件在上级目录 `systemd/`:默认单元跑 Rust/`49450`,另有 `opencode-session-manager-node.service` 跑 Node/`49451`。
-- 命令面板暂不做 `@技能` 插入（`@` 文件补全已对齐）。技能勾选原在 `#dlgCmd` 表单里,
-  脚本就位后该对话框不再有打开入口;`/skills` 只打开技能列表页,不往正文插 `@技能`。
 
 真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
 120 / 240 / 360 条时中位 6 / 8 / 11 ms,与 Node 版同量级。

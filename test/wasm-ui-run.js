@@ -141,7 +141,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="status ok" id="status">已连接</span>
 </form></header>
 <div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
-<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -150,7 +150,7 @@ ${SIDE_ROWS}
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1" data-created="1700000000000"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2" data-created="1700000060000"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
 </code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="inbox"><details class="ibdock" data-def="0">
@@ -211,6 +211,33 @@ ${SIDE_ROWS}
 <input type="search" id="pickFilter" class="pick-filter" placeholder="输入以过滤…" autocomplete="off">
 <div id="pickList" class="pick-list" role="listbox" aria-label="选项"></div>
 </dialog>
+<dialog id="dlgExport" class="dlg" aria-label="导出会话">
+<div class="dlgform">
+<h3>导出会话</h3>
+<div class="fldrow" id="exportFormats">
+<label class="chkfld"><input type="radio" name="exportFormat" id="exportFormatMarkdown" value="markdown" checked><span>Markdown（转录）</span></label>
+<label class="chkfld"><input type="radio" name="exportFormat" id="exportFormatJson" value="json"><span>JSON（原始数据）</span></label>
+</div>
+<label class="chkfld" id="exportSanitizeRow"><input type="checkbox" id="exportSanitize" checked><span>脱敏（隐藏标题、目录与 metadata）</span></label>
+<p class="dlghint" id="exportHint">下载为 Markdown 转录（用户 + 助手正文 + 工具摘要，不含思考）。</p>
+<p class="dlgerr" id="exportErr" hidden></p>
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="button" class="chip primary" id="exportOk">导出</button>
+</div>
+</div>
+</dialog>
+<dialog id="dlgNew" class="dlg"><div class="dlgform">
+<h3>新建会话</h3>
+<div class="fld"><span>工程目录</span><div class="dirrow"><input id="newDir" list="dirList" placeholder="/绝对/路径" autocomplete="off"><button type="button" class="chip" id="newBrowse">浏览…</button></div></div>
+<label class="chkfld"><input type="checkbox" id="newWt"><span>在 worktree 中新建</span></label>
+<div class="fldrow" id="newWtRow" hidden><label class="fld"><span>worktree 名字</span><div class="wtname"><input id="newWtName" placeholder="留空 = 随机" autocomplete="off"><button type="button" class="chip" id="newWtGen">生成</button></div></label></div>
+<p class="dlghint" id="newWtHint" hidden>会另建一个工作树。</p>
+<label class="fld"><span>标题（可空）</span><input id="newTitle" placeholder="留空则由 OpenCode 命名" autocomplete="off"></label>
+<div class="fldrow"><label class="fld"><span>智能体</span><select id="newAgent"><option value="">默认</option></select></label><label class="fld"><span>模型</span><select id="newModel"><option value="">默认</option></select></label><label class="fld" id="newVariantWrap" hidden><span>变体</span><select id="newVariant"><option value="">默认</option></select></label></div>
+<p class="dlgerr" id="newErr" hidden></p>
+<div class="dlgacts"><button type="button" class="chip" data-close>取消</button><button type="button" class="chip primary" id="newOk">创建</button></div>
+</div></dialog>
 <dialog id="dlgImage" class="dlgimage" aria-label="图片预览">
 <div class="imgview">
 <div class="imgview-bar"><span id="imgViewName" class="imgview-name"></span><button type="button" class="chip" id="imgViewClose">关闭</button></div>
@@ -351,6 +378,8 @@ function serveFixture() {
   let ctrlRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
+  // 导出弹窗请求记录：格式、查询参数与是否真的走到下载接口。
+  let exportRequests = [];
   let dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
@@ -641,6 +670,33 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/cmd' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(cmdRequests));
+      }
+      if (url.pathname === '/debug/export' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify(exportRequests));
+      }
+      if (url.pathname === '/api/session' && url.searchParams.get('parentID') === 'ses_test') {
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          data: [{
+            id: 'ses_1',
+            parentID: 'ses_test',
+            title: '子会话甲',
+            location: { directory: '/tmp/proj/sub' },
+            time: { created: 1700000000000, updated: 1700000060000 },
+          }],
+        }));
+      }
+      if (url.pathname === '/api/skill' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          data: [{ id: 'sk_demo', name: '演示技能', description: '技能说明' }],
+        }));
+      }
+      if (url.pathname === '/s/ses_test/export.md') {
+        exportRequests.push({ format: 'md', query: url.search });
+        return ok('text/markdown; charset=utf-8', '# 会话导出\n\n正文');
+      }
+      if (url.pathname === '/s/ses_test/export.json') {
+        exportRequests.push({ format: 'json', query: url.search });
+        return ok('application/json; charset=utf-8', JSON.stringify({ data: { info: { id: 'ses_test' }, messages: [] } }));
       }
       if (url.pathname === '/api/command' && req.method === 'GET') {
         // 慢 300ms：验证面板等待工程命令时仍能输入，且先显示内置命令。
@@ -2177,6 +2233,122 @@ async function startChrome() {
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
     ckTrue('再切一次恢复折叠', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.explore === '1'`, 4000));
     await sleep(400);
+
+    /* 10i-c. 页内导航（/new、/sessions、/timeline、/subagents、/parent） */
+    const pressEnter = () => evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+    const clearExport = () => evalv(`fetch('/debug/export').then(() => true)`);
+
+    await typeIn('/new', 4);
+    await pressEnter();
+    await sleep(150);
+    ck('打开新建会话弹窗', await evalv(`document.getElementById('dlgNew').open`), true);
+    await evalv(`document.getElementById('dlgNew').close()`);
+
+    await typeIn('/sessions', 9);
+    await pressEnter();
+    await sleep(150);
+    ck('打开会话切换弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '切换会话');
+    ck('会话弹层列出左栏会话', (await pickList()).length, 40);
+    await evalv(`(() => { const f = document.querySelector('#pickFilter'); f.value = '切换目标'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ck('会话弹层可按标题过滤', (await pickList()).length, 13);
+    await pickKey('Enter');
+    ckTrue('选中会话后同文档切换', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id === 'ses_1'`, 4000));
+
+    await open(base + '/s/ses_test');
+    await sleep(400);
+    await typeIn('/timeline', 9);
+    await pressEnter();
+    await sleep(150);
+    ck('打开时间线弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '时间线');
+    const timelineList = await pickList();
+    ck('时间线只列用户消息且最新在前', timelineList.length, 2);
+    ckTrue('时间线首项是最新用户消息', timelineList[0].includes('第二条用户消息'));
+    await pickKey('ArrowDown');
+    await pickKey('Enter');
+    await sleep(150);
+    const jumpOk = await evalv(`(() => {
+      const b = document.querySelector('#messages');
+      const el = document.getElementById('msg_u1');
+      const want = Math.round(b.scrollTop + el.getBoundingClientRect().top - b.getBoundingClientRect().top);
+      return Math.abs(b.scrollTop - want) <= 2;
+    })()`);
+    ck('时间线滚到目标消息', jumpOk, true);
+    ck('时间线选中后关闭弹层', await evalv(`document.querySelector('#dlgPick').open`), false);
+
+    await typeIn('/subagents', 10);
+    await pressEnter();
+    await sleep(500);
+    ck('打开子会话弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '子会话');
+    ckTrue('子会话弹层显示标题', (await pickList())[0].includes('子会话甲'));
+    await pickKey('Enter');
+    ckTrue('选中子会话后同文档切换', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id === 'ses_1'`, 4000));
+
+    await open(base + '/s/ses_test');
+    await sleep(400);
+    await typeIn('/parent', 7);
+    await pressEnter();
+    await sleep(120);
+    ckTrue('顶层会话提示回到父会话失败', await evalv(`document.querySelector('#toast').textContent.includes('当前是顶层会话')`));
+    await evalv(`document.querySelector('#ocsSession').dataset.parent = 'ses_2'`);
+    await typeIn('/parent', 7);
+    await pressEnter();
+    ckTrue('父会话存在时页内回到父会话', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id === 'ses_2'`, 4000));
+
+    /* 10i-d. 导出弹窗 */
+    await open(base + '/s/ses_test');
+    await sleep(400);
+    await clearExport();
+    await typeIn('/export', 7);
+    await pressEnter();
+    await sleep(150);
+    ck('打开导出弹窗', await evalv(`document.getElementById('dlgExport').open`), true);
+    ck('Markdown 时隐藏脱敏项', await evalv(`document.getElementById('exportSanitizeRow').hidden`), true);
+    await evalv(`document.getElementById('exportOk').click()`);
+    ckTrue('Markdown 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.includes('已导出')`, 3000));
+    ck('导出成功后关闭弹窗', await evalv(`document.getElementById('dlgExport').open`), false);
+
+    await typeIn('/export', 7);
+    await pressEnter();
+    await sleep(150);
+    await evalv(`(() => { const j = document.getElementById('exportFormatJson'); j.checked = true; j.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    ck('JSON 时显示脱敏项', await evalv(`document.getElementById('exportSanitizeRow').hidden`), false);
+    await evalv(`(() => { const s = document.getElementById('exportSanitize'); s.checked = false; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await evalv(`document.getElementById('exportOk').click()`);
+    ckTrue('JSON 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.includes('已导出')`, 3000));
+    const exported = await (await fetch(base + '/debug/export')).json();
+    ck('先导出 Markdown', exported[0] && exported[0].format, 'md');
+    ck('JSON 原样导出带 raw=1', exported[1] && exported[1].format + '|' + exported[1].query, 'json|?raw=1');
+
+    /* 10i-e. /skills 插入、去重与发送载荷 */
+    await open(base + '/s/ses_test');
+    await sleep(400);
+    await typeIn('/skills', 7);
+    await pressEnter();
+    await sleep(400);
+    ck('打开技能弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '选择技能');
+    ckTrue('技能弹层按目录拉取', (await pickList())[0].includes('演示技能'));
+    await pickKey('Enter');
+    await sleep(120);
+    ck('技能插入到正文', await evalv(`document.querySelector('#input').value`), '@sk_demo ');
+    ckTrue('正文里有技能 chip', await evalv(`(() => { const c = document.querySelector('#attachList .achip.ref.skill'); return !!(c && c.textContent.includes('演示技能')); })()`));
+
+    await typeIn('/skills', 7);
+    await pressEnter();
+    await sleep(400);
+    await pickKey('Enter');
+    await sleep(120);
+    ck('重新选择仍插入一个技能', await evalv(`document.querySelector('#input').value`), '@sk_demo ');
+    ck('正文里仍只有一个技能 chip', await evalv(`document.querySelectorAll('#attachList .achip.ref.skill').length`), 1);
+
+    // 删掉正文里的 @技能 后 chip 跟着消失；发送时也不该再带技能。
+    await evalv(`(() => { const i = document.querySelector('#input'); i.value = '没有技能了'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    ck('删掉 @技能 后 chip 消失', await evalv(`document.querySelectorAll('#attachList .achip.ref.skill').length`), 0);
+    await evalv(`(() => { const i = document.querySelector('#input'); i.value = '@sk_demo '; i.setSelectionRange(10, 10); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+
+    await pressEnter();
+    await sleep(900);
+    const sends = await (await fetch(base + '/debug/sends')).json();
+    ckTrue('发送请求带技能字段', sends.body.includes('name="skill"') && sends.body.includes('sk_demo'));
 
     // 服务端命令：走本站命令接口（multipart），成功后清空输入并提示。
     await typeIn('/review 重点', 10);
