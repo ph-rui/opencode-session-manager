@@ -78,6 +78,87 @@ pub fn anchor_scroll_top(current: f64, anchor_delta: f64, anchor_offset: f64) ->
     (current + anchor_delta - anchor_offset).max(0.0)
 }
 
+/// 输入框里正在补全的 `@token`：替换区间是 UTF-16 下标。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MentionToken {
+    pub start: u32,
+    pub end: u32,
+    pub query: String,
+}
+
+/// 光标前最后一个 `@token`。`@` 只在行首或空白后成为新 token；
+/// 查询里出现空白或超过 200 字符就不再补全（与 JS 版 `mentionQuery` 一致）。
+pub fn mention_token(value: &str, caret: u32) -> Option<MentionToken> {
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let end = (caret as usize).min(units.len());
+    let before = String::from_utf16_lossy(&units[..end]);
+    let at = before.rfind('@')?;
+    if !before[..at].chars().last().map_or(true, char::is_whitespace) {
+        return None;
+    }
+    let query = &before[at + 1..];
+    if query.encode_utf16().count() > 200 || query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let start = before[..at].encode_utf16().count() as u32;
+    Some(MentionToken {
+        start,
+        end: end as u32,
+        query: query.to_string(),
+    })
+}
+
+/// 把 `[start, end)` 换成本次选中的 `@路径 `，返回新正文与光标位置。
+pub fn mention_insert(value: &str, start: u32, end: u32, path: &str) -> (String, u32) {
+    let mut units: Vec<u16> = value.encode_utf16().collect();
+    let len = units.len();
+    let a = (start as usize).min(len);
+    let b = (end as usize).min(len).max(a);
+    let inserted: Vec<u16> = format!("@{path} ").encode_utf16().collect();
+    let n = inserted.len();
+    units.splice(a..b, inserted);
+    (String::from_utf16_lossy(&units), (a + n) as u32)
+}
+
+/// 正文里仍然存在的已确认引用，按首次出现顺序返回路径。
+pub fn mention_refs(text: &str, hits: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let mut keys: Vec<&String> = hits.keys().collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()));
+    let mut out: Vec<String> = Vec::new();
+    for (byte, ch) in text.char_indices() {
+        if ch != '@' {
+            continue;
+        }
+        let after = byte + 1;
+        for key in &keys {
+            if !text[after..].starts_with(key.as_str()) {
+                continue;
+            }
+            let tail = text[after + key.len()..].chars().next();
+            if !tail.map_or(true, mention_tail) {
+                continue;
+            }
+            // 与 JS 版一致：正文出现几次就记几次，chip 也按出现次数显示。
+            out.push((*key).clone());
+            break;
+        }
+    }
+    out
+}
+
+/// 路径后允许紧跟的收尾字符，与 JS 版 `MENTION_TAIL` 一致。
+fn mention_tail(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '，' | '。' | ',' | '.' | '、' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']'
+                | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '*'
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,5 +456,55 @@ mod tab_tests {
     #[test]
     fn html_escape_blocks_markup() {
         assert_eq!(escape_html("<b>\"x\"&'</b>"), "&lt;b&gt;&quot;x&quot;&amp;&#39;&lt;/b&gt;");
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn token_only_starts_after_space() {
+        assert_eq!(
+            mention_token("hi @src", 7),
+            Some(MentionToken { start: 3, end: 7, query: "src".into() })
+        );
+        assert_eq!(
+            mention_token("@", 1),
+            Some(MentionToken { start: 0, end: 1, query: String::new() })
+        );
+        assert!(mention_token("a@b", 3).is_none());
+        assert!(mention_token("@a b", 4).is_none());
+        assert!(mention_token("x @ab y", 5).is_some());
+        let long = format!("@{}", "x".repeat(201));
+        assert!(mention_token(&long, 202).is_none());
+    }
+
+    #[test]
+    fn insert_replaces_the_token() {
+        let (text, caret) = mention_insert("看 @sr 再说", 2, 5, "src/a.txt");
+        assert_eq!(text, "看 @src/a.txt  再说");
+        assert_eq!(caret, 13);
+        let (text, caret) = mention_insert("🙂 @a", 3, 5, "a.txt");
+        assert_eq!(text, "🙂 @a.txt ");
+        assert_eq!(caret, 10);
+    }
+
+    #[test]
+    fn refs_follow_text_and_tail() {
+        let mut hits = BTreeMap::new();
+        hits.insert("src/a.txt".to_string(), "/p/src/a.txt".to_string());
+        hits.insert("b".to_string(), "/p/b".to_string());
+        assert_eq!(
+            mention_refs("@src/a.txt，然后 @b", &hits),
+            vec!["src/a.txt".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            mention_refs("@b 和 @b", &hits),
+            vec!["b".to_string(), "b".to_string()]
+        );
+        assert!(mention_refs("@src/a.txtx", &hits).is_empty());
+        assert!(mention_refs("@other", &hits).is_empty());
     }
 }

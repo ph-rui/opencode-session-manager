@@ -7,7 +7,7 @@ mod logic;
 mod newdlg;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
@@ -52,6 +52,16 @@ thread_local! {
     static CMD_RANGE: Cell<Option<(u32, u32)>> = Cell::new(None);
     static CMD_OPEN: Cell<bool> = Cell::new(false);
     static CMD_FORCE: Cell<bool> = Cell::new(false);
+    /// `@` 文件补全：当前列表、高亮下标、替换区间、开关、确认过的路径与防抖句柄。
+    static MENTION_ITEMS: RefCell<Vec<MentionItem>> = RefCell::new(Vec::new());
+    static MENTION_AT: Cell<usize> = Cell::new(0);
+    static MENTION_RANGE: Cell<Option<(u32, u32)>> = Cell::new(None);
+    static MENTION_OPEN: Cell<bool> = Cell::new(false);
+    static MENTION_HITS: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new());
+    static MENTION_SEQ: Cell<u32> = Cell::new(0);
+    static MENTION_TIMER: Cell<i32> = Cell::new(0);
+    /// `@` 补全的防抖回调：随页面创建一次，定时器只换句柄，避免每次按键泄漏闭包。
+    static MENTION_CB: RefCell<Option<Closure<dyn FnMut()>>> = RefCell::new(None);
     /// 工程命令按目录缓存；同一目录只向上游拉一次。
     static CMD_SERVER: RefCell<HashMap<String, Vec<CmdItem>>> = RefCell::new(HashMap::new());
     /// 输入历史按会话存在内存里（旧版同档：刷新即清）。
@@ -77,6 +87,13 @@ struct CmdItem {
     name: String,
     description: String,
     panel: bool,
+}
+
+#[derive(Clone)]
+struct MentionItem {
+    path: String,
+    kind: String,
+    abs: String,
 }
 
 impl CmdItem {
@@ -425,6 +442,19 @@ fn unmount(win: &Window) {
     CMD_OPEN.with(|c| c.set(false));
     CMD_ITEMS.with(|i| i.borrow_mut().clear());
     CMD_RANGE.with(|r| r.set(None));
+    // @ 引用只在本页的输入过程里有效：换会话后旧路径不能继续生效。
+    MENTION_OPEN.with(|c| c.set(false));
+    MENTION_ITEMS.with(|i| i.borrow_mut().clear());
+    MENTION_RANGE.with(|r| r.set(None));
+    MENTION_HITS.with(|h| h.borrow_mut().clear());
+    let timer = MENTION_TIMER.with(|t| {
+        let old = t.get();
+        t.set(0);
+        old
+    });
+    if timer != 0 {
+        let _ = win.clear_timeout_with_handle(timer);
+    }
     HIST_AT.with(|a| a.set(-1));
     HIST_DRAFT.with(|d| d.borrow_mut().clear());
     LIVE.with(|l| *l.borrow_mut() = None);
@@ -561,6 +591,7 @@ pub fn start() -> Result<(), JsValue> {
     let doc = win
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
+    setup_mention_debounce(&win, &doc);
     // document 级委托：body 随标签切换整份替换，监听仍有效。
     setup_code_copy(&doc)?;
     if doc.get_element_by_id("chat-shell").is_none() {
@@ -3593,6 +3624,319 @@ fn accept_command(win: &Window, doc: &Document, idx: usize) {
     }
 }
 
+/// `@` 文件补全：关闭弹层并清掉当前列表（确认过的路径仍保留在 MENTION_HITS）。
+fn close_mentions(doc: &Document) {
+    if let Some(box_el) = doc.get_element_by_id("mentions") {
+        let _ = box_el.set_attribute("hidden", "");
+        let _ = box_el.set_inner_html("");
+    }
+    MENTION_OPEN.with(|c| c.set(false));
+    MENTION_ITEMS.with(|i| i.borrow_mut().clear());
+    MENTION_AT.with(|c| c.set(0));
+    MENTION_RANGE.with(|r| r.set(None));
+}
+
+fn mentions_visible(doc: &Document) -> bool {
+    doc.get_element_by_id("mentions")
+        .map(|el| !el.has_attribute("hidden"))
+        .unwrap_or(false)
+}
+
+fn mention_split_path(path: &str) -> (&str, &str) {
+    match path.rsplit_once('/') {
+        Some((dir, name)) => (&path[..dir.len() + 1], name),
+        None => ("", path),
+    }
+}
+
+fn render_mentions(doc: &Document) {
+    let Some(box_el) = doc.get_element_by_id("mentions") else {
+        return;
+    };
+    let items = MENTION_ITEMS.with(|i| i.borrow().clone());
+    if items.is_empty() {
+        let _ = box_el.set_inner_html("<div class=\"mention-empty\">没有匹配的文件</div>");
+        let _ = box_el.remove_attribute("hidden");
+        return;
+    }
+    let at = MENTION_AT.with(|c| c.get());
+    let mut html = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let (dir, name) = mention_split_path(&item.path);
+        html.push_str(&format!(
+            "<div class=\"mention-item{}\" role=\"option\" data-i=\"{i}\">\
+             <span class=\"mi-path\"><span class=\"mi-dir\">{}</span><span class=\"mi-name\">{}</span></span>{}</div>",
+            if i == at { " active" } else { "" },
+            escape_html(dir),
+            escape_html(name),
+            if item.kind == "directory" {
+                "<span class=\"mi-dir\">目录</span>"
+            } else {
+                ""
+            }
+        ));
+    }
+    let _ = box_el.set_inner_html(&html);
+    let _ = box_el.remove_attribute("hidden");
+    if let Ok(Some(active)) = box_el.query_selector(".mention-item.active") {
+        active.scroll_into_view_with_bool(false);
+    }
+}
+
+fn join_dir(dir: &str, rel: &str) -> String {
+    format!(
+        "{}/{}",
+        dir.trim_end_matches('/'),
+        rel.trim_start_matches('/')
+    )
+}
+
+/// 拉取 `/api/fs/find` 并按当前 token 重画。请求序号与光标位置都会复核，
+/// 连续输入时只有最后一次结果落地。
+fn open_mentions(win: &Window, doc: &Document) {
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        close_mentions(doc);
+        return;
+    };
+    let value = input.value();
+    let caret = input
+        .selection_start()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| utf16_len(&value));
+    let Some(token) = logic::mention_token(&value, caret) else {
+        close_mentions(doc);
+        return;
+    };
+    let dir = current_dir(doc);
+    let seq = MENTION_SEQ.with(|s| {
+        let next = s.get() + 1;
+        s.set(next);
+        next
+    });
+    let mut url = format!(
+        "/api/fs/find?query={}&type=file&limit=12",
+        encode_component(&token.query)
+    );
+    if !dir.is_empty() {
+        url.push_str("&location%5Bdirectory%5D=");
+        url.push_str(&encode_component(&dir));
+    }
+    let win = win.clone();
+    let doc = doc.clone();
+    let gen = epoch();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Some((200, body)) = fetch_get(&win, &url).await else {
+            if MENTION_SEQ.with(|s| s.get()) == seq {
+                close_mentions(&doc);
+            }
+            return;
+        };
+        if epoch() != gen || MENTION_SEQ.with(|s| s.get()) != seq {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            close_mentions(&doc);
+            return;
+        };
+        let location_dir = value
+            .get("location")
+            .and_then(|l| l.get("directory"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| current_dir(&doc));
+        let mut items = Vec::new();
+        if let Some(data) = value.get("data").and_then(|v| v.as_array()) {
+            for entry in data {
+                let Some(path) = entry.get("path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let kind = entry
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("file");
+                items.push(MentionItem {
+                    path: path.to_string(),
+                    kind: kind.to_string(),
+                    abs: join_dir(&location_dir, path),
+                });
+            }
+        }
+        // 等待期间又敲了键：token 起点变了就不覆盖新结果。
+        let Some(input) = doc
+            .get_element_by_id("input")
+            .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+        else {
+            return;
+        };
+        let value = input.value();
+        let caret = input
+            .selection_start()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| utf16_len(&value));
+        let Some(now) = logic::mention_token(&value, caret) else {
+            close_mentions(&doc);
+            return;
+        };
+        if now.start != token.start {
+            return;
+        }
+        MENTION_ITEMS.with(|i| *i.borrow_mut() = items);
+        MENTION_AT.with(|c| c.set(0));
+        MENTION_RANGE.with(|r| r.set(Some((now.start, now.end))));
+        MENTION_OPEN.with(|c| c.set(true));
+        render_mentions(&doc);
+    });
+}
+
+fn schedule_mentions(win: &Window) {
+    let Some(cb) = MENTION_CB.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|cb| cb.as_ref().unchecked_ref::<js_sys::Function>().clone())
+    }) else {
+        return;
+    };
+    let old = MENTION_TIMER.with(|t| {
+        let old = t.get();
+        t.set(0);
+        old
+    });
+    if old != 0 {
+        win.clear_timeout_with_handle(old);
+    }
+    if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(&cb, 120) {
+        MENTION_TIMER.with(|t| t.set(handle));
+    }
+}
+
+/// 一次性建立防抖闭包；`start()` 在每个页面只调用一次。
+fn setup_mention_debounce(win: &Window, doc: &Document) {
+    let win = win.clone();
+    let doc = doc.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        open_mentions(&win, &doc);
+    });
+    MENTION_CB.with(|c| *c.borrow_mut() = Some(cb));
+}
+
+fn accept_mention(win: &Window, doc: &Document, idx: usize) {
+    let items = MENTION_ITEMS.with(|i| i.borrow().clone());
+    let Some(item) = items.get(idx) else {
+        close_mentions(doc);
+        return;
+    };
+    let Some((start, end)) = MENTION_RANGE.with(|r| r.get()) else {
+        close_mentions(doc);
+        return;
+    };
+    let Some(input) = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        close_mentions(doc);
+        return;
+    };
+    let (next, caret) = logic::mention_insert(&input.value(), start, end, &item.path);
+    input.set_value(&next);
+    let _ = input.set_selection_range(caret, caret);
+    resize_input(&input);
+    MENTION_HITS.with(|h| {
+        h.borrow_mut()
+            .insert(item.path.clone(), item.abs.clone());
+    });
+    close_mentions(doc);
+    let _ = input.focus();
+    let session = current_session(doc);
+    if !session.is_empty() {
+        save_draft(win, &session, &next);
+    }
+    repaint_attach(doc);
+}
+
+/// 补全列表开着时抢过方向键/Enter/Tab/Esc；返回 true 表示已消费。
+fn mention_key(ev: &KeyboardEvent, win: &Window, doc: &Document) -> bool {
+    if !mentions_visible(doc) {
+        return false;
+    }
+    let items = MENTION_ITEMS.with(|i| i.borrow().clone());
+    if items.is_empty() {
+        return false;
+    }
+    let n = items.len();
+    match ev.key().as_str() {
+        "ArrowDown" => {
+            MENTION_AT.with(|a| a.set((a.get() + 1) % n));
+            render_mentions(doc);
+            true
+        }
+        "ArrowUp" => {
+            MENTION_AT.with(|a| a.set((a.get() + n - 1) % n));
+            render_mentions(doc);
+            true
+        }
+        "Enter" | "Tab" => {
+            ev.prevent_default();
+            let at = MENTION_AT.with(|a| a.get());
+            accept_mention(win, doc, at);
+            true
+        }
+        "Escape" => {
+            ev.prevent_default();
+            close_mentions(doc);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 附件栏里补画「@ 引用」chip（文件附件仍由 `paint_attach` 负责）。
+fn repaint_attach(doc: &Document) {
+    let Some(form) = doc.get_element_by_id("sendform") else {
+        return;
+    };
+    let Some(list) = doc.get_element_by_id("attachList") else {
+        return;
+    };
+    let Some(input) = form
+        .query_selector("input[type=file]")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    paint_attach(doc, &list, &input, 0);
+}
+
+/// 把正文里仍存在的已确认引用写进隐藏字段 `mentions`，供服务端转成 files[]。
+fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option<Element> {
+    let hits = MENTION_HITS.with(|h| h.borrow().clone());
+    let refs = logic::mention_refs(text, &hits);
+    if refs.is_empty() {
+        return None;
+    }
+    let items: Vec<serde_json::Value> = refs
+        .iter()
+        .filter_map(|path| {
+            hits.get(path)
+                .map(|abs| serde_json::json!({ "path": path, "abs": abs }))
+        })
+        .collect();
+    let json = serde_json::to_string(&items).ok()?;
+    let el = doc.create_element("input").ok()?;
+    let _ = el.set_attribute("type", "hidden");
+    let _ = el.set_attribute("name", "mentions");
+    let _ = el.set_attribute("value", &json);
+    form.append_child(&el).ok()?;
+    Some(el)
+}
+
 /// 这条命令能否按 Enter 直接执行（只在行里没有其他正文时）。
 fn command_should_execute(doc: &Document, idx: usize, require_unambiguous: bool) -> bool {
     let items = CMD_ITEMS.with(|i| i.borrow().clone());
@@ -3668,6 +4012,8 @@ fn clear_input(win: &Window, doc: &Document, session: &str) {
     HIST_AT.with(|a| a.set(-1));
     HIST_DRAFT.with(|d| d.borrow_mut().clear());
     close_commands(doc);
+    close_mentions(doc);
+    repaint_attach(doc);
     if let Ok(ev) = Event::new("ocs-disarm") {
         let _ = win.dispatch_event(&ev);
     }
@@ -4615,6 +4961,7 @@ fn restore_send(
     let _ = input.set_selection_range(end, end);
     let _ = input.focus();
     save_draft(win, session, raw);
+    repaint_attach(doc);
 }
 
 /// 发送正文：先清输入框、画待发送气泡，再在后台提交整份表单。
@@ -4644,9 +4991,20 @@ fn send_message(
         return;
     }
     let action = form.get_attribute("action").unwrap_or_default();
-    let Ok(data) = web_sys::FormData::new_with_form(form) else {
-        return;
+    // FormData 是快照：隐藏字段挂上取完就摘掉，失败回填时表单保持原样。
+    let mention_field = attach_mentions(doc, form, &raw);
+    let data = match web_sys::FormData::new_with_form(form) {
+        Ok(data) => data,
+        Err(_) => {
+            if let Some(el) = mention_field {
+                el.remove();
+            }
+            return;
+        }
     };
+    if let Some(el) = mention_field {
+        el.remove();
+    }
     busy.set(true);
     let pending = append_pending(doc, &raw, file_count);
     clear_input(win, doc, session);
@@ -4687,6 +5045,9 @@ fn send_message(
             return;
         }
         clear_attachments(&doc);
+        // 正文已消费：未确认的引用记录也作废，避免之后重打同一段文字又悄悄带上文件。
+        MENTION_HITS.with(|h| h.borrow_mut().clear());
+        repaint_attach(&doc);
         let queued = ok
             .as_deref()
             .map(|text| text.starts_with("已排队"))
@@ -4792,6 +5153,12 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 let _ = win.dispatch_event(&ev);
             }
             open_commands(&win, &doc, false);
+            if commands_visible(&doc) {
+                close_mentions(&doc);
+            } else {
+                schedule_mentions(&win);
+            }
+            repaint_attach(&doc);
         })
     };
     input.add_event_listener_with_callback("input", grow.as_ref().unchecked_ref())?;
@@ -4824,6 +5191,9 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             if command_key(&ev, &win, &doc, &session) {
                 return;
             }
+            if mention_key(&ev, &win, &doc) {
+                return;
+            }
             if history_key(&input, &session, &ev) {
                 return;
             }
@@ -4850,6 +5220,30 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
     };
     input.add_event_listener_with_callback("keydown", keys.as_ref().unchecked_ref())?;
     keys.forget();
+
+    // 鼠标选择补全项：mousedown 里 preventDefault，焦点不离开输入框。
+    if let Some(box_el) = doc.get_element_by_id("mentions") {
+        let win = win.clone();
+        let doc = doc.clone();
+        let pick = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+                return;
+            };
+            let Some(item) = target.closest(".mention-item").ok().flatten() else {
+                return;
+            };
+            let Some(idx) = item
+                .get_attribute("data-i")
+                .and_then(|v| v.parse::<usize>().ok())
+            else {
+                return;
+            };
+            ev.prevent_default();
+            accept_mention(&win, &doc, idx);
+        });
+        box_el.add_event_listener_with_callback("mousedown", pick.as_ref().unchecked_ref())?;
+        pick.forget();
+    }
 
     // 正文就是一条已知命令时走命令通道；带附件则拒绝，避免静默丢文件。
     if let Some(form) = input
@@ -4882,9 +5276,12 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 send_message(&win, &doc, &session, &form_el, &input, &send_busy);
                 return;
             };
-            let has_files = doc
-                .get_element_by_id("attachList")
-                .map(|list| list.child_element_count() > 0)
+            let has_files = form_el
+                .query_selector("input[type=file]")
+                .ok()
+                .flatten()
+                .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+                .map(|el| !collect_files(&el).is_empty())
                 .unwrap_or(false);
             if has_files {
                 ev.prevent_default();
@@ -7482,9 +7879,23 @@ fn append_files(
     paint_attach(doc, list, input, skipped);
 }
 
-fn paint_attach(_doc: &Document, list: &Element, input: &HtmlInputElement, skipped: usize) {
+fn paint_attach(doc: &Document, list: &Element, input: &HtmlInputElement, skipped: usize) {
     let files = collect_files(input);
     let mut html = String::new();
+    // 正文中确认过的 @ 引用与文件附件同一排显示；删掉正文里的 @ 即消失。
+    let text = doc
+        .get_element_by_id("input")
+        .and_then(|el| el.dyn_into::<HtmlTextAreaElement>().ok())
+        .map(|el| el.value())
+        .unwrap_or_default();
+    let refs = MENTION_HITS.with(|h| logic::mention_refs(&text, &h.borrow()));
+    for path in refs {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        html.push_str(&format!(
+            "<span class=\"achip ref\" title=\"正文里的 @ 引用,发送时会作为文件一起带上(删掉正文里的那个 @ 即取消)\"><span class=\"aname\">{}</span><span class=\"asize\">@ 引用</span></span>",
+            escape_html(&name)
+        ));
+    }
     let mut keep = std::collections::HashSet::new();
     for (index, file) in files.iter().enumerate() {
         let name = file.name();

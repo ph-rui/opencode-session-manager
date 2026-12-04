@@ -19,6 +19,10 @@ const FILE_MAX: usize = 20 * 1024 * 1024;
 const FILE_COUNT: usize = 10;
 const TEXT_MAX: usize = 100_000;
 const NAME_MAX: usize = 64;
+/// 一次消息里最多带多少个 `@` 文件引用。
+const MENTION_COUNT: usize = 20;
+const MENTION_PATH_MAX: usize = 200;
+const MENTION_ABS_MAX: usize = 4096;
 
 #[derive(Default)]
 struct Input {
@@ -29,6 +33,8 @@ struct Input {
     args: String,
     skills: Vec<String>,
     files: Vec<SavedFile>,
+    /// 输入区补全确认过的 `@` 引用，JSON 数组 `[{path, abs}]`；未确认的不在这里。
+    mentions: String,
     next: String,
 }
 
@@ -172,6 +178,7 @@ async fn read_urlencoded(req: Request<Body>) -> Result<Input, InputError> {
             .filter(|value| !value.is_empty())
             .collect(),
         files: Vec::new(),
+        mentions: forms::field(&pairs, "mentions").unwrap_or("").to_string(),
         next: forms::field(&pairs, "next").unwrap_or("").to_string(),
     })
 }
@@ -227,6 +234,7 @@ async fn read_multipart(
             "delivery" => input.delivery = String::from_utf8_lossy(&data).into_owned(),
             "name" => input.name = String::from_utf8_lossy(&data).into_owned(),
             "args" => input.args = String::from_utf8_lossy(&data).into_owned(),
+            "mentions" => input.mentions = String::from_utf8_lossy(&data).into_owned(),
             "skill" => {
                 let value = String::from_utf8_lossy(&data).trim().to_string();
                 if !value.is_empty() {
@@ -296,12 +304,14 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
         return Err("正文过长".to_string());
     }
     let mut body = json!({ "text": text });
-    if !input.files.is_empty() {
-        let files: Vec<Value> = input
-            .files
-            .iter()
-            .map(|file| json!({ "uri": file.uri, "name": file.name }))
-            .collect();
+    let mentions = resolve_mentions(text, &input.mentions)?;
+    let mut files: Vec<Value> = input
+        .files
+        .iter()
+        .map(|file| json!({ "uri": file.uri, "name": file.name }))
+        .collect();
+    files.extend(mentions);
+    if !files.is_empty() {
         body["files"] = Value::Array(files);
     }
     if !input.skills.is_empty() {
@@ -345,6 +355,96 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
         Err(UpstreamError::Status(409, _)) => Err("会话正忙，稍后再发".to_string()),
         Err(e) => Err(format!("发送失败：{e}")),
     }
+}
+
+/// 把「补全确认过」的 `@相对路径` 转成上游的 `files[]` 条目。
+///
+/// 只认输入区里实际确认过的路径：正文里手打一个没走补全的 `@路径` 不会变成附件，
+/// 与 JS 版和 TUI 的「@ 是补全入口」一致。偏移是 UTF-16 下标，和 JS 版相同。
+fn resolve_mentions(text: &str, raw: &str) -> Result<Vec<Value>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|_| "引用格式不合法".to_string())?;
+    let items = parsed
+        .as_array()
+        .ok_or_else(|| "引用格式不合法".to_string())?;
+    if items.len() > MENTION_COUNT {
+        return Err(format!("一次最多引用 {MENTION_COUNT} 个文件"));
+    }
+    let mut refs: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let path = item
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "引用缺少路径".to_string())?;
+        let abs = item
+            .get("abs")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "引用缺少绝对路径".to_string())?;
+        if !valid_mention(path, abs) {
+            return Err("引用路径不合法".to_string());
+        }
+        refs.push((path, abs));
+    }
+    // 长路径优先，避免 `a/b` 被同表的 `b` 抢先匹配。
+    refs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut out: Vec<Value> = Vec::new();
+    let mut u16_pos: u32 = 0;
+    for (byte, ch) in text.char_indices() {
+        if ch == '@' {
+            let after = byte + 1;
+            for (path, abs) in &refs {
+                if !text[after..].starts_with(path) {
+                    continue;
+                }
+                let tail = text[after + path.len()..].chars().next();
+                if !tail.map_or(true, mention_tail) {
+                    continue;
+                }
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let start = u16_pos;
+                let end = start + 1 + path.encode_utf16().count() as u32;
+                out.push(json!({
+                    "uri": format!("file://{abs}"),
+                    "name": name,
+                    "mention": {
+                        "start": start,
+                        "end": end,
+                        "text": format!("@{path}"),
+                    },
+                }));
+                break;
+            }
+        }
+        u16_pos += ch.len_utf16() as u32;
+    }
+    Ok(out)
+}
+
+/// 路径后面允许紧跟的收尾字符，与 JS 版 `MENTION_TAIL` 一致。
+fn mention_tail(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '，' | '。' | ',' | '.' | '、' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']'
+                | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '*'
+        )
+}
+
+fn valid_mention(path: &str, abs: &str) -> bool {
+    !path.is_empty()
+        && path.chars().count() <= MENTION_PATH_MAX
+        && !path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && abs.starts_with('/')
+        && abs.chars().count() <= MENTION_ABS_MAX
+        && !abs.chars().any(char::is_control)
+        && abs.len() > path.len()
+        && abs.ends_with(&format!("/{path}"))
 }
 
 async fn run_command(state: &AppState, session_id: &str, input: &Input) -> Result<String, String> {
@@ -430,6 +530,55 @@ mod tests {
         assert_eq!(safe_next("//evil.example", "ses_a1"), "/s/ses_a1");
         assert_eq!(safe_next("/s/ses_a1?x=\\evil", "ses_a1"), "/s/ses_a1");
         assert_eq!(safe_next("", "ses_a1"), "/s/ses_a1");
+    }
+
+    #[test]
+    fn resolves_confirmed_mentions() {
+        let raw = r#"[{"path":"src/a.txt","abs":"/proj/a/src/a.txt"}]"#;
+        let out = resolve_mentions("看 @src/a.txt，再改", raw).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["uri"], "file:///proj/a/src/a.txt");
+        assert_eq!(out[0]["name"], "a.txt");
+        assert_eq!(out[0]["mention"]["start"], 2);
+        assert_eq!(out[0]["mention"]["end"], 12);
+        assert_eq!(out[0]["mention"]["text"], "@src/a.txt");
+        // 没走补全确认的路径不转。
+        assert!(resolve_mentions("@other.txt", raw).unwrap().is_empty());
+        // 正文里已经删掉的引用也不转。
+        assert!(resolve_mentions("没有引用了", raw).unwrap().is_empty());
+        // 路径后面紧跟正文（没有空格）时不认。
+        assert!(resolve_mentions("@src/a.txtx", raw).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mention_offsets_are_utf16() {
+        let raw = r#"[{"path":"a.txt","abs":"/proj/a.txt"}]"#;
+        let out = resolve_mentions("🙂 @a.txt", raw).unwrap();
+        assert_eq!(out[0]["mention"]["start"], 3);
+        assert_eq!(out[0]["mention"]["end"], 9);
+    }
+
+    #[test]
+    fn longest_mention_path_wins() {
+        let raw = r#"[{"path":"b","abs":"/p/b"},{"path":"a/b","abs":"/p/a/b"}]"#;
+        let out = resolve_mentions("@a/b 末尾", raw).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["name"], "b");
+        assert_eq!(out[0]["mention"]["text"], "@a/b");
+    }
+
+    #[test]
+    fn rejects_bad_mentions() {
+        assert!(resolve_mentions("x", "not json").is_err());
+        assert!(resolve_mentions("x", r#"[{"path":"a"}]"#).is_err());
+        assert!(resolve_mentions("x", r#"[{"path":"/a","abs":"/p/a"}]"#).is_err());
+        assert!(resolve_mentions("x", r#"[{"path":"a","abs":"/p/b"}]"#).is_err());
+        assert!(resolve_mentions("x", r#"[{"path":"a\nb","abs":"/p/a\nb"}]"#).is_err());
+        let many: Vec<String> = (0..21)
+            .map(|i| format!(r#"{{"path":"f{i}","abs":"/p/f{i}"}}"#))
+            .collect();
+        let raw = format!("[{}]", many.join(","));
+        assert!(resolve_mentions("x", &raw).is_err());
     }
 
     #[test]

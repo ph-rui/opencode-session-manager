@@ -162,6 +162,7 @@ ${SIDE_ROWS}
 </details></div>
 <div id="composer" class="chat-composer">
 <div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
+<div id="mentions" class="cmdpop mentionpop" role="listbox" aria-label="文件" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/agent" class="ctl agentctl">
 <input type="hidden" name="csrf" value="test-csrf">
@@ -349,6 +350,7 @@ function serveFixture() {
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
   let sentHtml = '';
+  let lastSendBody = '';
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -473,6 +475,7 @@ function serveFixture() {
         req.on('data', (c) => (body += c));
         req.on('end', () => {
           const text = body.toString('utf8');
+          lastSendBody = text;
           const match = /name="text"\r?\n\r?\n([\s\S]*?)\r?\n--/.exec(text);
           const sent = match ? match[1].trim() : '发送内容';
           sendCount += 1;
@@ -492,7 +495,7 @@ function serveFixture() {
         return;
       }
       if (url.pathname === '/debug/sends' && req.method === 'GET') {
-        return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount }));
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount, body: lastSendBody }));
       }
       if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move|undo|redo)$/.test(url.pathname)) {
         let body = '';
@@ -720,6 +723,18 @@ function serveFixture() {
           ],
         }));
       }
+      if (url.pathname === '/api/fs/find') {
+        const query = url.searchParams.get('query') || '';
+        const dir = url.searchParams.get('location[directory]') || '/tmp/proj';
+        const all = [
+          { path: 'src/', type: 'directory' },
+          { path: 'src/a.txt', type: 'file' },
+          { path: 'src/b.txt', type: 'file' },
+          { path: 'README.md', type: 'file' },
+        ];
+        const data = all.filter((e) => !query || e.path.includes(query));
+        return ok('application/json; charset=utf-8', JSON.stringify({ location: { directory: dir }, data }));
+      }
       if (url.pathname === '/api/fs/list') {
         const dir = url.searchParams.get('location[directory]') || '';
         dlgBodies.fs.push({ dir });
@@ -833,6 +848,7 @@ function serveFixture() {
           cmdRequests = [];
           sendCount = 0;
           sentHtml = '';
+          lastSendBody = '';
           listLive = false;
           sseDead = url.searchParams.get('sse') === 'dead';
           updatePosts = 0;
@@ -1714,6 +1730,52 @@ async function startChrome() {
       return !document.querySelector('#composer').classList.contains('collapsed');
     })()`));
 
+    /* 10a. @ 文件补全 */
+    await open(base + '/');
+    const typeInput = (value) => evalv(`(() => {
+      const inp = document.querySelector('#input');
+      inp.value = ${JSON.stringify(value)};
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const pressKey = (key) => evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }))`);
+
+    await typeInput('@');
+    ckTrue('词首 @ 弹出文件补全', await waitFor(`!document.querySelector('#mentions').hasAttribute('hidden') && document.querySelectorAll('#mentions .mention-item').length === 4`, 3000));
+    await pressKey('ArrowDown');
+    ck('方向键移动补全高亮', await evalv(`document.querySelector('#mentions .mention-item.active').getAttribute('data-i')`), '1');
+    await pressKey('Enter');
+    ck('Enter 插入相对路径', await evalv(`document.querySelector('#input').value`), '@src/a.txt ');
+    ck('确认后关闭补全', await evalv(`document.querySelector('#mentions').hasAttribute('hidden')`), true);
+    ck('正文引用显示在附件栏', await evalv(`(() => {
+      const chip = document.querySelector('#attachList .achip.ref');
+      return chip ? { name: chip.querySelector('.aname').textContent, tag: chip.querySelector('.asize').textContent } : null;
+    })()`), { name: 'a.txt', tag: '@ 引用' });
+
+    await typeInput('@src');
+    ckTrue('查询词触发补全', await waitFor(`document.querySelectorAll('#mentions .mention-item').length === 3`, 3000));
+    await pressKey('Escape');
+    ck('Esc 关闭补全', await evalv(`document.querySelector('#mentions').hasAttribute('hidden')`), true);
+    ck('Esc 关补全时不给中断上膛', await evalv(`document.querySelector('#progress .phint').textContent.trim()`), 'esc interrupt');
+
+    await typeInput('看 a@b');
+    await sleep(260);
+    ck('非词首 @ 不弹补全', await evalv(`document.querySelector('#mentions').hasAttribute('hidden')`), true);
+
+    await typeInput('@src');
+    ckTrue('补全列表再次就绪', await waitFor(`document.querySelectorAll('#mentions .mention-item').length === 3`, 3000));
+    await evalv(`document.querySelector('#mentions .mention-item[data-i="2"]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`);
+    ck('鼠标选中补全项', await evalv(`document.querySelector('#input').value`), '@src/b.txt ');
+    ck('引用 chip 跟随正文', await evalv(`document.querySelectorAll('#attachList .achip.ref').length`), 1);
+
+    await typeInput('@src/b.txt 看看');
+    await pressKey('Enter');
+    ckTrue('发送后清空输入', await waitFor(`document.querySelector('#input').value === ''`, 3000));
+    const mentionSends = await evalv(`fetch('/debug/sends').then((r) => r.json())`);
+    ck('发送带隐藏引用字段', mentionSends.body.includes('name="mentions"'), true);
+    ck('引用字段记录相对与绝对路径', mentionSends.body.includes('"path":"src/b.txt"') && mentionSends.body.includes('"abs":"/tmp/proj/src/b.txt"'), true);
+    ckTrue('发送后引用 chip 消失', await waitFor(`document.querySelectorAll('#attachList .achip.ref').length === 0`, 3000));
+
     /* 10b. 图片预览 */
     await open(base + '/');
     await evalv(`document.querySelector('#att_img').click()`);
@@ -2018,9 +2080,9 @@ async function startChrome() {
 
     // /clear 同时清掉输入与待发送附件。
     await evalv(`(() => {
-      const chip = document.createElement('div');
-      chip.className = 'achip';
-      document.querySelector('#attachList').appendChild(chip);
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'x.txt', { type: 'text/plain' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       const i = document.querySelector('#input');
       i.value = '/clear';
       i.setSelectionRange(6, 6);
@@ -2042,10 +2104,9 @@ async function startChrome() {
     // 带附件时不执行命令，也不发请求。
     const beforeAttachCmds = cmdBodies.length;
     await evalv(`(() => {
-      const list = document.querySelector('#attachList');
-      const chip = document.createElement('div');
-      chip.className = 'achip';
-      list.appendChild(chip);
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'x.txt', { type: 'text/plain' }));
+      document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       const i = document.querySelector('#input');
       i.value = '/review 带附件';
       i.setSelectionRange(10, 10);

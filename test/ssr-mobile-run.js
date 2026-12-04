@@ -260,6 +260,7 @@ const BASE = `({
   rowops: document.querySelector('table.sessions .rowops') ? (() => { const b = document.querySelector('table.sessions .rowops'); const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), op: getComputedStyle(b).opacity }; })() : null,
   tabsH: document.querySelector('#sessionTabs') ? Math.round(document.querySelector('#sessionTabs').getBoundingClientRect().height) : null,
   compHidden: document.querySelector('#composer') ? document.querySelector('#composer').classList.contains('collapsed') : null,
+  mentionPop: document.querySelector('#mentions') ? (() => { const el = document.querySelector('#mentions'); const cs = getComputedStyle(el); return { pos: cs.position, maxH: cs.maxHeight }; })() : null,
   ctx: document.querySelector('.chat-ctx') ? { disp: getComputedStyle(document.querySelector('.chat-ctx')).display, t: document.querySelector('.chat-ctx').textContent.trim() } : null,
   jump: document.querySelector('.jump') ? { disp: getComputedStyle(document.querySelector('.jump')).display, hidden: document.querySelector('.jump').hasAttribute('hidden') } : null,
   jumpMobile: document.querySelector('.jump-mobile') ? getComputedStyle(document.querySelector('.jump-mobile')).display : null,
@@ -373,6 +374,7 @@ const BASE = `({
     await sleep(200);
     s = await ev(BASE);
     ck('竖屏展开输入区', s.compHidden, false);
+    ck('竖屏补全浮层绝对定位不动文档流', s.mentionPop && s.mentionPop.pos, 'absolute');
     ck('竖屏收起状态写窄屏键', s.ls.hn, '0');
     ck('竖屏不动桌面键', s.ls.h, null);
 

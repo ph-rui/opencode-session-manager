@@ -141,6 +141,7 @@
 {% include "inbox.html" %}
 <div class="chat-composer{% if composer_hidden %} collapsed{% endif %}" id="composer">
 <div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>
+<div id="mentions" class="cmdpop mentionpop" role="listbox" aria-label="文件" hidden></div>
 <div class="composer-tools" id="ctoolbar">
 <form method="post" action="/s/{{ id }}/agent" class="ctl agentctl">
 <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -1073,6 +1073,7 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 15. 发送与命令 */
     ckTrue('会话页有发送表单', convo.raw.includes('/s/ses_a1/send') && convo.raw.includes('<textarea name="text"'));
+    ckTrue('会话页有引用补全容器', convo.raw.includes('id="mentions"'));
     ckTrue('运行中显示投递方式', convo.raw.includes('name="delivery"'));
     ckTrue('会话页有命令表单', convo.raw.includes('/s/ses_a1/command'));
 
@@ -1084,6 +1085,24 @@ async function waitReady(port, proc, timeoutMs) {
     ck('发送带投递方式', sentBody.delivery, 'queue');
     ck('发送带技能', sentBody.skills[0].id, 'sk1');
 
+    // 输入区补全确认过的 @ 引用：服务端按 trim 后的正文计算偏移，合并进 files[]。
+    const mentionSent = await act('/s/ses_a1/send', {
+      text: '看 @src/a.txt，再改',
+      mentions: JSON.stringify([{ path: 'src/a.txt', abs: '/proj/src/a.txt' }]),
+    });
+    ck('引用发送 303', mentionSent.status, 303);
+    const mentionBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('正文保留 @ 原文', mentionBody.text, '看 @src/a.txt，再改');
+    ck('引用文件用 file:// URI', mentionBody.files[0].uri, 'file:///proj/src/a.txt');
+    ck('引用文件名取 basename', mentionBody.files[0].name, 'a.txt');
+    ck('引用带 UTF-16 偏移', JSON.stringify(mentionBody.files[0].mention), JSON.stringify({ start: 2, end: 12, text: '@src/a.txt' }));
+
+    const requestsBeforeBad = upstream.state.requests.length;
+    const badMention = await act('/s/ses_a1/send', { text: 'x', mentions: '不是 JSON' });
+    ck('非法引用仍回会话页', badMention.status, 303);
+    ckTrue('非法引用带错误提示', decodeURIComponent(badMention.headers.location).includes('引用格式不合法'));
+    ck('非法引用不请求上游', upstream.state.requests.length, requestsBeforeBad);
+
     const nextSend = await act('/s/ses_a1/send', { text: '带回跳', next: '/s/ses_a1?side=0&q=alpha' });
     ckTrue('发送保留 side 与筛选参数', nextSend.headers.location.startsWith('/s/ses_a1?side=0&q=alpha'));
     ckTrue('发送保留成功提示', decodeURIComponent(nextSend.headers.location).includes('ok=已发送'));
@@ -1093,11 +1112,13 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('发送表单支持附件', convo.raw.includes('enctype="multipart/form-data"') && convo.raw.includes('type="file" name="files"'));
     const boundary = '----ocs' + Date.now();
     const mpParts = [];
-    for (const [k, v] of Object.entries({ csrf: token, text: '带附件' })) {
+    for (const [k, v] of Object.entries({ csrf: token, text: '带附件 @src/a.txt' })) {
       mpParts.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n'));
     }
     mpParts.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="files"; filename="note.txt"\r\nContent-Type: text/plain\r\n\r\n'));
     mpParts.push(Buffer.from('附件正文'));
+    mpParts.push(Buffer.from('\r\n--' + boundary + '\r\nContent-Disposition: form-data; name="mentions"\r\n\r\n'));
+    mpParts.push(Buffer.from(JSON.stringify([{ path: 'src/a.txt', abs: '/proj/src/a.txt' }])));
     mpParts.push(Buffer.from('\r\n--' + boundary + '--\r\n'));
     const uploadDir = path.join(tmp, 'uploads');
     const beforeFiles = fs.readdirSync(uploadDir).length;
@@ -1117,6 +1138,9 @@ async function waitReady(port, proc, timeoutMs) {
     ck('附件写入暂存目录', fs.readFileSync(savedPath, 'utf8'), '附件正文');
     ck('暂存目录多一个文件', fs.readdirSync(uploadDir).length, beforeFiles + 1);
     ckTrue('暂存文件名带随机前缀', path.basename(savedPath).endsWith('-note.txt'));
+    ck('附件与引用合并', fileBody.files.length, 2);
+    ck('multipart 引用也用 file:// URI', fileBody.files[1].uri, 'file:///proj/src/a.txt');
+    ck('multipart 引用偏移按正文计算', JSON.stringify(fileBody.files[1].mention), JSON.stringify({ start: 4, end: 14, text: '@src/a.txt' }));
 
     const beforeRejected = fs.readdirSync(uploadDir).length;
     const noCsrfUpload = await request(port, 'POST', '/s/ses_a1/send', {

@@ -79,6 +79,12 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 把新写的草稿又清掉;发送失败(`?err=`)保留正文。Esc 连按两下中断当前回合:第一下上膛
 (5 秒内有效),第二下调用中断接口,再把队列里 `delivery=queue` 的正文改成插话接着发。
 
+输入框里行首或空白后敲 `@` 打开文件补全,`/` 命令面板优先;列表来自 `/api/fs/find`,
+↑/↓ 移动,Enter/Tab 或鼠标点击插入 `@相对路径 `。只有补全确认过的路径才会在发送时转成
+`files[]` 条目(`uri`、`name`、`mention{start,end,text}`),与上传附件合并;正文里删掉对应
+的 `@` 即取消,附件栏同步显示「@ 引用」。`mention` 偏移按 `trim()` 后的正文、以 UTF-16
+计算,与 JS 版一致。`@技能` 插入仍未实现。
+
 命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;列表合并工程命令
 (`/api/command`,按目录缓存)与内置面板命令,同名以服务端为准,最多 12 条,↑↓ 移动、
 Enter/Tab 选中、Esc 只关面板不中断。服务端命令走 `/api/session/{id}/command`,
@@ -272,12 +278,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 146 项纯逻辑单测
-(cd wasm && cargo test)                             # 12 项交互逻辑单测
+cargo test                                          # 150 项纯逻辑单测
+(cd wasm && cargo test)                             # 15 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 480 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 57 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 416 / 0(无头 Chromium)
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 492 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
+node ../test/wasm-ui-run.js                         # 432 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -339,7 +345,7 @@ cd rust/wasm && ./build.sh    # 需要 wasm32-unknown-unknown 与 wasm-bindgen-c
   HTTP 级只覆盖真实事件流的透传(`e2e-stream`)。
 - `POST /__update` 未实跑:它会真的升级 `opencode` 并重启服务,验证留到需要真更新时人工执行。
 - 单元文件在上级目录 `systemd/`:默认单元跑 Rust/`49450`,另有 `opencode-session-manager-node.service` 跑 Node/`49451`。
-- 命令面板暂不做 `@` 文件补全与 `@技能` 插入。技能勾选原在 `#dlgCmd` 表单里,
+- 命令面板暂不做 `@技能` 插入（`@` 文件补全已对齐）。技能勾选原在 `#dlgCmd` 表单里,
   脚本就位后该对话框不再有打开入口;`/skills` 只打开技能列表页,不往正文插 `@技能`。
 
 真面板经 Rust 版打开(同源 iframe 探针):首屏 30 条消息、1052 个节点,增量渲染
