@@ -356,7 +356,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     list_rows.retain(|row| row.current || !row.archived);
     let models = model_options(models_value.as_ref().ok());
     let model_missing = !row.model.is_empty() && !models.iter().any(|m| m.key == row.model);
-    let agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
+    let mut agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
         .into_iter()
         .map(|name| AgentOption {
             selected: Some(name.as_str())
@@ -365,6 +365,20 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             name,
         })
         .collect();
+    // 与 JS 版 agentOptionsHtml 一致：当前智能体可能不在 /api/agent 的列表里
+    // （子智能体、旧配置），补一项并选中，否则下拉会退回「默认」，
+    // 看起来像会话正在用默认智能体。
+    let current_agent = info.get("agent").and_then(|v| v.as_str()).unwrap_or("");
+    if !current_agent.is_empty() && !agents.iter().any(|a| a.name == current_agent) {
+        agents.insert(
+            0,
+            AgentOption {
+                name: current_agent.to_string(),
+                label: format!("{current_agent}(当前)"),
+                selected: true,
+            },
+        );
+    }
     let skills = skill_options(skills_value.as_ref().ok());
 
     let messages = match client::get_json(state, &messages_path, &message_query).await {

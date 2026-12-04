@@ -79,6 +79,9 @@ thread_local! {
     static PENDING_SEQ: Cell<u32> = Cell::new(0);
     static HIST_AT: Cell<i32> = Cell::new(-1);
     static HIST_DRAFT: RefCell<String> = RefCell::new(String::new());
+    /// 用户手动拖过的输入框高度（内高口径）。自动长高只许比它更高，
+    /// 不许在下次按键时缩回去 —— 与 JS 版 `inputUserH` 同一个口径。
+    static INPUT_USER_H: Cell<f64> = Cell::new(0.0);
     /// 当前这代页面的增量对账入口；命令执行后用它刷新状态。
     static LIVE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     /// 智能体的上一个有效值：下拉被置空时回填，Tab 循环也用它。
@@ -3482,8 +3485,28 @@ const CMD_LIMIT: usize = 12;
 const HISTORY_LIMIT: usize = 50;
 
 fn resize_input(input: &HtmlTextAreaElement) {
+    // 上限交给 CSS 的 max-height(45vh)，与 JS 版一致；这里只保证「放得下正文」，
+    // 以及不把用户手动拖过的高度缩回去。写回的高度是 border-box 口径，
+    // scrollHeight 含内边距、不含边框，补上上下边框才是真正要占的高度。
+    let border = input
+        .owner_document()
+        .and_then(|doc| doc.default_view())
+        .and_then(|win| win.get_computed_style(input).ok().flatten())
+        .map(|cs| {
+            let px = |v: Option<String>| {
+                v.unwrap_or_default()
+                    .trim_end_matches("px")
+                    .parse::<f64>()
+                    .unwrap_or(0.0)
+            };
+            px(cs.get_property_value("border-top-width").ok())
+                + px(cs.get_property_value("border-bottom-width").ok())
+        })
+        .unwrap_or(0.0);
+    let user = INPUT_USER_H.with(|h| h.get());
     let _ = input.style().set_property("height", "auto");
-    let height = input.scroll_height().clamp(38, 200);
+    let content = input.scroll_height() as f64 + border;
+    let height = content.max(user).max(38.0);
     let _ = input.style().set_property("height", &format!("{height}px"));
 }
 
@@ -6554,6 +6577,18 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
     };
     input.add_event_listener_with_callback("input", grow.as_ref().unchecked_ref())?;
     grow.forget();
+
+    {
+        // 用户拖动右下角 grip 改高度时记一笔，后续按键不再把它缩回去。
+        // 浏览器只在用户拖动时派发 resize，程序改 style.height 不会触发。
+        let input2 = input.clone();
+        let on_resize = Closure::<dyn FnMut()>::new(move || {
+            // 与 JS 版 inputUserH 同一口径：记内高，写回时按 border-box 补边框。
+            INPUT_USER_H.with(|h| h.set(input2.client_height() as f64));
+        });
+        input.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref())?;
+        on_resize.forget();
+    }
 
     let keys = {
         let input = input.clone();

@@ -72,7 +72,7 @@ body { margin: 0; font: 14px/1.5 sans-serif; }
 .filler { height: 3000px; }
 .jump[hidden] { display: none; }
 #sendform { display: flex; gap: 8px; padding: 6px; }
-#input { flex: 1; height: 40px; }
+#input { flex: 1; height: 40px; max-height: 45vh; overflow-y: auto; box-sizing: border-box; }
 #toast { position: fixed; top: 52px; right: 16px; padding: 6px 12px; background: #2e6b31; color: #fff; }
 #toast[hidden] { display: none; }
 html.js .topbar .apply { display: none; }
@@ -1182,6 +1182,37 @@ async function startChrome() {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', modifiers: 8, windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
     await sleep(300);
     ck('Shift+Enter 不提交', await evalv(`window.__submitted`), 0);
+
+    /* 5c. 输入框自动长高：跟正文走、45vh 封顶、手动拖过的高度不缩回 */
+    const grow = await evalv(`(async () => {
+      const i = document.querySelector('#input');
+      const fire = () => i.dispatchEvent(new Event('input', { bubbles: true }));
+      const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      i.value = ''; fire(); await frame();
+      const baseH = i.clientHeight;
+      i.value = Array.from({ length: 6 }, (_, k) => '第' + k + '行').join('\\n');
+      fire(); await frame();
+      const six = { h: i.clientHeight, sh: i.scrollHeight };
+      i.value = ('一行足够长的正文'.repeat(8) + '\\n').repeat(60);
+      fire(); await frame();
+      const cap = { h: i.clientHeight, sh: i.scrollHeight, vh: Math.round(innerHeight * 0.45) };
+      i.value = '回到一行'; fire(); await frame();
+      const one = i.clientHeight;
+      i.style.height = '200px';
+      i.dispatchEvent(new UIEvent('resize', { bubbles: true }));
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      await frame();
+      const manual = i.clientHeight;
+      i.style.height = ''; i.value = ''; fire();
+      return { baseH, six, cap, one, manual };
+    })()`);
+    ckTrue('空输入框保持基线高度', grow.baseH > 20 && grow.baseH < 100, grow.baseH);
+    ckTrue('多行正文自动长高且无需框内滚动',
+      grow.six.h > grow.baseH + 2 && grow.six.sh <= grow.six.h + 2, grow.six);
+    ckTrue('超长正文停在 45vh 上限', grow.cap.h <= grow.cap.vh + 2, grow.cap);
+    ckTrue('到顶后框内可滚', grow.cap.sh > grow.cap.h + 1, grow.cap);
+    ckTrue('删回一行缩回基线', Math.abs(grow.one - grow.baseH) <= 2, { one: grow.one, base: grow.baseH });
+    ckTrue('手动拖过的高度不被自动调整缩回', grow.manual >= 195, grow.manual);
 
     /* 5b. 发送：按下即清空并先显示消息 */
     await open(base + '/');

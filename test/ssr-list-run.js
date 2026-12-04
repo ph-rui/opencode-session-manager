@@ -68,6 +68,7 @@ const SESSIONS = [
   {
     id: 'ses_a1',
     title: 'Alpha 会话',
+    agent: 'build',
     model: { providerID: 'p', id: 'm1' },
     tokens: { input: 1234, output: 66 },
     location: { directory: '/proj/a' },
@@ -98,6 +99,7 @@ const SESSIONS = [
     id: 'ses_child',
     parentID: 'ses_a1',
     title: '子会话',
+    agent: 'sub',
     location: { directory: '/proj/a' },
     time: { created: now - 60000, updated: now - 30000 },
   },
@@ -1262,6 +1264,11 @@ async function waitReady(port, proc, timeoutMs) {
       && !knownModel.raw.includes('>anthropic/claude-x(当前)</option>'));
     ckTrue('智能体列表排除隐藏与子代理', convo.raw.includes('value="build"') && !convo.raw.includes('value="hidden"') && !convo.raw.includes('value="sub"'));
     ckTrue('智能体显示名首字母大写', convo.raw.includes('value="build"') && convo.raw.includes('>Build</option>'));
+    ckTrue('当前智能体在列表里时选中且不补重复项',
+      /<option value="build" selected>Build<\/option>/.test(convo.raw) && !convo.raw.includes('build(当前)'));
+    const subAgentPage = await request(port, 'GET', '/s/ses_child');
+    ckTrue('当前智能体不在列表时补一项并选中',
+      subAgentPage.raw.includes('<option value="sub" selected>sub(当前)</option>'));
     ckTrue('模型表单指向 model 动作', convo.raw.includes('/s/ses_a1/model') && convo.raw.includes('name="model"'));
     ckTrue('输入区只有旧版那一条工具栏', convo.raw.includes('id="ctoolbar"') && !convo.raw.includes('class="send-row"'));
     ckTrue('工具栏顺序为智能体模型变体投递中断', (() => {
