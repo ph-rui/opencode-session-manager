@@ -550,10 +550,11 @@ function serveFixture() {
         });
         return;
       }
-      if (/^\/s\/ses_(test|1|2|a|b)$/.test(url.pathname)) {
+      if (/^\/s\/ses_(test|1|2|3|4|a|b|c)$/.test(url.pathname)) {
         // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
-        resetInbox();
+        // 只让真正的整页导航重置队列；后台预热标签页是 fetch，不能把夹具状态清掉。
+        if (req.headers['sec-fetch-mode'] === 'navigate') resetInbox();
         const sid = url.pathname.slice(3);
         let html = FIXTURE_HTML(false, false);
         if (sid !== 'ses_test') {
@@ -1924,6 +1925,18 @@ async function startChrome() {
     ck('切标签后图片预览仍可用', await evalv(`document.querySelector('#dlgImage').open`), true);
     await evalv(`document.querySelector('#imgViewClose').click()`);
     await open(base + '/');
+
+    /* 10c-2. 悬停预取还在飞时点击：共用同一份请求 */
+    await evalv(`performance.clearResourceTimings()`);
+    await evalv(`(() => {
+      const tab = document.querySelector('.tab[data-id="ses_1"] .tabmain');
+      tab.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      tab.click();
+    })()`);
+    ckTrue('预取中点击仍切到目标', await waitFor(`location.pathname === '/s/ses_1' && document.getElementById('ocsSession').dataset.id === 'ses_1'`, 6000));
+    const pageGets = await evalv(`performance.getEntriesByType('resource')
+      .filter((e) => { try { return new URL(e.name).pathname === '/s/ses_1'; } catch (_) { return false; } }).length`);
+    ck('预取与点击只发一次整页请求', pageGets, 1);
 
     /* 10d. 左栏会话行同文档切换 */
     await open(base + '/');

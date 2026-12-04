@@ -77,6 +77,7 @@ const SESSIONS = [
   {
     id: 'ses_b1',
     title: 'Beta 会话',
+    model: { providerID: 'anthropic', id: 'claude-x' },
     location: { directory: '/proj/b' },
     metadata: { sessionManager: { pinned: true } },
     time: { created: now - 86400000, updated: now - 3600000, idle: now - 3600000 },
@@ -445,6 +446,10 @@ function startUpstream() {
           return;
         }
         if (u.pathname === '/api/session/ses_child/message') {
+          send(200, { data: [] });
+          return;
+        }
+        if (u.pathname === '/api/session/ses_b1/message') {
           send(200, { data: [] });
           return;
         }
@@ -1096,6 +1101,7 @@ async function waitReady(port, proc, timeoutMs) {
 
     /* 15. 发送与命令 */
     ckTrue('会话页有发送表单', convo.raw.includes('/s/ses_a1/send') && convo.raw.includes('<textarea name="text"'));
+    ckTrue('输入框不再限制粘贴长度', !/<textarea[^>]*id="input"[^>]*maxlength=/.test(convo.raw));
     ckTrue('顶层会话的父会话为空', convo.raw.includes('data-parent=""'));
     ckTrue('用户消息带创建时刻', convo.raw.includes('data-created="' + (now - 600000) + '"'));
     const childPage = await request(port, 'GET', '/s/ses_child');
@@ -1131,6 +1137,13 @@ async function waitReady(port, proc, timeoutMs) {
     ck('发送带投递方式', sentBody.delivery, 'queue');
     ck('发送带技能', sentBody.skills[0].id, 'sk1');
     ck('技能带 UTF-16 偏移', JSON.stringify(sentBody.skills[0].mention), JSON.stringify({ start: 3, end: 7, text: '@sk1' }));
+
+    // 长文本：超过旧版 10 万字符上限与 1 MB 请求体后仍要能发送。
+    const longText = '长'.repeat(150_000);
+    const longSend = await act('/s/ses_a1/send', { text: longText });
+    ck('长文本发送 303', longSend.status, 303);
+    const longBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('长文本完整到达上游', longBody.text.length, longText.length);
 
     const noSkill = await act('/s/ses_a1/send', { text: '正文没提技能', skill: 'sk1' });
     ck('未出现在正文的技能不发送', noSkill.status, 303);
@@ -1242,6 +1255,11 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('模型下拉按 provider 分组', convo.raw.includes('<optgroup label="anthropic">') && convo.raw.includes('<optgroup label="openai">'));
     ckTrue('模型下拉只写显示名', convo.raw.includes('>Claude X</option>') && !convo.raw.includes('Claude X · anthropic'));
     ckTrue('模型项带变体清单', convo.raw.includes('data-variants="low high"'));
+    ckTrue('当前模型不在模型表时补一项并选中', convo.raw.includes('<option value="p/m1" selected>p/m1(当前)</option>'));
+    const knownModel = await request(port, 'GET', '/s/ses_b1');
+    ckTrue('当前模型在模型表里时不补重复项',
+      /<option value="anthropic\/claude-x"[^>]*selected>Claude X<\/option>/.test(knownModel.raw)
+      && !knownModel.raw.includes('>anthropic/claude-x(当前)</option>'));
     ckTrue('智能体列表排除隐藏与子代理', convo.raw.includes('value="build"') && !convo.raw.includes('value="hidden"') && !convo.raw.includes('value="sub"'));
     ckTrue('智能体显示名首字母大写', convo.raw.includes('value="build"') && convo.raw.includes('>Build</option>'));
     ckTrue('模型表单指向 model 动作', convo.raw.includes('/s/ses_a1/model') && convo.raw.includes('name="model"'));

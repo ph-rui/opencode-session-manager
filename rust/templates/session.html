@@ -161,7 +161,7 @@
 {% for g in model_groups %}<optgroup label="{{ g.provider }}">
 {% for m in g.models %}<option value="{{ m.key }}" data-variants="{{ m.variants }}"{% if m.key.as_str() == model_key.as_str() %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
 </optgroup>
-{% endfor %}</select>
+{% endfor %}{% if model_missing %}<option value="{{ model_key }}" selected>{{ model_key }}(当前)</option>{% endif %}</select>
 </label>
 <label class="ctl" id="variantWrap"{% if current_variants.is_empty() %} hidden{% endif %} title="模型变体 / 推理档位"><span>变体</span>
 <select name="variant" id="variantSel">
@@ -187,7 +187,7 @@
 <div class="attach-list" id="attachList" aria-live="polite"></div>
 <div class="cinput">
 <label class="attach" title="添加附件（单个不超过 20 MB，最多 10 个）">📎<input type="file" name="files" multiple></label>
-<textarea name="text" id="input" rows="2" maxlength="100000" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
+<textarea name="text" id="input" rows="2" placeholder="输入消息后点发送；也可以先执行 / 命令，附件用左侧回形针添加"></textarea>
 <button type="submit" class="send-btn">发送</button>
 </div>
 </form>

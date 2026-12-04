@@ -7,7 +7,7 @@ mod logic;
 mod newdlg;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
@@ -34,10 +34,11 @@ thread_local! {
     static EPOCH: Cell<u32> = Cell::new(0);
     /// 切标签的请求代次：连点两个标签时只让最后一次的结果落地。
     static NAV_SEQ: Cell<u32> = Cell::new(0);
-    /// 鼠标移到标签上时预取的整页 HTML（地址、取回时间、正文）。切标签时命中就跳过
-    /// 一次「请求 + 服务端渲染」，只做解析与挂载；正文有效期很短，过期就重新取。
-    static PREFETCH: RefCell<Option<(String, f64, String)>> = RefCell::new(None);
-    static PREFETCH_INFLIGHT: RefCell<Option<String>> = RefCell::new(None);
+    /// 鼠标扫过标签时预取的整页 HTML：地址 → (取回时间, 正文)。切标签时命中就跳过
+    /// 一次「请求 + 服务端渲染」，只做解析与挂载。留多份，扫过一排标签再回头点也能命中。
+    static PREFETCH: RefCell<BTreeMap<String, (f64, String)>> = RefCell::new(BTreeMap::new());
+    /// 正在取的地址。同一地址的悬停与点击共用这一份请求，不重复打服务端。
+    static PREFETCH_INFLIGHT: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
     /// 流式增量期间把「贴底」合并到下一帧：每个 token 都读一次 scrollHeight 会让整篇
     /// 长文档反复强制排版，主线程被切成碎片（与 JS 版 rAF 合并绘制的做法一致）。
     static PIN_RAF: Cell<bool> = Cell::new(false);
@@ -713,25 +714,19 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
-const PREFETCH_TTL_MS: f64 = 10_000.0;
+/// 预取正文的可用时长。鼠标停在标签上犹豫十几秒再点也还能命中；页面挂载后
+/// 仍会走 `/live` 对账，所以稍旧的正文不会长期留在屏幕上。
+const PREFETCH_TTL_MS: f64 = 300_000.0;
+/// 最多留几页预取正文，避免标签很多时把整页 HTML 一直攒在内存里。
+const PREFETCH_MAX: usize = 12;
 
-/// 取走命中的预取正文；过期条目顺手清掉。
+/// 取走命中的预取正文；顺手清掉过期条目。
 fn take_prefetch(href: &str) -> Option<String> {
     PREFETCH.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let hit = slot.as_ref().is_some_and(|(cached, at, _)| {
-            cached == href && js_sys::Date::now() - *at < PREFETCH_TTL_MS
-        });
-        if hit {
-            return slot.take().map(|(_, _, text)| text);
-        }
-        if slot
-            .as_ref()
-            .is_some_and(|(_, at, _)| js_sys::Date::now() - *at >= PREFETCH_TTL_MS)
-        {
-            *slot = None;
-        }
-        None
+        let mut map = slot.borrow_mut();
+        let now = js_sys::Date::now();
+        map.retain(|_, (at, _)| now - *at < PREFETCH_TTL_MS);
+        map.remove(href).map(|(_, text)| text)
     })
 }
 
@@ -739,24 +734,57 @@ fn take_prefetch(href: &str) -> Option<String> {
 fn prefetch_page(win: &Window, href: String) {
     let now = js_sys::Date::now();
     if PREFETCH.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|(cached, at, _)| {
-            cached == &href && now - *at < PREFETCH_TTL_MS
-        })
+        slot.borrow()
+            .get(&href)
+            .is_some_and(|(at, _)| now - *at < PREFETCH_TTL_MS)
     }) {
         return;
     }
-    if PREFETCH_INFLIGHT.with(|slot| slot.borrow().as_deref() == Some(href.as_str())) {
+    if PREFETCH_INFLIGHT.with(|slot| slot.borrow().contains(&href)) {
         return;
     }
-    PREFETCH_INFLIGHT.with(|slot| *slot.borrow_mut() = Some(href.clone()));
+    PREFETCH_INFLIGHT.with(|slot| {
+        slot.borrow_mut().insert(href.clone());
+    });
     let w = win.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let fetched = fetch_get(&w, &href).await;
-        PREFETCH_INFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        PREFETCH_INFLIGHT.with(|slot| {
+            slot.borrow_mut().remove(&href);
+        });
         if let Some((200, text)) = fetched {
-            PREFETCH.with(|slot| *slot.borrow_mut() = Some((href, js_sys::Date::now(), text)));
+            PREFETCH.with(|slot| {
+                let mut map = slot.borrow_mut();
+                let now = js_sys::Date::now();
+                map.retain(|_, (at, _)| now - *at < PREFETCH_TTL_MS);
+                if map.len() >= PREFETCH_MAX && !map.contains_key(&href) {
+                    if let Some(oldest) = map
+                        .iter()
+                        .min_by(|a, b| {
+                            a.1 .0
+                                .partial_cmp(&b.1 .0)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|(key, _)| key.clone())
+                    {
+                        map.remove(&oldest);
+                    }
+                }
+                map.insert(href.clone(), (now, text));
+            });
         }
     });
+}
+
+/// 让出 `ms` 毫秒。`go()` 等同一地址的预取落地时用；回调只跑一次，不积闭包。
+async fn sleep_ms(win: &Window, ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let cb = Closure::once_into_js(move || {
+            let _ = resolve.call0(&JsValue::NULL);
+        });
+        let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 /// 把取回/预取的整页换进当前文档。`seq` 用来丢弃连点标签时已经过期的结果。
@@ -840,6 +868,21 @@ fn go(win: Window, doc: Document, href: String, push: bool) {
     }
     let w = win.clone();
     wasm_bindgen_futures::spawn_local(async move {
+        // 鼠标刚移到标签上就按下时，悬停预取还在飞：等这一份落地，别对同一地址
+        // 再发一次整页请求（两次请求会互相拖慢，也浪费一次服务端渲染）。
+        for _ in 0..150 {
+            if NAV_SEQ.with(|s| s.get()) != seq {
+                return;
+            }
+            if let Some(text) = take_prefetch(&href) {
+                apply_page(&w, &doc, &href, &text, push, seq);
+                return;
+            }
+            if !PREFETCH_INFLIGHT.with(|s| s.borrow().contains(&href)) {
+                break;
+            }
+            sleep_ms(&w, 20).await;
+        }
         let fetched = fetch_get(&w, &href).await;
         if NAV_SEQ.with(|s| s.get()) != seq {
             return;
@@ -1990,6 +2033,47 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// 空闲时预热其余标签页：首屏与滚动还原先落定，再逐页取正文。用户静置一段时间
+/// 后点标签，正文通常已经在缓存里，不必再等一次整页请求与服务端渲染。
+/// 逐页串行，避免一次把上游压满；换会话后旧一代的任务看到代次变化就停手。
+fn schedule_tab_prefetch(win: &Window, doc: &Document, active: &str, tabs: &[logic::Tab]) {
+    let targets: Vec<String> = tabs
+        .iter()
+        .filter(|tab| tab.id != active && !tab.id.is_empty())
+        .map(|tab| tab.id.clone())
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let gen = epoch();
+    let w = win.clone();
+    let d = doc.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        sleep_ms(&w, 1200).await;
+        for id in targets {
+            if epoch() != gen {
+                return;
+            }
+            if d.hidden() {
+                return;
+            }
+            let href = merge_layout(&w, &format!("/s/{id}"));
+            prefetch_page(&w, href.clone());
+            // 等这一页取完再取下一页；最多等 8 秒，失败或超时就跳过。
+            for _ in 0..160 {
+                if epoch() != gen {
+                    return;
+                }
+                if !PREFETCH_INFLIGHT.with(|s| s.borrow().contains(&href)) {
+                    break;
+                }
+                sleep_ms(&w, 50).await;
+            }
+            sleep_ms(&w, 120).await;
+        }
+    });
+}
+
 fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(nav) = doc.get_element_by_id("sessionTabs") else {
         return Ok(());
@@ -2464,6 +2548,8 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         body.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
         key.forget();
     }
+    // 首屏交互都绑好后，再在后台预热其余标签页。
+    schedule_tab_prefetch(win, doc, &active, &tabs.borrow());
     Ok(())
 }
 

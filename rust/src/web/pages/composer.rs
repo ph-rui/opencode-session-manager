@@ -13,11 +13,15 @@ use crate::web::sessions::valid_session_id;
 use crate::web::{csrf, forms, same_origin};
 use crate::AppState;
 
-const BODY_LIMIT: usize = 1024 * 1024;
+/// 请求体上限。正文走 `application/x-www-form-urlencoded` 时每个字节会膨胀成
+/// `%XX`，留出三倍以上余量；旧版的 1 MB 会拦住几十万字的粘贴。
+const BODY_LIMIT: usize = 32 * 1024 * 1024;
 const TOTAL_UPLOAD: usize = 64 * 1024 * 1024;
 const FILE_MAX: usize = 20 * 1024 * 1024;
 const FILE_COUNT: usize = 10;
-const TEXT_MAX: usize = 100_000;
+/// 正文上限，与 JS 版一样远离日常粘贴量；按字符计，200 万字符最坏 URL 编码后
+/// 约 24 MB，仍在 `BODY_LIMIT` 以内。
+const TEXT_MAX: usize = 2_000_000;
 const NAME_MAX: usize = 64;
 /// 一次消息里最多带多少个 `@` 文件引用。
 const MENTION_COUNT: usize = 20;

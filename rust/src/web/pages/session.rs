@@ -67,6 +67,9 @@ pub struct SessionPage {
     pub agents: Vec<AgentOption>,
     pub skills: Vec<SkillOption>,
     pub model_key: String,
+    /// 会话正在用的模型已经不在 `/api/model` 里（下架、禁用或只在旧配置里）：
+    /// 下拉仍要把它列出来并选中，不能退回「默认」。
+    pub model_missing: bool,
     pub model_variant: String,
     pub current_variants: Vec<String>,
     pub short_id: String,
@@ -352,6 +355,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     // 与 JS 版一致：左栏默认不列已归档会话，当前会话始终保留。
     list_rows.retain(|row| row.current || !row.archived);
     let models = model_options(models_value.as_ref().ok());
+    let model_missing = !row.model.is_empty() && !models.iter().any(|m| m.key == row.model);
     let agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
         .into_iter()
         .map(|name| AgentOption {
@@ -673,6 +677,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         agents,
         skills,
         model_key,
+        model_missing,
         model_variant,
         current_variants,
         short_id,
