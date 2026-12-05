@@ -2141,6 +2141,22 @@ async function startChrome() {
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
     ck('↓ 退回空草稿', await evalv(`document.querySelector('#input').value`), '');
 
+    // 与 TUI 的 prompt-history 同口径：历史落 localStorage，刷新后还能翻。
+    ck('输入历史按会话写入 localStorage', await evalv(`(JSON.parse(localStorage.getItem('ocs.history') || '{}').ses_test || []).slice(-1)[0]`), '历史一');
+    // 等这次发送收尾，避免刷新时正在飞的请求把正文当失败草稿回填。
+    await sleep(600);
+    await open(base + '/');
+    ck('刷新后输入框为空', await evalv(`document.querySelector('#input').value`), '');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))`);
+    ck('刷新后 ↑ 仍取回上一条', await evalv(`document.querySelector('#input').value`), '历史一');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
+    ck('刷新后 ↓ 退回空草稿', await evalv(`document.querySelector('#input').value`), '');
+    // 历史仍按会话隔开：别的会话不能翻到这个会话发过的话。
+    await open(base + '/s/ses_1');
+    await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))`);
+    ck('别的会话翻不到本会话历史', await evalv(`document.querySelector('#input').value`), '');
+    await evalv(`localStorage.removeItem('ocs.history')`);
+
     // Tab / Shift+Tab 都切智能体。
     ck('起始智能体是 Build', await evalv(`document.querySelector('#agentSel').value`), 'build');
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`);

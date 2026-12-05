@@ -73,8 +73,10 @@ thread_local! {
     static MENTION_CB: RefCell<Option<Closure<dyn FnMut()>>> = RefCell::new(None);
     /// 工程命令按目录缓存；同一目录只向上游拉一次。
     static CMD_SERVER: RefCell<HashMap<String, Vec<CmdItem>>> = RefCell::new(HashMap::new());
-    /// 输入历史按会话存在内存里（旧版同档：刷新即清）。
+    /// 输入历史按会话保留 50 条。与 TUI 的 `prompt-history.jsonl` 同口径：
+    /// 落 localStorage，刷新和重开浏览器都还在；首次用到时从存储恢复。
     static HISTORY: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+    static HIST_LOADED: Cell<bool> = Cell::new(false);
     /// 待发送气泡的 id 序号：同一毫秒连发两条也不能撞 id。
     static PENDING_SEQ: Cell<u32> = Cell::new(0);
     static HIST_AT: Cell<i32> = Cell::new(-1);
@@ -1408,6 +1410,7 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 });
                 if let Some(sid) = sid {
                     drop_asks_for(sid);
+                    purge_history(&win, sid);
                 }
             }
             if win
@@ -3483,6 +3486,8 @@ fn restore_draft(win: &Window, doc: &Document, session: &str) {
 
 const CMD_LIMIT: usize = 12;
 const HISTORY_LIMIT: usize = 50;
+/// 输入历史的存储键：会话 id → 已发送文本。与 TUI 一样只留正文。
+const HISTORY_KEY: &str = "ocs.history";
 
 fn resize_input(input: &HtmlTextAreaElement) {
     // 上限交给 CSS 的 max-height(45vh)，与 JS 版一致；这里只保证「放得下正文」，
@@ -4238,10 +4243,77 @@ fn clear_input(win: &Window, doc: &Document, session: &str) {
     }
 }
 
-fn record_history(session: &str, text: &str) {
+/// 从 localStorage 恢复输入历史。只在首次用到时读一次；坏数据按空历史处理。
+fn load_history(win: &Window) {
+    if HIST_LOADED.with(|c| c.replace(true)) {
+        return;
+    }
+    let Some(raw) = local_get(win, HISTORY_KEY) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    HISTORY.with(|h| {
+        let mut map = h.borrow_mut();
+        for (session, list) in obj {
+            let Some(items) = list.as_array() else {
+                continue;
+            };
+            let arr: Vec<String> = items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string)
+                .collect();
+            if !arr.is_empty() {
+                let keep = arr.len().saturating_sub(HISTORY_LIMIT);
+                map.insert(session.clone(), arr[keep..].to_vec());
+            }
+        }
+    });
+}
+
+/// 整份写回。单条消息上限与 TUI 相同（按会话 50 条），体积可控。
+fn persist_history(win: &Window) {
+    let mut obj = serde_json::Map::new();
+    HISTORY.with(|h| {
+        for (session, arr) in h.borrow().iter() {
+            obj.insert(
+                session.clone(),
+                serde_json::Value::Array(
+                    arr.iter()
+                        .map(|text| serde_json::Value::String(text.clone()))
+                        .collect(),
+                ),
+            );
+        }
+    });
+    if obj.is_empty() {
+        local_remove(win, HISTORY_KEY);
+    } else if let Ok(text) = serde_json::to_string(&serde_json::Value::Object(obj)) {
+        local_set(win, HISTORY_KEY, &text);
+    }
+}
+
+fn purge_history(win: &Window, session: &str) {
+    load_history(win);
+    HISTORY.with(|h| {
+        h.borrow_mut().remove(session);
+    });
+    HIST_AT.with(|a| a.set(-1));
+    HIST_DRAFT.with(|d| d.borrow_mut().clear());
+    persist_history(win);
+}
+
+fn record_history(win: &Window, session: &str, text: &str) {
     if text.trim().is_empty() || session.is_empty() {
         return;
     }
+    load_history(win);
     HISTORY.with(|h| {
         let mut map = h.borrow_mut();
         let arr = map.entry(session.to_string()).or_default();
@@ -4254,6 +4326,7 @@ fn record_history(session: &str, text: &str) {
     });
     HIST_AT.with(|a| a.set(-1));
     HIST_DRAFT.with(|d| d.borrow_mut().clear());
+    persist_history(win);
 }
 
 fn history_key(input: &HtmlTextAreaElement, session: &str, ev: &KeyboardEvent) -> bool {
@@ -6135,7 +6208,7 @@ fn command_key(ev: &KeyboardEvent, win: &Window, doc: &Document, session: &str) 
                     .map(|el| el.value())
                     .unwrap_or_default();
                 close_commands(doc);
-                record_history(session, &text);
+                record_history(win, session, &text);
                 clear_input(win, doc, session);
                 if panel {
                     run_panel_command(win, doc, session, &name);
@@ -6229,7 +6302,7 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                     .map(|el| el.value())
                     .unwrap_or_default();
                 close_commands(&doc);
-                record_history(&session, &text);
+                record_history(&win, &session, &text);
                 clear_input(&win, &doc, &session);
                 if !name.is_empty() {
                     run_panel_command(&win, &doc, &session, &name);
@@ -6542,6 +6615,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
         return Ok(());
     };
     let input: HtmlTextAreaElement = input.dyn_into()?;
+    load_history(win);
     // 无脚本时提示「点发送」；脚本就位后才承诺 Enter 行为。
     let _ = input.set_attribute(
         "placeholder",
@@ -6635,7 +6709,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             }
             if ev.key() == "Enter" && !ev.shift_key() {
                 ev.prevent_default();
-                record_history(&session, &input.value());
+                record_history(&win, &session, &input.value());
                 if let Some(form) = input.closest("form").ok().flatten() {
                     if let Some(form) = form.dyn_ref::<HtmlFormElement>() {
                         let _ = form.request_submit();
@@ -6686,7 +6760,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
         let send_busy = Rc::new(Cell::new(false));
         let submit = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             let text = input.value();
-            record_history(&session, &text);
+            record_history(&win, &session, &text);
             let Some((name, args)) = parse_command(&text) else {
                 ev.prevent_default();
                 send_message(&win, &doc, &session, &form_el, &input, &send_busy);
