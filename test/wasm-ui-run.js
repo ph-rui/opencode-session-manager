@@ -724,6 +724,12 @@ function serveFixture() {
           inbox: ib === inboxVersion ? '' : inboxHtml(),
         }));
       }
+      // ses_1 / ses_2 的页面同样会起轮询，但夹具只需要「有应答」：
+      // 204 不改页面，也不会在控制台留下 404。
+      if (/^\/s\/ses_[^/]+\/live$/.test(url.pathname)) {
+        res.writeHead(204, { 'cache-control': 'no-store' });
+        return res.end();
+      }
       if (url.pathname === '/debug/actions' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(actionRequests));
       }
@@ -1074,15 +1080,20 @@ async function startChrome() {
       if (!keepAttachments) await resetAttachments();
       await send('Page.navigate', { url });
       await sleep(1200);
-      // wasm 实例化结束后 start() 才跑，多等一轮确认交互已接管。
-      for (let i = 0; i < 20; i++) {
-        if (await evalv(`(() => {
-          const input = document.querySelector('#input');
-          if (input && input.placeholder.includes('Enter 发送')) return true;
-          return !!document.querySelector('.home-shell') && !!document.getElementById('rowMenu') && !!document.querySelector('#tabStrip .tab');
-        })()`)) break;
+      // wasm 实例化结束后 start() 才跑；等它写在 <html> 上的就绪标记，
+      // 避免在交互接管前断言面板、提示条或滚动位置。
+      const started = Date.now();
+      let ready = false;
+      while (Date.now() - started < 10000) {
+        try {
+          if (await evalv(`document.documentElement.dataset.ocsReady === '1'`)) {
+            ready = true;
+            break;
+          }
+        } catch (_) { /* 导航尚未落地，重试 */ }
         await sleep(100);
       }
+      if (!ready) throw new Error('wasm 未就绪: ' + url);
     };
     const atBottom = () => evalv(`(() => { const b = document.querySelector('#messages'); return b.scrollHeight - b.scrollTop - b.clientHeight < 2; })()`);
     const waitFor = async (expression, timeout = 5000) => {
@@ -1314,6 +1325,9 @@ async function startChrome() {
     ck('发送中按钮不可点', await evalv(`document.querySelector('.send-btn').disabled`), true);
     ck('发送中按钮文案', await evalv(`document.querySelector('.send-btn').textContent.trim()`), '发送中…');
     ckTrue('真实消息随后到达', await waitFor(`!!document.querySelector('#msg_sent')`, 5000));
+    // 轮询可能先补上真实消息；发送回包的处理还没跑完时要等按钮恢复，
+    // 否则会读到还没弹出的提示和「发送中…」。
+    await waitFor(`!document.querySelector('.send-btn').disabled`, 5000);
     ck('真实消息替换气泡', await evalv(`document.querySelectorAll('article.pending-send').length`), 0);
     ck('发送成功提示', await evalv(`document.querySelector('#toast').textContent`), '已发送');
     ck('发送按钮恢复', await evalv(`document.querySelector('.send-btn').disabled`), false);
@@ -1357,8 +1371,9 @@ async function startChrome() {
     await open(base + '/?ok=' + encodeURIComponent('已发送'));
     ck('提示条显示服务端消息', await evalv(`document.querySelector('#toast').textContent`), '已发送');
     ck('提示条从地址栏移除 ok', await evalv(`location.search`), '');
-    await sleep(2000);
-    ckTrue('2.6 秒后提示条隐藏', await evalv(`document.querySelector('#toast').hasAttribute('hidden')`));
+    // 自动隐藏由 wasm 的 2600ms 定时器负责，页面载入慢时不能按固定睡眠判。
+    ckTrue('提示条 2.6 秒后自动隐藏',
+      await waitFor(`document.querySelector('#toast').hasAttribute('hidden')`, 4000));
 
     /* 7. 顶栏即时筛选 */
     await open(base + '/');
@@ -1713,9 +1728,14 @@ async function startChrome() {
     ckTrue('SSE 连上后状态条带服务地址',
       await waitFor(`document.getElementById('status').textContent.includes('已连接 http://127.0.0.1:49374')`, 5000));
     await open(base + '/?sse=dead');
-    ckTrue('事件流断开后状态条置红',
-      await waitFor(`document.getElementById('status').classList.contains('bad')`, 5000));
-    ck('事件流断开文案', await evalv(`document.getElementById('status').textContent`), '事件流断开,重连中…');
+    // health 与 SSE onerror 都会写状态条，类名和文案要在同一次取值里判，
+    // 否则两条消息之间切走会读到上一次的文案。
+    ckTrue('事件流断开后状态条置红', await waitFor(`(() => {
+      const s = document.getElementById('status');
+      return s.classList.contains('bad') && s.textContent === '事件流断开,重连中…';
+    })()`, 5000));
+    ckTrue('事件流断开文案',
+      await waitFor(`document.getElementById('status').textContent === '事件流断开,重连中…'`, 5000));
 
     /* 8k. 代码块复制按钮 */
     await open(base + '/');
@@ -2520,8 +2540,11 @@ async function startChrome() {
 
     await typeIn('/subagents', 10);
     await pressEnter();
-    await sleep(500);
-    ck('打开子会话弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '子会话');
+    // 子会话列表同样要等一次接口；标题可能是上一个弹层留下的，必须同时看 open。
+    ckTrue('打开子会话弹层', await waitFor(`(() => {
+      const d = document.querySelector('#dlgPick');
+      return d.open && document.querySelector('#pickTitle').textContent === '子会话';
+    })()`, 5000));
     ckTrue('子会话弹层显示标题', (await pickList())[0].includes('子会话甲'));
     await pickKey('Enter');
     ckTrue('选中子会话后同文档切换', await waitFor(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id === 'ses_1'`, 4000));
@@ -2547,7 +2570,7 @@ async function startChrome() {
     ck('打开导出弹窗', await evalv(`document.getElementById('dlgExport').open`), true);
     ck('Markdown 时隐藏脱敏项', await evalv(`document.getElementById('exportSanitizeRow').hidden`), true);
     await evalv(`document.getElementById('exportOk').click()`);
-    ckTrue('Markdown 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.includes('已导出')`, 3000));
+    ckTrue('Markdown 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.endsWith('.md')`, 3000));
     ck('导出成功后关闭弹窗', await evalv(`document.getElementById('dlgExport').open`), false);
 
     await typeIn('/export', 7);
@@ -2557,7 +2580,7 @@ async function startChrome() {
     ck('JSON 时显示脱敏项', await evalv(`document.getElementById('exportSanitizeRow').hidden`), false);
     await evalv(`(() => { const s = document.getElementById('exportSanitize'); s.checked = false; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await evalv(`document.getElementById('exportOk').click()`);
-    ckTrue('JSON 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.includes('已导出')`, 3000));
+    ckTrue('JSON 导出给出提示', await waitFor(`document.querySelector('#toast').textContent.endsWith('.json')`, 3000));
     const exported = await (await fetch(base + '/debug/export')).json();
     ck('先导出 Markdown', exported[0] && exported[0].format, 'md');
     ck('JSON 原样导出带 raw=1', exported[1] && exported[1].format + '|' + exported[1].query, 'json|?raw=1');
@@ -2567,8 +2590,12 @@ async function startChrome() {
     await sleep(400);
     await typeIn('/skills', 7);
     await pressEnter();
-    await sleep(400);
-    ck('打开技能弹层', await evalv(`document.querySelector('#pickTitle').textContent`), '选择技能');
+    // 技能列表要等 /api/skill 回来，慢机器上固定 400ms 不够。
+    const skillPickerReady = `(() => {
+      const d = document.querySelector('#dlgPick');
+      return d.open && document.querySelector('#pickTitle').textContent === '选择技能';
+    })()`;
+    ckTrue('打开技能弹层', await waitFor(skillPickerReady, 5000));
     ckTrue('技能弹层按目录拉取', (await pickList())[0].includes('演示技能'));
     await pickKey('Enter');
     await sleep(120);
@@ -2577,7 +2604,7 @@ async function startChrome() {
 
     await typeIn('/skills', 7);
     await pressEnter();
-    await sleep(400);
+    await waitFor(skillPickerReady, 5000);
     await pickKey('Enter');
     await sleep(120);
     ck('重新选择仍插入一个技能', await evalv(`document.querySelector('#input').value`), '@sk_demo ');

@@ -622,6 +622,16 @@ fn apply_scroll_anchor(doc: &Document, box_el: &Element, memo: &ScrollMemo) {
     set_last_top(box_el.scroll_top() as f64);
 }
 
+/// 标记 `start()` 已经跑完，供脚本判断交互已经接管。
+///
+/// 只写 `<html>` 上的一个属性，样式与业务逻辑都不读它；同文档切标签不经过
+/// `start()`，标记保持不变。
+fn mark_ready(doc: &Document) {
+    if let Some(root) = doc.document_element() {
+        let _ = root.set_attribute("data-ocs-ready", "1");
+    }
+}
+
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
     let win = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
@@ -648,11 +658,13 @@ pub fn start() -> Result<(), JsValue> {
         setup_update_guard(&win, &doc)?;
         setup_whats_new(&win, &doc)?;
         newdlg::setup(&win, &doc)?;
+        mark_ready(&doc);
         return Ok(());
     }
     mount_session(&win, &doc)?;
     // 标签栏改成同文档切换后，浏览器前进/后退也要按同一套流程换内容。
     setup_popstate(&win, &doc)?;
+    mark_ready(&doc);
     Ok(())
 }
 
