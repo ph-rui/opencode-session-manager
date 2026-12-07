@@ -122,7 +122,7 @@ const SIDE_ROWS = (() => {
   return out + '</tbody></table></div>';
 })();
 
-const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
+const FIXTURE_HTML = (withToast, live, slow, order) => `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -141,7 +141,7 @@ const FIXTURE_HTML = (withToast, live, slow) => `<!doctype html>
 <span class="status ok" id="status">已连接</span>
 </form></header>
 <div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
-<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : order ? 'order-stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -639,6 +639,24 @@ function serveFixture() {
             inbox: '',
           }));
         }
+        // 后台标签页暂停轮询期间漏掉的旧消息：补进来时要按 data-created 插回原位，
+        // 不能追加到页尾（页尾可能已经有 SSE 先写出的最新一条）。
+        if (since === 'order-stale' && ib === inboxVersion) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({
+            fp: 'order-fp',
+            state_text: '空闲',
+            state_class: '',
+            running: false,
+            retrying: false,
+            updated: '刚刚',
+            drop: [],
+            html: '<article class="msg assistant" id="msg_mid" data-h="mid" data-created="1700000040000">' +
+              '<div class="content">补进来的旧消息</div></article>',
+            ib: inboxVersion,
+            inbox: '',
+          }));
+        }
         if (since !== 'stale' && ib === inboxVersion) {
           res.writeHead(204, { 'cache-control': 'no-store' });
           return res.end();
@@ -917,7 +935,7 @@ function serveFixture() {
           sseDead = url.searchParams.get('sse') === 'dead';
           updatePosts = 0;
         }
-        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow')));
+        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -2605,6 +2623,14 @@ async function startChrome() {
     ckTrue('运行中显示中断按钮', !(await evalv(`document.querySelector('#interruptForm').hasAttribute('hidden')`)));
     ckTrue('运行中显示投递方式', !(await evalv(`document.querySelector('#delivery').hasAttribute('hidden')`)));
     ckTrue('轮询响应不回退滚动', await atBottom());
+
+    /* 11a. 后台标签页漏掉的旧消息补进来时按 data-created 插回原位 */
+    await open(base + '/?order=1');
+    ckTrue('漏掉的旧消息补进消息区',
+      await waitFor(`!!document.querySelector('#msgList #msg_mid')`, 6000));
+    ck('补进来的旧消息按时间插回两条用户消息之间',
+      await evalv(`[...document.querySelectorAll('#msgList article.msg')].map(e => e.id).slice(0, 3)`),
+      ['msg_u1', 'msg_mid', 'msg_u2']);
 
     /* 11b. 待发送队列 */
     await open(base + '/');

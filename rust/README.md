@@ -302,9 +302,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 154 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 527 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 534 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 490 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 505 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -320,7 +320,7 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
 顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放、消息与附件图片预览、
-SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、状态条实时刷新
+SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
 与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
 换页)、带附件的服务端命令(multipart)、页内导航(新建、切换会话、时间线定位、子会话、

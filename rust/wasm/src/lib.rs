@@ -8118,6 +8118,42 @@ fn apply_inbox(doc: &Document, value: &serde_json::Value) {
     let _ = old.replace_with_with_node_1(node);
 }
 
+/// 补进来的消息还不在 DOM 里时，按 `data-created` 插回原位。
+///
+/// 后台标签页会暂停轮询，但 SSE 仍在把最新一条写成「输出中」；回到前台后，
+/// 对账把这期间漏掉的旧消息当新节点追加，就会排到最新一条下面。这里按消息
+/// 时间找第一条更晚的兄弟节点插进去；本地占位（流式、待发送气泡）没有时间，
+/// 视作比带时间的旧消息更新，旧消息插在它们前面。
+fn insert_article_in_order(list: &Element, el: &Element) {
+    let created = el
+        .get_attribute("data-created")
+        .and_then(|v| v.parse::<u64>().ok());
+    let Some(created) = created else {
+        let _ = list.append_child(el.unchecked_ref());
+        return;
+    };
+    let Ok(nodes) = list.query_selector_all("article.msg") else {
+        let _ = list.append_child(el.unchecked_ref());
+        return;
+    };
+    for i in 0..nodes.length() {
+        let Some(node) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        let other = node
+            .get_attribute("data-created")
+            .and_then(|v| v.parse::<u64>().ok());
+        if other.is_some_and(|other| other <= created) {
+            continue;
+        }
+        let new_node: &web_sys::Node = el.unchecked_ref();
+        let ref_node: &web_sys::Node = node.unchecked_ref();
+        let _ = list.insert_before(new_node, Some(ref_node));
+        return;
+    }
+    let _ = list.append_child(el.unchecked_ref());
+}
+
 /// 返回 false 表示这一轮没重绘消息（用户选中了文字），指纹保持不变，下一轮再试。
 fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::Value) -> bool {
     apply_inbox(doc, value);
@@ -8266,10 +8302,7 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
                     close_details(&el, &closed);
                     resume_stream(&doc, &el, text.as_deref(), reasoning.as_deref());
                 }
-                None => {
-                    let node: &web_sys::Node = el.unchecked_ref();
-                    let _ = list.append_child(node);
-                }
+                None => insert_article_in_order(&list, &el),
             }
         }
     }
