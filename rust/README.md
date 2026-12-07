@@ -215,7 +215,9 @@ diff 视图默认 `auto`:按消息区容器宽度在统一与并排之间切换,
 会先启动拖链接。标签右键菜单为「关闭此标签 / 关闭其他标签」,仅剩一个标签时后者置灰。
 会话行右键菜单为「打开 / 改名 / 移动 / 分叉 / 置顶 / 复制会话 ID / 复制转录 / 归档 /
 删除」,置顶与归档按当前状态切换文案;动作复用页面已有的 POST 端点,改名与移动用
-`prompt()` 取值,删除进入确认页。两个菜单在光标处展开并夹回视口,点菜单外或按 Esc 收起。
+`prompt()` 取值,删除弹出页内确认框(文案带会话标题),确认后提交同一个 POST 并
+回到列表;脚本缺失时链接仍指向 `/s/{id}/delete` 确认页。两个菜单在光标处展开并夹回视口,
+点菜单外或按 Esc 收起。
 动作成功后按当前地址替换历史条目并保留筛选与布局参数,不因一次置顶多出一条回退记录。
 手机没有右键操作,会话行仍走会话页的「更多」菜单(收在标题行的「会话信息」浮层里),命令面板里也有改名、删除、分叉等同一组动作。
 
@@ -287,7 +289,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/pages/live.rs` | 会话页轮询(指纹、状态、按 hash 增量回传) |
 | `src/web/pages/asks.rs` | 待应答内容的增量端点(指纹未变 204) |
 | `src/web/pages/part.rs` | 单条工具/文本全文页(阶段 3) |
-| `src/web/pages/actions.rs` | 会话动作与删除确认页(阶段 4) |
+| `src/web/pages/actions.rs` | 会话动作与删除确认页(无脚本兜底) |
 | `src/web/pages/composer.rs` | 发送消息、附件与执行命令(阶段 4b) |
 | `src/web/pages/home.rs` | `POST /prefs/thinking` 偏好写入 |
 | `src/web/highlight.rs` | diff 语法着色与行内高亮 |
@@ -306,9 +308,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 154 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 534 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 537 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 516 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 532 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -323,7 +325,7 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 改打 Node 版 `49451`,继续覆盖 `server.js`。SSR 页面由 `ssr-page-run.js`、`ssr-list-run.js`
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
-顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放与跨会话切换/刷新恢复、消息与附件图片预览、
+顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放与跨会话切换/刷新恢复、删除会话确认弹窗、消息与附件图片预览、
 SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
 与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档

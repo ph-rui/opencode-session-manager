@@ -185,6 +185,7 @@ ${SIDE_ROWS}
 <form method="post" action="/s/ses_test/undo" id="undoForm"><button type="submit">撤销</button></form>
 <form method="post" action="/s/ses_test/redo" id="redoForm"><button type="submit">重做</button></form>
 <div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form><form method="post" action="/s/ses_test/fork" id="forkForm"><input type="hidden" name="csrf" value="test-csrf"></form></div>
+<a class="danger" href="/s/ses_test/delete">删除</a>
 </div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
 <label class="attach" hidden>📎<input type="file" name="files" multiple></label>
@@ -247,6 +248,19 @@ ${SIDE_ROWS}
 <dialog id="dlgWhatsNew" class="dlg dlgwn" aria-labelledby="wnTitle">
 <div class="wn"><div class="wn-head"><span class="wn-kicker">OpenCode 已更新</span><h3 id="wnTitle">What's new</h3><p class="wn-sub" id="wnSub"></p></div><div class="wn-body" id="wnBody"></div><div class="wn-foot"><a class="chip" id="wnLink" href="#" target="_blank" rel="noopener" hidden>在 GitHub 查看</a><button type="button" class="chip primary" id="wnClose">开始使用</button></div></div>
 </dialog>
+<dialog id="dlgDelete" class="dlg" aria-labelledby="dlgDeleteTitle">
+<div class="dlgform">
+<h3 id="dlgDeleteTitle">删除会话</h3>
+<p class="dlgmsg" id="dlgDeleteText">即将删除「会话页交互夹具」。会话与消息会从 OpenCode 中移除，不能恢复。</p>
+<form method="post" action="/s/ses_test/delete" id="dlgDeleteForm">
+<input type="hidden" name="csrf" value="test-csrf">
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="submit" class="chip danger" id="dlgDeleteOk">确认删除</button>
+</div>
+</form>
+</div>
+</dialog>
 <div id="toast" class="ok" role="status"${withToast ? '' : ' hidden'}>${withToast ? '已发送' : ''}</div>
 <script src="/ocs_wasm.js${slow ? '?delay=800' : ''}"></script>
 </body>
@@ -291,6 +305,19 @@ const FIXTURE_LIST = `<!doctype html>
 <p>列表夹具</p>
 </section>
 </div>
+<dialog id="dlgDelete" class="dlg" aria-labelledby="dlgDeleteTitle">
+<div class="dlgform">
+<h3 id="dlgDeleteTitle">删除会话</h3>
+<p class="dlgmsg" id="dlgDeleteText">会话与消息会从 OpenCode 中移除，不能恢复。</p>
+<form method="post" action="" id="dlgDeleteForm">
+<input type="hidden" name="csrf" value="list-csrf">
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="submit" class="chip danger" id="dlgDeleteOk">确认删除</button>
+</div>
+</form>
+</div>
+</dialog>
 <script src="/ocs_wasm.js"></script>
 </body></html>`;
 
@@ -380,6 +407,10 @@ function serveFixture() {
   let dlgFailCreate = false;
   // 导出弹窗请求记录：格式、查询参数与是否真的走到下载接口。
   let exportRequests = [];
+  // 删除会话确认弹窗：每次提交记一条，用来断言「取消不发、确认只发一次」。
+  let deleteRequests = [];
+  // 带 ?ok= 的列表页载入次数：删除后的 303 应恰好落到一次成功提示。
+  let okLoads = 0;
   let dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
@@ -530,6 +561,19 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/sends' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount, body: lastSendBody }));
+      }
+      if (req.method === 'POST' && /^\/s\/ses_[^/]+\/delete$/.test(url.pathname)) {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          deleteRequests.push({ path: url.pathname, body });
+          res.writeHead(303, { location: '/?ok=' + encodeURIComponent('已删除会话'), 'cache-control': 'no-store' });
+          res.end();
+        });
+        return;
+      }
+      if (url.pathname === '/debug/deletes' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: deleteRequests.length, last: deleteRequests[deleteRequests.length - 1] || null, okLoads }));
       }
       if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move|undo|redo)$/.test(url.pathname)) {
         let body = '';
@@ -931,9 +975,13 @@ function serveFixture() {
           sendCount = 0;
           sentHtml = '';
           lastSendBody = '';
+          deleteRequests = [];
+          okLoads = 0;
           listLive = false;
           sseDead = url.searchParams.get('sse') === 'dead';
           updatePosts = 0;
+        } else {
+          okLoads += 1;
         }
         return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order')));
       }
@@ -1802,6 +1850,44 @@ async function startChrome() {
       await evalv(`document.querySelector('.tab.active').dataset.id`), 'ses_test');
     ck('标签列表同步写 cookie',
       await evalv(`decodeURIComponent(document.cookie).includes(${JSON.stringify(cookieTabs)})`), true);
+
+    /* 8p. 删除会话：页内确认弹窗，链接保留给无脚本兜底 */
+    ck('删除链接仍在（无脚本兜底）', await evalv(`!!document.querySelector('a.danger[href="/s/ses_test/delete"]')`), true);
+    await evalv(`document.querySelector('a.danger[href="/s/ses_test/delete"]').click()`);
+    await sleep(150);
+    ck('点删除不跳转', await evalv(`location.pathname`), '/');
+    ck('弹出删除确认框', await evalv(`document.getElementById('dlgDelete').open`), true);
+    ck('确认框用模板渲染的标题', await evalv(`document.getElementById('dlgDeleteText').textContent`), '即将删除「会话页交互夹具」。会话与消息会从 OpenCode 中移除，不能恢复。');
+    ck('默认焦点在取消', await evalv(`document.activeElement.textContent`), '取消');
+    await evalv(`document.querySelector('#dlgDelete [data-close]').click()`);
+    await sleep(100);
+    ck('取消关闭弹窗', await evalv(`document.getElementById('dlgDelete').open`), false);
+    ck('取消不发删除请求', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.count)`), 0);
+    await evalv(`document.querySelector('a.danger[href="/s/ses_test/delete"]').click()`);
+    await sleep(100);
+    await evalv(`document.getElementById('dlgDelete').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await sleep(100);
+    ck('点遮罩关闭弹窗', await evalv(`document.getElementById('dlgDelete').open`), false);
+
+    // 行菜单的「删除」走同一个弹窗，标题取该行的 data-title。
+    const rowTitle = await evalv(`document.querySelector('tr[data-id="ses_1"]').dataset.title`);
+    await evalv(`(() => {
+      const tr = document.querySelector('tr[data-id="ses_1"]');
+      tr.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(100);
+    await evalv(`document.querySelector('#rowMenu [data-act="del"]').click()`);
+    await sleep(100);
+    ck('行菜单删除也弹窗', await evalv(`document.getElementById('dlgDelete').open`), true);
+    ck('行菜单用该行标题', await evalv(`document.getElementById('dlgDeleteText').textContent`), `即将删除「${rowTitle}」。会话与消息会从 OpenCode 中移除，不能恢复。`);
+    ck('行菜单不跳转', await evalv(`location.pathname`), '/');
+    ck('行菜单填对提交地址', await evalv(`document.getElementById('dlgDeleteForm').getAttribute('action')`), '/s/ses_1/delete');
+    await evalv(`document.getElementById('dlgDeleteOk').click()`);
+    await sleep(1000);
+    ck('确认后只提交一次', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.count)`), 1);
+    ck('提交带 csrf', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.last.body.includes('csrf=test-csrf'))`), true);
+    ck('提交地址是该行会话', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.last.path)`), '/s/ses_1/delete');
+    ck('删除后按 303 回到列表并带成功提示', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.okLoads)`), 1);
 
     /* 9. 输入区收起 */
     await evalv(`localStorage.removeItem('ocs.composerHidden')`);

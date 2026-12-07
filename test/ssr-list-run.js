@@ -1002,6 +1002,10 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('确认页含会话标题', confirmPage.raw.includes('Alpha 会话'));
     ckTrue('确认页表单指向删除', confirmPage.raw.includes('/s/ses_a1/delete'));
     ckTrue('会话页进入时取消回会话', confirmPage.raw.includes('href="/s/ses_a1">取消</a>'));
+    ckTrue('会话页带删除确认弹窗', convo.raw.includes('id="dlgDelete"'));
+    ckTrue('会话页删除链接留给无脚本', convo.raw.includes('href="/s/ses_a1/delete"'));
+    const listPage = await request(port, 'GET', '/');
+    ckTrue('列表页也带删除确认弹窗', listPage.raw.includes('id="dlgDelete"'));
     const confirmBack = await request(port, 'GET', '/s/ses_a1/delete?back=list');
     ckTrue('列表进入时返回列表', confirmBack.raw.includes('<a href="/">返回列表</a>'));
     ckTrue('列表进入时取消回列表', confirmBack.raw.includes('href="/">取消</a>'));

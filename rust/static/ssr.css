@@ -4515,6 +4515,13 @@ dialog.dlg.dlgwn {
   border-radius: 4px;
 }
 
+/* 删除会话等破坏性确认弹窗的正文：比 .dlghint 大一档，便于判断后果。 */
+.dlgmsg {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
 .dlgerr {
   margin: 0 0 12px;
   font-size: 12px;

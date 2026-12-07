@@ -637,6 +637,7 @@ pub fn start() -> Result<(), JsValue> {
         setup_toast(&win, &doc)?;
         setup_tabs(&win, &doc, "")?;
         setup_row_menu(&win, &doc)?;
+        setup_delete_confirm(&win, &doc)?;
         setup_list_live(&win, &doc)?;
         // 列表页左栏的宽度拖动 / 收起复用会话页的 setup_side（分栏条在列表页同样渲染）。
         if let Some(shell) = doc.query_selector(".home-shell").ok().flatten() {
@@ -697,6 +698,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     }
     setup_picker(win, doc)?;
     setup_export(win, doc)?;
+    setup_delete_confirm(win, doc)?;
     setup_tabs(win, doc, &session)?;
     setup_row_menu(win, doc)?;
     // 滚动位置已经还原：首屏隐藏消息区，避免 SSR 先画在顶上再被 WASM 拉走。
@@ -1991,6 +1993,10 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 "copyid" => copy_text(&win, &doc, id),
                 "transcript" => copy_transcript(&win, &doc, &id),
                 "del" => {
+                    let title = row.get_attribute("data-title").unwrap_or_default();
+                    if open_delete_dialog(&doc, &id, &title) {
+                        return;
+                    }
                     let suffix = if on_list { "?back=list" } else { "" };
                     let _ = win.location().set_href(&format!("/s/{id}/delete{suffix}"));
                 }
@@ -4792,6 +4798,125 @@ fn setup_whats_new(_win: &Window, doc: &Document) -> Result<(), JsValue> {
     let _ = dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
     click.forget();
     close_cb.forget();
+    Ok(())
+}
+
+/* ---------------- 删除会话确认弹窗 ---------------- */
+
+/// 打开删除确认弹窗，返回是否真的打开。`id` 决定提交地址，`title` 写进说明；
+/// 会话页的模板已按同一个口径渲染好文案，列表页由这里按行填入。
+fn open_delete_dialog(doc: &Document, id: &str, title: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    let Some(dlg) = doc
+        .get_element_by_id("dlgDelete")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    else {
+        return false;
+    };
+    let Some(form) = doc
+        .get_element_by_id("dlgDeleteForm")
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    else {
+        return false;
+    };
+    form.set_action(&format!("/s/{id}/delete"));
+    // 标题未知时保留模板渲染的文案：会话页本来就带着真实标题。
+    if !title.is_empty() {
+        if let Some(text) = doc.get_element_by_id("dlgDeleteText") {
+            let _ = text.set_text_content(Some(&format!(
+                "即将删除「{title}」。会话与消息会从 OpenCode 中移除，不能恢复。"
+            )));
+        }
+    }
+    // 上一次提交后按钮被禁用过，重新打开时恢复。
+    if let Some(btn) = doc.get_element_by_id("dlgDeleteOk") {
+        let _ = btn.remove_attribute("disabled");
+    }
+    if !dlg.open() {
+        let _ = dlg.show_modal();
+    }
+    // 焦点默认落在「取消」上，误按 Enter 不会删掉会话。
+    if let Ok(Some(cancel)) = doc.query_selector("#dlgDelete [data-close]") {
+        if let Some(cancel) = cancel.dyn_ref::<HtmlElement>() {
+            let _ = cancel.focus();
+        }
+    }
+    true
+}
+
+fn setup_delete_confirm(_win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let Some(dlg) = doc
+        .get_element_by_id("dlgDelete")
+        .and_then(|el| el.dyn_into::<HtmlDialogElement>().ok())
+    else {
+        return Ok(());
+    };
+    let dlg_el: Element = dlg.clone().into();
+
+    // 点遮罩关闭：事件目标是 dialog 本身，点内容时是内层节点。
+    let click = {
+        let dlg = dlg.clone();
+        let dlg_el = dlg_el.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let target = ev.target().and_then(|t| t.dyn_into::<Element>().ok());
+            if target.map(|el| el == dlg_el).unwrap_or(false) {
+                let _ = dlg.close();
+            }
+        })
+    };
+    dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    click.forget();
+
+    // 提交一次后禁用按钮，连点不会发出两次删除。
+    if let Some(form) = doc.get_element_by_id("dlgDeleteForm") {
+        let doc2 = doc.clone();
+        let submit = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            if let Some(btn) = doc2.get_element_by_id("dlgDeleteOk") {
+                let _ = btn.set_attribute("disabled", "");
+            }
+        });
+        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
+        submit.forget();
+    }
+
+    // 会话页工具区的「删除」是链接：拦下跳转，改弹窗；无脚本时仍落到确认页。
+    let Some(body) = doc.body() else {
+        return Ok(());
+    };
+    let open = {
+        let doc = doc.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            let Some(link) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .and_then(|el| el.closest("a[href$='/delete']").ok().flatten())
+            else {
+                return;
+            };
+            let href = link.get_attribute("href").unwrap_or_default();
+            let Some(id) = href
+                .strip_prefix("/s/")
+                .and_then(|rest| rest.strip_suffix("/delete"))
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+            else {
+                return;
+            };
+            let title = doc
+                .query_selector(".chat-titleline h1")
+                .ok()
+                .flatten()
+                .and_then(|el| el.text_content())
+                .unwrap_or_default();
+            let title = title.trim().to_string();
+            if open_delete_dialog(&doc, id, &title) {
+                ev.prevent_default();
+            }
+        })
+    };
+    body.add_event_listener_with_callback("click", open.as_ref().unchecked_ref())?;
+    open.forget();
     Ok(())
 }
 

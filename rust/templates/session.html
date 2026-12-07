@@ -293,6 +293,19 @@
 <img id="imgView" alt="">
 </div>
 </dialog>
+<dialog id="dlgDelete" class="dlg" aria-labelledby="dlgDeleteTitle">
+<div class="dlgform">
+<h3 id="dlgDeleteTitle">删除会话</h3>
+<p class="dlgmsg" id="dlgDeleteText">即将删除「{{ title }}」。会话与消息会从 OpenCode 中移除，不能恢复。</p>
+<form method="post" action="/s/{{ id }}/delete" id="dlgDeleteForm">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="dlgacts">
+<button type="button" class="chip" data-close>取消</button>
+<button type="submit" class="chip danger" id="dlgDeleteOk">确认删除</button>
+</div>
+</form>
+</div>
+</dialog>
 <div id="toast" class="{% if !flash_err.is_empty() %}bad{% else %}ok{% endif %}" role="{% if !flash_err.is_empty() %}alert{% else %}status{% endif %}"{% if flash_err.is_empty() && flash_ok.is_empty() %} hidden{% endif %}>{% if !flash_err.is_empty() %}{{ flash_err }}{% else if !flash_ok.is_empty() %}{{ flash_ok }}{% endif %}</div>
 </section>
 </div>
