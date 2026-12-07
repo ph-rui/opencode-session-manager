@@ -2264,6 +2264,13 @@ async function startChrome() {
     await typeIn('/', 1);
     ck('行首斜杠打开命令面板', await evalv(`!document.querySelector('#cmds').hidden`), true);
     ck('面板最多显示 12 条', await evalv(`document.querySelectorAll('#cmds .cmd-item').length`), 12);
+    // 行首 `/` 之后再出现 `/` 的是绝对路径，不当命令词。
+    const absPath = '/media/sangfor/vdb/nxp/imx95/real-time-edge/';
+    await typeIn(absPath, absPath.length);
+    ck('行首绝对路径不弹命令面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+    await typeIn('看看 /cop', '看看 /cop'.length);
+    ck('行中的 / 不弹命令面板', await evalv(`document.querySelector('#cmds').hidden`), true);
+    await typeIn('/', 1);
     ck('面板命令带「面板」标记', await evalv(`[...document.querySelectorAll('#cmds .cmd-item')].some(e => e.textContent.includes('面板'))`), true);
     await typeIn('/rev', 4);
     ck('工程命令不带「面板」标记', await evalv(`(() => {

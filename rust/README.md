@@ -99,7 +99,8 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 同名文件引用不再重复计入 `files[]`。技能选择与草稿一样按会话留在内存里,发送或清空正文后
 作废,刷新后只保留草稿文字。
 
-命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;列表合并工程命令
+命令面板:输入框行首敲 `/` 打开,`Ctrl+P` 随时强开;行首 `/` 之后再出现 `/`(如粘贴
+绝对路径)按路径处理,面板直接收起;列表合并工程命令
 (`/api/command`,按目录缓存)与内置面板命令,同名以服务端为准,最多 12 条,↑↓ 移动、
 Enter/Tab 选中、Esc 只关面板不中断。服务端命令走本站 `/s/{id}/command`(multipart),
 附件与参数里的 `@` 引用合并进 `files[]` 后转给上游,成功后清空输入、附件与引用并原位刷新;
@@ -310,7 +311,7 @@ cargo test                                          # 154 项纯逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 537 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 532 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 534 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0

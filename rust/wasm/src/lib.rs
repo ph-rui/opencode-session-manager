@@ -3635,12 +3635,14 @@ fn utf16_len(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
 
-/// 光标前最后一个 `/token`（必须在行首）。偏移是 UTF-16。
+/// 行首的 `/token`：`/` 必须在一行开头，之后到光标的整段都算查询词。
+/// 偏移是 UTF-16。
 fn cmd_query(value: &str, caret: u32) -> Option<(u32, u32, String)> {
     let before = utf16_slice(value, 0, caret);
     let line = before.rsplit('\n').next().unwrap_or("");
-    let pos = line.rfind('/')?;
-    let token = &line[pos + 1..];
+    // 行首那个 `/` 之后整段都算查询词：绝对路径里的 `/` 因此留在查询词里，
+    // 由上层按「不像命令名」收起，与 JS 版 `(^|\n)\/` 的口径一致。
+    let token = line.strip_prefix('/')?;
     if token.chars().any(|c| c.is_whitespace()) || token.chars().count() > 120 {
         return None;
     }
