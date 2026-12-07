@@ -706,7 +706,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     setup_composer_toggle(win, doc)?;
     setup_controls(win, doc)?;
     setup_images(win, doc)?;
-    setup_attach(win, doc)?;
+    setup_attach(win, doc, &session)?;
     let live = setup_live(win, doc, &session)?;
     setup_events(win, doc, &session, live.clone())?;
     setup_asks(win, doc, &session)?;
@@ -4208,7 +4208,7 @@ fn command_should_execute(doc: &Document, idx: usize, require_unambiguous: bool)
     true
 }
 
-fn clear_attachments(doc: &Document) {
+fn clear_attachments(win: &Window, doc: &Document, session: &str) {
     let Some(input) = doc
         .query_selector("#sendform input[type=file]")
         .ok()
@@ -4218,6 +4218,10 @@ fn clear_attachments(doc: &Document) {
         return;
     };
     let _ = apply_files(&input, &[]);
+    ATTACH_CACHE.with(|cache| {
+        cache.borrow_mut().remove(session);
+    });
+    attach_delete(win, session);
     if let Some(list) = doc.get_element_by_id("attachList") {
         paint_attach(doc, &list, &input, 0);
     }
@@ -6042,7 +6046,7 @@ fn run_panel_command(win: &Window, doc: &Document, session: &str, name: &str) {
         }
         "copyid" => copy_text(win, doc, session.to_string()),
         "clear" => {
-            clear_attachments(doc);
+            clear_attachments(win, doc, session);
             clear_input(win, doc, session);
             MENTION_HITS.with(|h| h.borrow_mut().clear());
             drop_skill_hits(session);
@@ -6145,7 +6149,7 @@ fn execute_server_command(win: &Window, doc: &Document, session: &str, name: &st
             return;
         }
         clear_input(&win, &doc, &session);
-        clear_attachments(&doc);
+        clear_attachments(&win, &doc, &session);
         MENTION_HITS.with(|h| h.borrow_mut().clear());
         drop_skill_hits(&session);
         repaint_attach(&doc);
@@ -6530,7 +6534,7 @@ fn send_message(
             );
             return;
         }
-        clear_attachments(&doc);
+        clear_attachments(&win, &doc, &session);
         // 正文已消费：未确认的引用记录也作废，避免之后重打同一段文字又悄悄带上文件。
         MENTION_HITS.with(|h| h.borrow_mut().clear());
         drop_skill_hits(&session);
@@ -9170,7 +9174,7 @@ fn setup_interrupt_keys(
 const MAX_FILES: usize = 10;
 const MAX_FILE_BYTES: f64 = 20.0 * 1024.0 * 1024.0;
 
-fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
+fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(form) = doc.get_element_by_id("sendform") else {
         return Ok(());
     };
@@ -9186,9 +9190,11 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
 
     // 移除单个附件：重建 FileList 后重绘。
     let remove = {
+        let win = win.clone();
         let doc = doc.clone();
         let list = list.clone();
         let input = input.clone();
+        let session = session.to_string();
         Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
                 return;
@@ -9206,6 +9212,8 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     files.remove(index);
                 }
                 let _ = apply_files(&input, &files);
+                attach_remember(&input, &session);
+                attach_save(&win, &session, &files);
                 paint_attach(&doc, &list, &input, 0);
                 return;
             }
@@ -9252,10 +9260,15 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
     preview_key.forget();
 
     let changed = {
+        let win = win.clone();
         let doc = doc.clone();
         let list = list.clone();
         let input = input.clone();
+        let session = session.to_string();
         Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            let files = collect_files(&input);
+            attach_remember(&input, &session);
+            attach_save(&win, &session, &files);
             paint_attach(&doc, &list, &input, 0);
         })
     };
@@ -9265,9 +9278,11 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
     // 粘贴截图：文件进待发送列表，文字照旧交给浏览器。
     if let Some(textarea) = doc.get_element_by_id("input") {
         let paste = {
+            let win = win.clone();
             let doc = doc.clone();
             let list = list.clone();
             let input = input.clone();
+            let session = session.to_string();
             Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(
                 move |ev: web_sys::ClipboardEvent| {
                     let Some(data) = ev.clipboard_data() else {
@@ -9280,7 +9295,14 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
                         return;
                     }
                     // 不拦默认行为：剪贴板里同时有文字时，文字照旧落进输入框。
-                    append_files(&doc, &list, &input, files_from(&files));
+                    append_files(
+                        &win,
+                        &doc,
+                        &list,
+                        &input,
+                        files_from(&files),
+                        &session,
+                    );
                 },
             )
         };
@@ -9319,6 +9341,7 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
             let input = input.clone();
             let comp = comp.clone();
             let btn = btn.clone();
+            let session = session.to_string();
             Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |ev: web_sys::DragEvent| {
                 let Some(data) = ev.data_transfer() else {
                     return;
@@ -9338,7 +9361,14 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
                         paint_composer(&comp, btn, false);
                     }
                 }
-                append_files(&doc, &list, &input, files_from(&files));
+                append_files(
+                    &win,
+                    &doc,
+                    &list,
+                    &input,
+                    files_from(&files),
+                    &session,
+                );
             })
         };
         comp.add_event_listener_with_callback("drop", drop.as_ref().unchecked_ref())?;
@@ -9346,6 +9376,7 @@ fn setup_attach(win: &Window, doc: &Document) -> Result<(), JsValue> {
     }
 
     paint_attach(doc, &list, &input, 0);
+    attach_restore(win, doc, &list, &input, session);
     Ok(())
 }
 
@@ -9388,10 +9419,12 @@ fn apply_files(input: &HtmlInputElement, files: &[web_sys::File]) -> Result<(), 
 }
 
 fn append_files(
+    win: &Window,
     doc: &Document,
     list: &Element,
     input: &HtmlInputElement,
     new_files: Vec<web_sys::File>,
+    session: &str,
 ) {
     let mut files = collect_files(input);
     let mut skipped = 0usize;
@@ -9403,6 +9436,8 @@ fn append_files(
         files.push(file);
     }
     let _ = apply_files(input, &files);
+    attach_remember(input, session);
+    attach_save(win, session, &files);
     paint_attach(doc, list, input, skipped);
 }
 
@@ -9477,6 +9512,274 @@ fn format_bytes(bytes: f64) -> String {
     } else {
         format!("{:.1} MB", bytes / (1024.0 * 1024.0))
     }
+}
+
+/* ---------------- 待发送附件的会话缓存与刷新恢复 ---------------- */
+
+const ATTACH_DB: &str = "ocs-attach";
+const ATTACH_STORE: &str = "files";
+const ATTACH_TAB_KEY: &str = "ocs.attachTab";
+/// 标签页异常退出留下的记录没人再引用，超过这个时间在下次加载时清掉。
+const ATTACH_MAX_AGE_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
+
+thread_local! {
+    /// 切标签是同文档换 body，File 对象还在内存里；按会话存一份，切回来直接回填。
+    static ATTACH_CACHE: RefCell<HashMap<String, Vec<web_sys::File>>> =
+        RefCell::new(HashMap::new());
+    static ATTACH_PRUNED: Cell<bool> = Cell::new(false);
+}
+
+fn attach_session(doc: &Document) -> String {
+    doc.get_element_by_id("chat-shell")
+        .and_then(|el| el.get_attribute("data-session-id"))
+        .unwrap_or_default()
+}
+
+/// 每个标签页一个随机 id，放在 sessionStorage：刷新仍在，其他标签页互不可见。
+fn attach_tab(win: &Window) -> String {
+    if let Some(id) = session_get(win, ATTACH_TAB_KEY) {
+        if !id.is_empty() {
+            return id;
+        }
+    }
+    let id = format!(
+        "{:x}{:x}",
+        js_sys::Date::now() as u64,
+        (js_sys::Math::random() * 1e12) as u64
+    );
+    session_set(win, ATTACH_TAB_KEY, &id);
+    id
+}
+
+fn attach_key(win: &Window, session: &str) -> Option<String> {
+    if session.is_empty() {
+        return None;
+    }
+    Some(format!("{}|{}", attach_tab(win), session))
+}
+
+/// 打开附件库；首次使用时建 `files` 对象仓。每笔操作都是独立连接，
+/// 用完就关，避免测试或关页面时 `deleteDatabase` 被挂起的连接卡住。
+fn attach_db(win: &Window, ready: impl FnOnce(web_sys::IdbDatabase) + 'static) {
+    let Some(factory) = win.indexed_db().ok().flatten() else {
+        return;
+    };
+    let Ok(req) = factory.open_with_u32(ATTACH_DB, 1) else {
+        return;
+    };
+    let upgrade = {
+        let req = req.clone();
+        Closure::once_into_js(move |_ev: web_sys::IdbVersionChangeEvent| {
+            if let Ok(value) = req.result() {
+                if let Some(db) = value.dyn_ref::<web_sys::IdbDatabase>() {
+                    let _ = db.create_object_store(ATTACH_STORE);
+                }
+            }
+        })
+    };
+    req.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
+    let done = {
+        let req = req.clone();
+        Closure::once_into_js(move |_ev: web_sys::Event| {
+            if let Ok(value) = req.result() {
+                if let Some(db) = value.dyn_ref::<web_sys::IdbDatabase>() {
+                    ready(db.clone());
+                    db.close();
+                }
+            }
+        })
+    };
+    req.set_onsuccess(Some(done.unchecked_ref()));
+}
+
+fn attach_save(win: &Window, session: &str, files: &[web_sys::File]) {
+    let Some(key) = attach_key(win, session) else {
+        return;
+    };
+    if files.is_empty() {
+        attach_delete(win, session);
+        return;
+    }
+    let array = js_sys::Array::new();
+    for file in files {
+        array.push(file.as_ref());
+    }
+    let record = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &record,
+        &JsValue::from_str("savedAt"),
+        &JsValue::from_f64(js_sys::Date::now()),
+    );
+    let _ = js_sys::Reflect::set(&record, &JsValue::from_str("files"), &array);
+    attach_db(win, move |db| {
+        let Ok(tx) = db.transaction_with_str_and_mode(
+            ATTACH_STORE,
+            web_sys::IdbTransactionMode::Readwrite,
+        ) else {
+            return;
+        };
+        let Ok(store) = tx.object_store(ATTACH_STORE) else {
+            return;
+        };
+        let _ = store.put_with_key(&record, &JsValue::from_str(&key));
+    });
+}
+
+fn attach_delete(win: &Window, session: &str) {
+    let Some(key) = attach_key(win, session) else {
+        return;
+    };
+    attach_db(win, move |db| {
+        let Ok(tx) = db.transaction_with_str_and_mode(
+            ATTACH_STORE,
+            web_sys::IdbTransactionMode::Readwrite,
+        ) else {
+            return;
+        };
+        let Ok(store) = tx.object_store(ATTACH_STORE) else {
+            return;
+        };
+        let _ = store.delete(&JsValue::from_str(&key));
+    });
+}
+
+fn attach_load(win: &Window, session: &str, done: impl FnOnce(Vec<web_sys::File>) + 'static) {
+    let Some(key) = attach_key(win, session) else {
+        return;
+    };
+    attach_db(win, move |db| {
+        let Ok(tx) = db
+            .transaction_with_str_and_mode(ATTACH_STORE, web_sys::IdbTransactionMode::Readonly)
+        else {
+            return;
+        };
+        let Ok(store) = tx.object_store(ATTACH_STORE) else {
+            return;
+        };
+        let Ok(req) = store.get(&JsValue::from_str(&key)) else {
+            return;
+        };
+        let success = {
+            let req = req.clone();
+            Closure::once_into_js(move |_ev: web_sys::Event| {
+                let Ok(value) = req.result() else {
+                    return;
+                };
+                if value.is_undefined() || value.is_null() {
+                    done(Vec::new());
+                    return;
+                }
+                let stored = js_sys::Reflect::get(&value, &JsValue::from_str("files"))
+                    .unwrap_or(JsValue::NULL);
+                let Ok(array) = stored.dyn_into::<js_sys::Array>() else {
+                    done(Vec::new());
+                    return;
+                };
+                let mut files = Vec::new();
+                for item in array.iter() {
+                    if let Ok(file) = item.dyn_into::<web_sys::File>() {
+                        files.push(file);
+                    }
+                }
+                done(files);
+            })
+        };
+        req.set_onsuccess(Some(success.unchecked_ref()));
+    });
+}
+
+fn attach_prune(win: &Window) {
+    attach_db(win, |db| {
+        let Ok(tx) = db.transaction_with_str_and_mode(
+            ATTACH_STORE,
+            web_sys::IdbTransactionMode::Readwrite,
+        ) else {
+            return;
+        };
+        let Ok(store) = tx.object_store(ATTACH_STORE) else {
+            return;
+        };
+        let Ok(req) = store.open_cursor() else {
+            return;
+        };
+        let success = {
+            let req = req.clone();
+            Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+                let Ok(value) = req.result() else {
+                    return;
+                };
+                let Ok(cursor) = value.dyn_into::<web_sys::IdbCursorWithValue>() else {
+                    return;
+                };
+                let saved = cursor
+                    .value()
+                    .ok()
+                    .and_then(|v| js_sys::Reflect::get(&v, &JsValue::from_str("savedAt")).ok())
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if js_sys::Date::now() - saved > ATTACH_MAX_AGE_MS {
+                    let _ = cursor.delete();
+                }
+                let _ = cursor.continue_();
+            })
+        };
+        req.set_onsuccess(Some(success.as_ref().unchecked_ref()));
+        success.forget();
+    });
+}
+
+fn attach_prune_once(win: &Window) {
+    if ATTACH_PRUNED.with(|done| done.replace(true)) {
+        return;
+    }
+    attach_prune(win);
+}
+
+fn attach_remember(input: &HtmlInputElement, session: &str) {
+    let files = collect_files(input);
+    ATTACH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if files.is_empty() {
+            cache.remove(session);
+        } else {
+            cache.insert(session.to_string(), files);
+        }
+    });
+}
+
+fn attach_restore(
+    win: &Window,
+    doc: &Document,
+    list: &Element,
+    input: &HtmlInputElement,
+    session: &str,
+) {
+    attach_prune_once(win);
+    // 切标签走内存，刷新走 IndexedDB；有内存记录时它就是这一代的最新状态。
+    let cached = ATTACH_CACHE.with(|cache| cache.borrow().get(session).cloned());
+    if let Some(files) = cached {
+        if !files.is_empty() && collect_files(input).is_empty() {
+            let _ = apply_files(input, &files);
+            paint_attach(doc, list, input, 0);
+        }
+        return;
+    }
+    let doc = doc.clone();
+    let list = list.clone();
+    let input = input.clone();
+    let session = session.to_string();
+    attach_load(win, &session.clone(), move |files| {
+        if files.is_empty() || !collect_files(&input).is_empty() {
+            return;
+        }
+        // 取回期间又切了会话，就别把旧会话的附件塞进新页面。
+        if attach_session(&doc) != session {
+            return;
+        }
+        let _ = apply_files(&input, &files);
+        attach_remember(&input, &session);
+        paint_attach(&doc, &list, &input, 0);
+    });
 }
 
 fn set_side_cookie(doc: &Document, open: bool) {

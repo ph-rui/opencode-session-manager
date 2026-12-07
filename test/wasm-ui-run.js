@@ -1006,7 +1006,24 @@ async function startChrome() {
     chrome = await startChrome();
     const { send, evalv, events } = chrome;
 
-    const open = async (url) => {
+    const resetAttachments = async () => {
+      // 附件在 IndexedDB 里跨刷新保留；每组用例开始前清掉，避免上一组留下的 chip
+      // 影响后面的发送断言。需要验证持久化的用例用 keepAttachments 跳过这一步。
+      try {
+        await evalv(`new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(true); } };
+          try { sessionStorage.removeItem('ocs.attachTab'); } catch (_) {}
+          try {
+            const req = indexedDB.deleteDatabase('ocs-attach');
+            req.onsuccess = req.onerror = req.onblocked = finish;
+          } catch (_) { finish(); return; }
+          setTimeout(finish, 1500);
+        })`);
+      } catch (_) {}
+    };
+    const open = async (url, keepAttachments = false) => {
+      if (!keepAttachments) await resetAttachments();
       await send('Page.navigate', { url });
       await sleep(1200);
       // wasm 实例化结束后 start() 才跑，多等一轮确认交互已接管。
@@ -1842,6 +1859,61 @@ async function startChrome() {
       document.querySelector('#composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       return !document.querySelector('#composer').classList.contains('collapsed');
     })()`));
+
+    /* 10k. 待发送附件跟会话走：切标签、刷新都不丢 */
+    const pasteFile = (name, body, type) => evalv(`(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([${JSON.stringify(body)}], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: dt });
+      document.querySelector('#input').dispatchEvent(ev);
+      const files = document.querySelector('#sendform input[type=file]').files;
+      return { chips: document.querySelectorAll('#attachList .achip').length, name: files[0] && files[0].name };
+    })()`);
+    const attachState = () => evalv(`(() => {
+      const files = document.querySelector('#sendform input[type=file]').files;
+      return {
+        chips: document.querySelectorAll('#attachList .achip').length,
+        name: files[0] && files[0].name,
+        thumb: !!document.querySelector('#attachList .achip.img .achip-img'),
+      };
+    })()`);
+
+    await open(base + '/s/ses_1');
+    await open(base + '/s/ses_test');
+    ck('粘贴图片进待发送列表（持久化用例）', await pasteFile('stay.png', 'abc', 'image/png'), { chips: 1, name: 'stay.png' });
+    await evalv(`document.querySelector('.tab[data-id="ses_1"] .tabmain').click()`);
+    ckTrue('切到另一个会话（附件用例）', await waitFor(`location.pathname === '/s/ses_1'`, 5000));
+    ck('别的会话不显示这份附件', await evalv(`document.querySelectorAll('#attachList .achip').length`), 0);
+    await evalv(`document.querySelector('.tab[data-id="ses_test"] .tabmain').click()`);
+    ckTrue('切回原会话（附件用例）', await waitFor(`location.pathname === '/s/ses_test'`, 5000));
+    ck('切回来附件还在', await attachState(), { chips: 1, name: 'stay.png', thumb: true });
+
+    await sleep(300);
+    await open(base + '/s/ses_test', true);
+    ckTrue('刷新后从 IndexedDB 回填附件', await waitFor(`document.querySelectorAll('#attachList .achip').length === 1`, 3000));
+    ck('刷新后文件名与缩略图恢复', await attachState(), { chips: 1, name: 'stay.png', thumb: true });
+    await evalv(`(() => {
+      const i = document.querySelector('#input');
+      i.value = '附件刷新后发送';
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(800);
+    ckTrue('刷新恢复的附件仍随消息提交', String(await evalv(`fetch('/debug/sends').then((r) => r.json()).then((v) => v.body || '')`)).includes('filename="stay.png"'));
+    ckTrue('发送后附件清空', await waitFor(`document.querySelectorAll('#attachList .achip').length === 0`, 4000));
+    await open(base + '/s/ses_test', true);
+    await sleep(800);
+    ck('发送后刷新不再回填附件', await evalv(`document.querySelectorAll('#attachList .achip').length`), 0);
+
+    await pasteFile('gone.png', 'x', 'image/png');
+    await sleep(300);
+    await evalv(`document.querySelector('#attachList button[data-index="0"]').click()`);
+    await sleep(300);
+    await open(base + '/s/ses_test', true);
+    await sleep(800);
+    ck('移除后刷新不再回填附件', await evalv(`document.querySelectorAll('#attachList .achip').length`), 0);
+    await open(base + '/');
 
     /* 10a. @ 文件补全 */
     await open(base + '/');

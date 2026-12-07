@@ -72,8 +72,12 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 `scrollHeight`。会话页与列表页的 `<title>` 固定为「OpenCode 会话管理器」,不随当前
 会话名变化;辅助页仍保留各自的描述性标题。
 
-输入框正文按会话存进 sessionStorage(`ocs.drafts`,最多 20 条,不含附件),切标签、
-点左栏、刷新都会填回来。发送走脚本接管的 fetch 通道:按下 Enter 或「发送」后立刻清空
+输入框正文按会话存进 sessionStorage(`ocs.drafts`,最多 20 条),切标签、
+点左栏、刷新都会填回来。待发送附件按会话留在内存里,同时以「标签页 + 会话」为键把 File
+写进 IndexedDB(`ocs-attach`),所以切标签与刷新后 chip、缩略图和 `input.files` 都会回填;
+移除单个附件、`/clear`、发送成功后立即删除该记录,标签页异常退出留下的记录在下次加载时
+按 7 天清理。IndexedDB 不可用(隐私模式、配额不足)时退回仅内存缓存,切标签仍保留。
+发送走脚本接管的 fetch 通道:按下 Enter 或「发送」后立刻清空
 输入框、贴底插入一条带「发送中」标记的用户气泡,发送按钮置灰;请求成功提示「已发送 /
 已排队」并触发一次 `/live` 刷新,真实消息到达后按正文替换气泡,失败则移除气泡、把正文
 与草稿放回输入框并提示服务端原因。同一时间只允许一笔发送,连按不会重复提交。成功提示
@@ -304,7 +308,7 @@ cargo test                                          # 154 项纯逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 534 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 505 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 516 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -319,7 +323,7 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 改打 Node 版 `49451`,继续覆盖 `server.js`。SSR 页面由 `ssr-page-run.js`、`ssr-list-run.js`
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
-顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放、消息与附件图片预览、
+顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放与跨会话切换/刷新恢复、消息与附件图片预览、
 SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
 与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
