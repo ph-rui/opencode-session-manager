@@ -2,7 +2,7 @@
 
 use askama::Template;
 use axum::body::Body;
-use axum::http::{HeaderMap, Response, StatusCode};
+use axum::http::{header, HeaderMap, Response, StatusCode};
 use serde_json::{json, Value};
 
 use crate::config;
@@ -230,6 +230,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let info = match client::get_json(state, &path, &[]).await {
         Ok(value) => value,
         Err(UpstreamError::Status(404, _)) => {
+            // 整页导航（地址栏、标签、左栏链接）落到已删除的会话时回列表页，
+            // 顺手把这个会话从标签 cookie 里摘掉；脚本请求仍返回 404 自己处理。
+            if crate::web::is_navigation(headers) {
+                return missing_session_redirect(query, id, headers);
+            }
             return render::error(
                 StatusCode::NOT_FOUND,
                 "会话不存在",
@@ -759,6 +764,50 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             Some(&format!("/s/{id}")),
         ),
     }
+}
+
+/// 会话已不存在时的整页导航落点：回列表页并保留列表筛选，带上提示与待清理的标签。
+///
+/// 同时从 `ocs_tabs` cookie 里去掉这个会话，首帧标签栏（无脚本时也一样）不再画它。
+fn missing_session_redirect(query: &str, id: &str, headers: &HeaderMap) -> Response<Body> {
+    const MESSAGE: &str = "会话不存在，已关闭该标签。";
+    let params = ListParams::from_query(query);
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if !params.q.is_empty() {
+        pairs.push(("q", &params.q));
+    }
+    if !params.dir.is_empty() {
+        pairs.push(("dir", &params.dir));
+    }
+    if !params.project.is_empty() {
+        pairs.push(("project", &params.project));
+    }
+    if params.archived {
+        pairs.push(("archived", "1"));
+    }
+    if params.order != "desc" {
+        pairs.push(("order", "asc"));
+    }
+    pairs.push(("err", MESSAGE));
+    pairs.push(("dead", id));
+    let location = query_url("/", &pairs);
+    let mut response = Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(header::LOCATION, location)
+        .header(header::CACHE_CONTROL, "no-store");
+    let mut tabs = tabs::from_headers(headers);
+    if tabs.iter().any(|tab| tab.id == id) {
+        tabs.retain(|tab| tab.id != id);
+        response = response.header(header::SET_COOKIE, tabs::cookie_line(&tabs));
+    }
+    response.body(Body::empty()).unwrap_or_else(|_| {
+        render::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "响应构造失败",
+            "",
+            None,
+        )
+    })
 }
 
 /// 在终端 TUI 里继续该会话的命令；目录用单引号包住，内部单引号按 shell 规则转义。

@@ -39,6 +39,9 @@ thread_local! {
     static PREFETCH: RefCell<BTreeMap<String, (f64, String)>> = RefCell::new(BTreeMap::new());
     /// 正在取的地址。同一地址的悬停与点击共用这一份请求，不重复打服务端。
     static PREFETCH_INFLIGHT: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+    /// 摘掉一个标签的入口：标签状态由 `setup_tabs` 持有，`go()` 拿到 404 时
+    /// 通过它同时改内存列表、localStorage/cookie 与标签栏 DOM。
+    static TAB_EVICT: RefCell<Option<Rc<dyn Fn(&str) -> bool>>> = RefCell::new(None);
     /// 流式增量期间把「贴底」合并到下一帧：每个 token 都读一次 scrollHeight 会让整篇
     /// 长文档反复强制排版，主线程被切成碎片（与 JS 版 rAF 合并绘制的做法一致）。
     static PIN_RAF: Cell<bool> = Cell::new(false);
@@ -638,6 +641,11 @@ pub fn start() -> Result<(), JsValue> {
     let doc = win
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
+    // 服务端把失效会话 303 回列表页时带 dead=<会话ID>：localStorage 里残留的
+    // 标签一并摘掉，标签栏首帧就不会再画它。
+    if let Some(dead) = url_param(&win, "dead").filter(|id| !id.is_empty()) {
+        evict_stored_tab(&win, &dead);
+    }
     setup_mention_debounce(&win, &doc);
     // document 级委托：body 随标签切换整份替换，监听仍有效。
     setup_code_copy(&doc)?;
@@ -906,12 +914,46 @@ fn go(win: Window, doc: Document, href: String, push: bool) {
         if NAV_SEQ.with(|s| s.get()) != seq {
             return;
         }
-        let Some((200, text)) = fetched else {
-            let _ = w.location().set_href(&href);
-            return;
-        };
-        apply_page(&w, &doc, &href, &text, push, seq);
+        match fetched {
+            Some((200, text)) => apply_page(&w, &doc, &href, &text, push, seq),
+            // 目标会话已不存在：留在当前页，摘掉残留标签并提示，不再整页跳到错误页。
+            Some((404, _)) => missing_session(&w, &doc, &href),
+            None | Some(_) => {
+                let _ = w.location().set_href(&href);
+                return;
+            }
+        }
     });
+}
+
+/// 同文档切换拿到 404：目标会话已被删除。能认出是标签就一并摘掉。
+fn missing_session(win: &Window, doc: &Document, href: &str) {
+    let removed = session_id_in_href(href).is_some_and(|id| {
+        TAB_EVICT.with(|slot| slot.borrow().as_ref().is_some_and(|evict| evict(&id)))
+    });
+    let text = if removed {
+        "会话不存在，已关闭该标签。"
+    } else {
+        "会话不存在或已被删除。"
+    };
+    show_toast(win, doc, text, "bad");
+}
+
+/// 从 `/s/<id>` 里取出会话 ID；绝对地址与带查询串的都认，带子路径的不算标签页。
+fn session_id_in_href(href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next()?;
+    let path = match path.find("://") {
+        Some(i) => {
+            let rest = &path[i + 3..];
+            rest.find('/').map(|j| &rest[j..]).unwrap_or("")
+        }
+        None => path,
+    };
+    let rest = path.strip_prefix("/s/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    Some(rest.to_string())
 }
 
 /// 前进/后退：路径换了会话就按同文档流程换内容，退回列表页则整页加载。
@@ -2132,6 +2174,28 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         .filter(|_| !was_following)
         .map(scroll_anchor);
     render_tabs(win, &nav, &strip, &tabs.borrow(), &active);
+    // 同文档切换拿到 404 时，由 `go()` 通过这里摘标签：内存列表、存储与标签栏一起改。
+    {
+        let win = win.clone();
+        let doc = doc.clone();
+        let nav = nav.clone();
+        let strip = strip.clone();
+        let tabs = tabs.clone();
+        let active = active.clone();
+        TAB_EVICT.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(move |id: &str| {
+                let mut list = tabs.borrow_mut();
+                let before = list.len();
+                list.retain(|tab| tab.id != id);
+                if list.len() == before {
+                    return false;
+                }
+                save_tabs(&win, &doc, &list);
+                render_tabs(&win, &nav, &strip, &list, &active);
+                true
+            }));
+        });
+    }
     if let Some(el) = messages_box {
         if was_following {
             pin_bottom(&el);
@@ -7084,6 +7148,7 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
             let params = url.search_params();
             params.delete("ok");
             params.delete("err");
+            params.delete("dead");
             if let Ok(history) = win.history() {
                 let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&url.href()));
             }
@@ -10000,6 +10065,20 @@ fn cookie_tabs(doc: &Document) -> Vec<logic::Tab> {
 fn local_remove(win: &Window, key: &str) {
     if let Ok(Some(storage)) = win.local_storage() {
         let _ = storage.remove_item(key);
+    }
+}
+
+/// 只改 localStorage：cookie 已由服务端在 303 时摘过，`setup_tabs` 随后
+/// 还会按清理后的列表重写一遍存储。
+fn evict_stored_tab(win: &Window, id: &str) {
+    let Some(text) = local_get(win, "ocs.tabs") else {
+        return;
+    };
+    let mut list = parse_tabs(&text);
+    let before = list.len();
+    list.retain(|tab| tab.id != id);
+    if list.len() != before {
+        local_set(win, "ocs.tabs", &format_tabs(&list));
     }
 }
 

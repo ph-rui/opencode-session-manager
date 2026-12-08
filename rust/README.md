@@ -211,6 +211,13 @@ diff 视图默认 `auto`:按消息区容器宽度在统一与并排之间切换,
 同一段 HTML,导航前后标签栏一致。cookie 只存 id 与标题,标题截到 30 个字符;会话 id 与
 标题都经过校验和转义,不做链接拼接之外的使用。
 
+整页导航到上游已删除的会话时,服务端只对浏览器导航(`Sec-Fetch-Mode: navigate`)回
+303:回到列表页并保留 `q/dir/project/archived/order`,带上「会话不存在,已关闭该标签」
+与 `dead=<id>`,同时从 `ocs_tabs` cookie 里摘掉该会话;列表页加载后按 `dead` 再清一遍
+`localStorage`,地址栏随即去掉这两个参数。脚本请求仍返回 404,由会话页自己处理:同文档
+切标签拿到 404 时不跳转,提示并把这个标签从内存列表、存储与标签栏里一起移除。错误页
+只留给非导航请求(如 `curl`、测试与预览抓取)。
+
 标签支持按住拖动排序,指针事件由脚本接管;标签主体是链接,故同时关闭原生链接拖拽
 (`draggable="false"`、`dragstart` 阻止默认、CSS `-webkit-user-drag: none`),否则浏览器
 会先启动拖链接。标签右键菜单为「关闭此标签 / 关闭其他标签」,仅剩一个标签时后者置灰。
@@ -306,12 +313,12 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 154 项纯逻辑单测
+cargo test                                          # 155 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 537 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 544 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 534 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 542 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0

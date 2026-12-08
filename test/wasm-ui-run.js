@@ -594,6 +594,11 @@ function serveFixture() {
         });
         return;
       }
+      if (url.pathname === '/s/ses_dead') {
+        // 上游已删除的会话：服务端对脚本请求仍回 404，页面自己弹提示并摘标签。
+        res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end('<!doctype html><html><head><title>会话不存在</title></head><body><h1>会话不存在</h1></body></html>');
+      }
       if (/^\/s\/ses_(test|1|2|3|4|a|b|c)$/.test(url.pathname)) {
         // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
@@ -1515,6 +1520,18 @@ async function startChrome() {
     ck('单标签时关闭其他置灰', tabMenu2.disabled, true);
     ck('点菜单外收起标签菜单', tabMenu2.hidden, true);
 
+    /* 8b2. 标签指向已删除的会话：不跳转，提示并摘掉残留标签 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_dead\t已删除')})`);
+    await open(base + '/s/ses_test');
+    const deadBody = await evalv(`document.querySelector('#messages').textContent`);
+    await evalv(`document.querySelector('.tab[data-id="ses_dead"] .tabmain').click()`);
+    await sleep(800);
+    ck('点失效标签不离开当前会话', await evalv(`location.pathname`), '/s/ses_test');
+    ck('点失效标签保留当前正文', await evalv(`document.querySelector('#messages').textContent`), deadBody);
+    ck('点失效标签给出提示', await evalv(`document.querySelector('#toast').textContent`), '会话不存在，已关闭该标签。');
+    ck('失效标签移出标签栏', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_test');
+    ck('失效标签移出存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_test\t会话页交互夹具');
+
     /* 8c. 会话行右键菜单 */
     await open(base + '/s/ses_test');
     const rowMenu = await evalv(`(() => {
@@ -1673,6 +1690,15 @@ async function startChrome() {
     await evalv(`(() => { window.__mark = 7; document.querySelector('.tab[data-id="ses_2"] .tabmain').click(); })()`);
     ckTrue('列表页点标签进入会话', await waitFor(`location.pathname === '/s/ses_2'`, 5000));
     ckTrue('列表页点标签整页跳转', await evalv(`typeof window.__mark === 'undefined'`));
+    // 等新页的 start() 跑完再改存储，否则它稍后写完标签会把种子覆盖掉。
+    await waitFor(`document.documentElement.dataset.ocsReady === '1'`, 5000);
+
+    /* 8e2. 服务端 303 回列表时按 dead 参数清掉残留标签 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_dead\t已删除')})`);
+    await open(base + '/list?dead=ses_dead&err=' + encodeURIComponent('会话不存在，已关闭该标签。'));
+    ck('列表页按 dead 参数清理标签', await evalv(`[...document.querySelectorAll('#tabStrip .tab')].map((t) => t.dataset.id).join(',')`), 'ses_test');
+    ck('列表页清理后写回存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_test\t夹具');
+    ckTrue('清理后地址栏去掉 dead', !(await evalv(`location.search.includes('dead=')`)));
 
     /* 8f. 列表页搜索原位刷新 */
     await open(base + '/list?q=abc');
@@ -3069,7 +3095,10 @@ async function startChrome() {
         && !(String((e.params.entry || {}).url || '').endsWith('/api/event')
           && String((e.params.entry || {}).text || '').includes('500'))
         && !(String((e.params.entry || {}).url || '').includes('partial=1')
-          && String((e.params.entry || {}).text || '').includes('502'))));
+          && String((e.params.entry || {}).text || '').includes('502'))
+        // 8b2 故意点一个上游已删除的会话：探测请求本身就是 404。
+        && !(String((e.params.entry || {}).url || '').endsWith('/s/ses_dead')
+          && String((e.params.entry || {}).text || '').includes('404'))));
     ck('页面无脚本异常', errors, []);
   } finally {
     if (chrome) chrome.close();

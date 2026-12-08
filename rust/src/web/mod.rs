@@ -24,8 +24,20 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, Request, Response, StatusCode};
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+const SEC_FETCH_MODE: HeaderName = HeaderName::from_static("sec-fetch-mode");
 
 use crate::AppState;
+
+/// 浏览器整页导航：地址栏、链接、刷新与前进/后退都会带这个值。
+///
+/// 脚本发起的 `fetch` 带的是 `same-origin`/`cors`。会话已不存在时只对导航
+/// 回列表页，脚本仍拿 404 自己处理，否则脚本会把列表页当成会话页解析。
+pub fn is_navigation(headers: &HeaderMap) -> bool {
+    matches!(
+        headers.get(SEC_FETCH_MODE).and_then(|v| v.to_str().ok()),
+        Some("navigate")
+    )
+}
 
 /// 本次响应要用的 CSRF 令牌：cookie 里已有就复用，否则新生成并下发。
 pub struct CsrfToken {
@@ -216,6 +228,16 @@ pub async fn serve(state: &AppState, req: Request<Body>) -> Response<Body> {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn is_navigation_only_matches_navigate_mode() {
+        let mut h = HeaderMap::new();
+        assert!(!is_navigation(&h));
+        h.insert(SEC_FETCH_MODE, HeaderValue::from_static("navigate"));
+        assert!(is_navigation(&h));
+        h.insert(SEC_FETCH_MODE, HeaderValue::from_static("same-origin"));
+        assert!(!is_navigation(&h));
+    }
 
     #[test]
     fn same_origin_accepts_matching_origin() {

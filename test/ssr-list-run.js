@@ -890,6 +890,24 @@ async function waitReady(port, proc, timeoutMs) {
     const badId = await request(port, 'GET', '/s/..%2Fetc');
     ck('非法 ID 404', badId.status, 404);
 
+    /* 11b. 整页导航到已删除的会话：回列表页并清理标签 */
+    const deadTabsCookie = 'ocs_tabs=' + encodeURIComponent('ses_a1\tAlpha 会话\nses_ghost\t已删除');
+    const deadNav = await request(port, 'GET', '/s/ses_ghost?q=Alpha&order=asc', {
+      headers: { 'sec-fetch-mode': 'navigate', cookie: deadTabsCookie },
+    });
+    ck('整页导航到已删除会话 303', deadNav.status, 303);
+    const deadUrl = new URL('http://x' + deadNav.headers.location);
+    ck('回列表页', deadUrl.pathname, '/');
+    ck('保留列表筛选', [deadUrl.searchParams.get('q'), deadUrl.searchParams.get('order')], ['Alpha', 'asc']);
+    ck('带不存在提示', deadUrl.searchParams.get('err'), '会话不存在，已关闭该标签。');
+    ck('带待清理标签', deadUrl.searchParams.get('dead'), 'ses_ghost');
+    const deadCookies = [].concat(deadNav.headers['set-cookie'] || []);
+    const keptTabs = deadCookies.find((c) => c.startsWith('ocs_tabs='));
+    const keptText = keptTabs ? decodeURIComponent(keptTabs.split(';')[0].slice('ocs_tabs='.length)) : '';
+    ckTrue('标签 cookie 一并清理', !!keptTabs && keptText.includes('ses_a1') && !keptText.includes('ses_ghost'));
+    const deadFetch = await request(port, 'GET', '/s/ses_ghost', { headers: { 'sec-fetch-mode': 'same-origin' } });
+    ck('脚本请求仍是 404', deadFetch.status, 404);
+
     /* 12. 会话动作 */
     const token = (convo.raw.match(/name="csrf" value="([0-9a-f]{64})"/) || [])[1];
     ckTrue('会话页带 CSRF 字段', !!token);
