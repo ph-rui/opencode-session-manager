@@ -122,7 +122,7 @@ const SIDE_ROWS = (() => {
   return out + '</tbody></table></div>';
 })();
 
-const FIXTURE_HTML = (withToast, live, slow, order) => `<!doctype html>
+const FIXTURE_HTML = (withToast, live, slow, order, wake) => `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -141,7 +141,7 @@ const FIXTURE_HTML = (withToast, live, slow, order) => `<!doctype html>
 <span class="status ok" id="status">已连接</span>
 </form></header>
 <div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
-<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${live ? 'stale' : order ? 'order-stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${wake ? 'wake-stale' : live ? 'stale' : order ? 'order-stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -403,6 +403,10 @@ function serveFixture() {
   let updatePosts = 0;
   let updateResult = { ok: true, newVersion: '9.9.9' };
   let ctrlRequests = [];
+  // 回到前台补拉的夹具：wakeReady 打开后 /live 才回新消息。
+  let wakeReady = false;
+  // /live 请求时刻：断言隐藏期间不轮询、回到前台只补一轮。
+  let liveRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
   // 导出弹窗请求记录：格式、查询参数与是否真的走到下载接口。
@@ -651,6 +655,7 @@ function serveFixture() {
         }
       }
       if (url.pathname === '/s/ses_test/live') {
+        liveRequests.push(Date.now());
         const since = url.searchParams.get('since') || '';
         const ib = url.searchParams.get('ib') || '';
         const hashes = url.searchParams.get('hashes') || '';
@@ -670,8 +675,28 @@ function serveFixture() {
             inbox: '',
           }));
         }
+        // 回到前台：隐藏期间上游已经有了新消息，wakeReady 打开后补回来。
+        if (since === 'wake-stale') {
+          if (!wakeReady || ib !== inboxVersion) {
+            res.writeHead(204, { 'cache-control': 'no-store' });
+            return res.end();
+          }
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({
+            fp: 'wake-fresh',
+            state_text: '空闲',
+            state_class: '',
+            running: false,
+            retrying: false,
+            updated: '刚刚',
+            drop: [],
+            html: '<article class="msg assistant" id="msg_wake" data-h="wake">回到前台后补上的内容</article>',
+            ib: inboxVersion,
+            inbox: '',
+          }));
+        }
         // 工具正式 part 在这时落盘：用它替换临时行，并检查不会同时留下两行。
-        if (toolReady && ib === inboxVersion && hashes.includes('msg_tool.live')) {
+        if (toolReady && ib === inboxVersion && hashes.includes('msg_tool.live') && !since.startsWith('wake-')) {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(JSON.stringify({
             fp: 'fresh',
@@ -827,6 +852,14 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/update-requests') {
         return ok('application/json; charset=utf-8', String(updatePosts));
+      }
+      if (url.pathname === '/debug/wake') {
+        wakeReady = url.searchParams.get('on') === '1';
+        return ok('application/json; charset=utf-8', JSON.stringify({ wakeReady }));
+      }
+      if (url.pathname === '/debug/live') {
+        if (url.searchParams.has('clear')) liveRequests = [];
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: liveRequests.length }));
       }
       if (url.pathname === '/__release-notes') {
         const v = url.searchParams.get('version') || '9.9.9';
@@ -991,10 +1024,12 @@ function serveFixture() {
           listLive = false;
           sseDead = url.searchParams.get('sse') === 'dead';
           updatePosts = 0;
+          wakeReady = false;
+          liveRequests = [];
         } else {
           okLoads += 1;
         }
-        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order')));
+        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order'), url.searchParams.has('wake')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -1052,7 +1087,7 @@ async function startChrome() {
     if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
     return res.result && res.result.value;
   };
-  return { child, ws, send, evalv, events, close: () => { ws.close(); child.kill(); } };
+  return { child, ws, send, evalv, events, port, targetId: target.id, close: () => { ws.close(); child.kill(); } };
 }
 
 (async () => {
@@ -1064,6 +1099,7 @@ async function startChrome() {
   try {
     chrome = await startChrome();
     const { send, evalv, events } = chrome;
+    const cdpPort = chrome.port;
 
     const resetAttachments = async () => {
       // 附件在 IndexedDB 里跨刷新保留；每组用例开始前清掉，避免上一组留下的 chip
@@ -2849,6 +2885,52 @@ async function startChrome() {
     ck('补进来的旧消息按时间插回两条用户消息之间',
       await evalv(`[...document.querySelectorAll('#msgList article.msg')].map(e => e.id).slice(0, 3)`),
       ['msg_u1', 'msg_mid', 'msg_u2']);
+
+    /* 11a-2. 隐藏后回到前台：立即补拉一次，轮询不空转 */
+    await open(base + '/?wake=1');
+    await sleep(2800);
+    ck('隐藏前没有新内容', await evalv(`!!document.querySelector('#msg_wake')`), false);
+    // 另开一个标签页并激活，让会话页真正进入后台。
+    const other = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
+    await fetch(`http://127.0.0.1:${cdpPort}/json/activate/${other.id}`);
+    ckTrue('会话页已转入后台',
+      await waitFor(`document.visibilityState === 'hidden'`, 3000));
+    await evalv(`fetch('/debug/live?clear=1')`);
+    await sleep(1800);
+    ck('后台不轮询',
+      await evalv(`fetch('/debug/live').then((r) => r.json()).then((j) => j.count)`), 0);
+    await evalv(`fetch('/debug/wake?on=1')`);
+    // 只统计回到前台这一次补发：挂一个 fetch 探针，再激活会话页。
+    // 轮询用 Request 对象发起，取 URL 要看 u.url，不能直接拼字符串。
+    await evalv(`(() => {
+      window.__wakeAt = 0;
+      window.__origFetch = window.fetch;
+      window.fetch = function (u, ...a) {
+        const url = typeof u === 'string' ? u : (u && u.url) || '';
+        if (url.includes('/live')) window.__wakeAt = performance.now();
+        return window.__origFetch.call(this, u, ...a);
+      };
+      return true;
+    })()`);
+    await evalv(`(() => {
+      window.__vis = 0;
+      document.addEventListener('visibilitychange', () => { window.__vis += 1; });
+      return true;
+    })()`);
+    await send('Page.bringToFront');
+    ckTrue('回到前台', await waitFor(`document.visibilityState === 'visible'`, 3000));
+    ckTrue('回到前台收到可见性事件', (await evalv(`window.__vis`)) >= 1);
+    ckTrue('回到前台立即补发一次对账', await waitFor(`window.__wakeAt > 0`, 1500));
+    ckTrue('补发后显示隐藏期间的新内容',
+      await waitFor(`!!document.querySelector('#msgList #msg_wake')`, 1500));
+    await evalv(`(() => { window.fetch = window.__origFetch; delete window.__origFetch; return true; })()`);
+    await fetch(`http://127.0.0.1:${cdpPort}/json/close/${other.id}`);
+    // 清掉计数后连发两次触发：请求结束后只能再补一轮，不能形成 120ms 空转。
+    await evalv(`fetch('/debug/live?clear=1')`);
+    await evalv(`document.dispatchEvent(new Event('visibilitychange')); document.dispatchEvent(new Event('visibilitychange')); true`);
+    await sleep(6000);
+    const burst = await evalv(`fetch('/debug/live').then((r) => r.json()).then((j) => j.count)`);
+    ckTrue('回到前台后轮询不空转', burst <= 8, burst);
 
     /* 11b. 待发送队列 */
     await open(base + '/');

@@ -89,6 +89,12 @@ thread_local! {
     static INPUT_USER_H: Cell<f64> = Cell::new(0.0);
     /// 当前这代页面的增量对账入口；命令执行后用它刷新状态。
     static LIVE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    /// 长时间隐藏后回到前台用的强制对账入口：跳过在飞的请求与最小间隔。
+    static LIVE_WAKE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    /// 页面转入后台的时刻；回到前台时据此判断是否已经放了很久。
+    static HIDDEN_SINCE: Cell<f64> = Cell::new(0.0);
+    /// `visibilitychange` 只挂一次：同文档切标签会换 body，监听仍挂在 document 上。
+    static VIS_WIRED: Cell<bool> = Cell::new(false);
     /// 智能体的上一个有效值：下拉被置空时回填，Tab 循环也用它。
     static AGENT_PREV: RefCell<String> = RefCell::new(String::new());
     /// 上一次 /__health 轮询是否还在飞：SSE onopen 与 15s 轮询可能撞车。
@@ -498,6 +504,7 @@ fn unmount(win: &Window) {
     HIST_AT.with(|a| a.set(-1));
     HIST_DRAFT.with(|d| d.borrow_mut().clear());
     LIVE.with(|l| *l.borrow_mut() = None);
+    LIVE_WAKE.with(|l| *l.borrow_mut() = None);
 }
 
 fn following() -> bool {
@@ -646,6 +653,7 @@ pub fn start() -> Result<(), JsValue> {
     if let Some(dead) = url_param(&win, "dead").filter(|id| !id.is_empty()) {
         evict_stored_tab(&win, &dead);
     }
+    setup_visibility(&doc)?;
     setup_mention_debounce(&win, &doc);
     // document 级委托：body 随标签切换整份替换，监听仍有效。
     setup_code_copy(&doc)?;
@@ -4482,6 +4490,42 @@ fn trigger_live() {
     });
 }
 
+/// 页面从后台回到前台时对账一次。只在 `start()` 里挂一次：同文档切标签
+/// 不重跑 `start()`，闭包通过 `LIVE`/`LIVE_WAKE` 找到当前这代页面。
+///
+/// 后台期间定时器会被浏览器降频甚至挂起，在飞请求也可能没回来。回到前台
+/// 如果只等下一轮 2.5 秒轮询，最坏要再等一个被推迟的周期；先记下的隐藏
+/// 时长说明期间确实有中断，所以这里直接跳过最小间隔补拉一次。
+fn setup_visibility(doc: &Document) -> Result<(), JsValue> {
+    if VIS_WIRED.replace(true) {
+        return Ok(());
+    }
+    let d = doc.clone();
+    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+        if d.hidden() {
+            HIDDEN_SINCE.with(|c| c.set(js_sys::Date::now()));
+            return;
+        }
+        let hidden = HIDDEN_SINCE.with(|c| {
+            let at = c.get();
+            c.set(0.0);
+            at
+        });
+        if hidden > 0.0 {
+            LIVE_WAKE.with(|l| {
+                if let Some(f) = l.borrow().as_ref() {
+                    f();
+                }
+            });
+        } else {
+            trigger_live();
+        }
+    });
+    doc.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref())?;
+    cb.forget();
+    Ok(())
+}
+
 fn jump_to_latest(doc: &Document) {
     let Some(box_el) = doc.get_element_by_id("messages") else {
         return;
@@ -7188,6 +7232,8 @@ fn show_toast(win: &Window, doc: &Document, text: &str, kind: &str) {
 const LIVE_MS: i32 = 2500;
 /// SSE 推来增量时按这个间隔合并请求；2.5 秒的定时轮询继续兜底。
 const LIVE_MIN_GAP_MS: f64 = 120.0;
+/// 请求在飞超过这个时长就当作已经挂起，允许重新发起一轮。
+const LIVE_STUCK_MS: f64 = 30_000.0;
 
 fn setup_live(
     win: &Window,
@@ -7228,6 +7274,8 @@ fn setup_live(
     let dirty = Rc::new(Cell::new(false));
     let last = Rc::new(Cell::new(0.0f64));
     let trailing = Rc::new(Cell::new(false));
+    // 每次请求一个代次：挂起后强制补拉时，旧请求晚到的结果不能再写回页面。
+    let seq = Rc::new(Cell::new(0u32));
     // 闭包要能在自己跑完后再次调用自己，先留一个可回填的槽位。
     let holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let session_id = session.to_string();
@@ -7241,6 +7289,7 @@ fn setup_live(
         let dirty = dirty.clone();
         let last = last.clone();
         let trailing = trailing.clone();
+        let seq = seq.clone();
         let holder = holder.clone();
         let session = session_id.clone();
         let thinking = thinking.clone();
@@ -7253,16 +7302,20 @@ fn setup_live(
             if epoch() != gen {
                 return;
             }
+            let now = js_sys::Date::now();
             // 后台标签页不发请求；上一轮没回来就记下来，回来后再补。
             if doc.hidden() {
                 dirty.set(true);
                 return;
             }
+            // 请求挂起太久（系统休眠、断网、上游不响应）：放弃这一代重拉。
+            if busy.get() && now - last.get() > LIVE_STUCK_MS {
+                busy.set(false);
+            }
             if busy.get() {
                 dirty.set(true);
                 return;
             }
-            let now = js_sys::Date::now();
             if now - last.get() < LIVE_MIN_GAP_MS {
                 dirty.set(true);
                 if !trailing.replace(true) {
@@ -7285,6 +7338,11 @@ fn setup_live(
             }
             last.set(now);
             busy.set(true);
+            // 本次请求开始后到来的触发才算新变化。这个标记若不清，请求完成时
+            // 会把同一次触发再续一轮，最后变成 120ms 一次的常驻空转。
+            dirty.set(false);
+            let my = seq.get() + 1;
+            seq.set(my);
             let win = win.clone();
             let doc = doc.clone();
             let fp = fp.clone();
@@ -7297,6 +7355,7 @@ fn setup_live(
             let diff = diff.clone();
             let explore = explore.clone();
             let n = n.clone();
+            let seq = seq.clone();
             let guard = gen;
             let since = js_sys::encode_uri_component(&fp.borrow())
                 .as_string()
@@ -7312,7 +7371,8 @@ fn setup_live(
                     "/s/{session}/live?since={since}&ib={since_ib}&hashes={hashes}&n={n}&thinking={thinking}&diff={diff}&ex={explore}"
                 );
                 if let Some((status, body)) = fetch_get(&win, &url).await {
-                    if epoch() != guard {
+                    // 已换会话，或这一代请求已被强制补拉取代：旧结果直接丢弃。
+                    if epoch() != guard || seq.get() != my {
                         return;
                     }
                     if status == 200 {
@@ -7341,6 +7401,20 @@ fn setup_live(
     // 命令执行成功后用它刷新进度与状态，不必整页重载。
     let for_live = trigger.clone();
     LIVE.with(|l| *l.borrow_mut() = Some(for_live));
+    // 长时间隐藏后回到前台：在飞请求可能已失效，不等它也不等最小间隔，直接补拉。
+    let wake = {
+        let busy = busy.clone();
+        let dirty = dirty.clone();
+        let last = last.clone();
+        let trigger = trigger.clone();
+        Rc::new(move || {
+            busy.set(false);
+            last.set(0.0);
+            dirty.set(false);
+            trigger();
+        })
+    };
+    LIVE_WAKE.with(|l| *l.borrow_mut() = Some(wake));
 
     let interval = {
         let trigger = trigger.clone();

@@ -147,7 +147,9 @@ Enter/Tab 选中、Esc 只关面板不中断。服务端命令走本站 `/s/{id}
 一个同源脚本 `/ocs_wasm.js`,负责顶栏即时筛选、分栏拖拽、Enter 发送、粘贴/拖放附件、
 滚动位置记忆、会话标签栏、输入区收起、图片放大预览、运行状态刷新与右上角提示条。
 运行状态刷新以 `EventSource('/api/event')` 的文本/推理增量直接追加到消息区,结构变化再拉
-`/live` 增量对账,并有 2.5 秒轮询兜底。脚本由 Rust 编译成 WASM(`wasm/`),无脚本时页面仍可
+`/live` 增量对账,并有 2.5 秒轮询兜底。标签页从后台回到前台时立即补拉一次,不等被浏览器
+降频的定时器;单次请求在飞超过 30 秒视为挂起,允许重新发起,避免一次不返回的响应让轮询
+永久停住。脚本由 Rust 编译成 WASM(`wasm/`),无脚本时页面仍可
 浏览、提交、筛选、收起左栏,只是少了即时反馈。
 
 状态条(顶栏「已连接…/未连接…」)有两条更新路径,列表页与会话页都接线:
@@ -318,7 +320,7 @@ cargo test                                          # 155 项纯逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 544 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 542 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 550 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -334,7 +336,8 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 配合 Rust 单测覆盖,两者各自起一份 `target/debug/ocs`。`wasm-ui-run.js` 用无头 Chromium
 打开一份与 `templates/session.html` 同构的夹具,验证拖拽、Enter、滚动记忆、提示条、
 顶栏即时筛选、标签栏与切换加载态、输入区收起、附件粘贴/拖放与跨会话切换/刷新恢复、删除会话确认弹窗、消息与附件图片预览、
-SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、状态条实时刷新
+SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、
+隐藏后回到前台立即对账、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
 与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
 换页)、带附件的服务端命令(multipart)、页内导航(新建、切换会话、时间线定位、子会话、
