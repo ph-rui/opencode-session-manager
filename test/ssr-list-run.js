@@ -884,11 +884,19 @@ async function waitReady(port, proc, timeoutMs) {
     ck('不存在的 part 404', badPart.status, 404);
 
     /* 11. 未知会话与非法 ID */
-    const missing = await request(port, 'GET', '/s/ses_zzz');
-    ck('未知会话 404', missing.status, 404);
+    // 脚本请求（fetch 带 Sec-Fetch-Mode: same-origin）仍拿 404 自己处理。
+    const missing = await request(port, 'GET', '/s/ses_zzz', { headers: { 'sec-fetch-mode': 'same-origin' } });
+    ck('未知会话（脚本）404', missing.status, 404);
     ckTrue('未知会话提示', missing.raw.includes('会话不存在'));
-    const badId = await request(port, 'GET', '/s/..%2Fetc');
-    ck('非法 ID 404', badId.status, 404);
+    // 不发 Sec-Fetch-* 的客户端（旧内核、内嵌 WebView、代理剥头）按整页处理：
+    // 不能把用户留在错误页上（2026-12-09 录屏复现）。
+    const missingNav = await request(port, 'GET', '/s/ses_zzz');
+    ck('未知会话（无 Sec-Fetch）303', missingNav.status, 303);
+    ck('未知会话（无 Sec-Fetch）回列表页', missingNav.headers.location.startsWith('/?'), true);
+    const badId = await request(port, 'GET', '/s/..%2Fetc', { headers: { 'sec-fetch-mode': 'same-origin' } });
+    ck('非法 ID（脚本）404', badId.status, 404);
+    const badIdNav = await request(port, 'GET', '/s/..%2Fetc');
+    ck('非法 ID（无 Sec-Fetch）303', badIdNav.status, 303);
 
     /* 11b. 整页导航到已删除的会话：回列表页并清理标签 */
     const deadTabsCookie = 'ocs_tabs=' + encodeURIComponent('ses_a1\tAlpha 会话\nses_ghost\t已删除');

@@ -1735,6 +1735,9 @@ async function startChrome() {
     ck('列表页按 dead 参数清理标签', await evalv(`[...document.querySelectorAll('#tabStrip .tab')].map((t) => t.dataset.id).join(',')`), 'ses_test');
     ck('列表页清理后写回存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_test\t夹具');
     ckTrue('清理后地址栏去掉 dead', !(await evalv(`location.search.includes('dead=')`)));
+    // 左栏会被事件流整块重绘，服务端 banner 通常一闪就没，提示改由提示条承担。
+    ck('列表页清理后提示条给出原因', await evalv(`document.getElementById('toast').textContent`), '会话不存在，已关闭该标签。');
+    ckTrue('提示条可见', !(await evalv(`document.getElementById('toast').hidden`)));
 
     /* 8f. 列表页搜索原位刷新 */
     await open(base + '/list?q=abc');

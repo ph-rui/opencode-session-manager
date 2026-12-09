@@ -7186,10 +7186,22 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(toast) = doc.get_element_by_id("toast") else {
         return Ok(());
     };
-    // 提示只应出现一次：把 ok/err 从地址栏去掉，刷新不会重复弹。
+    // 提示只应出现一次：把 ok/err/dead 从地址栏去掉，刷新不会重复弹。
+    let mut dead_text: Option<String> = None;
     if let Ok(href) = win.location().href() {
         if let Ok(url) = web_sys::Url::new(&href) {
             let params = url.search_params();
+            // 整页导航到已删除的会话：服务端 303 回到列表页并带上提示语。
+            // 左栏随后会被事件流整块重绘，服务端画的那条 banner 通常一闪就没，
+            // 这里改用右上角提示条，与同文档切标签拿到 404 时的提示一致。
+            if params.get("dead").is_some_and(|id| !id.is_empty()) {
+                dead_text = Some(
+                    params
+                        .get("err")
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or_else(|| "会话不存在，已关闭该标签。".to_string()),
+                );
+            }
             params.delete("ok");
             params.delete("err");
             params.delete("dead");
@@ -7197,6 +7209,20 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&url.href()));
             }
         }
+    }
+    if let Some(text) = dead_text {
+        // 同一条消息不要出现两次：有脚本时由提示条承担，无脚本时仍看 banner。
+        if let Ok(flashes) = doc.query_selector_all("#listpane .flash") {
+            for i in (0..flashes.length()).rev() {
+                if let Some(node) = flashes.item(i) {
+                    if let Some(parent) = node.parent_node() {
+                        let _ = parent.remove_child(&node);
+                    }
+                }
+            }
+        }
+        show_toast(win, doc, &text, "bad");
+        return Ok(());
     }
     if toast.has_attribute("hidden") {
         return Ok(());

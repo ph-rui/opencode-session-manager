@@ -163,6 +163,11 @@ pub struct SkillOption {
 
 pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap) -> Response<Body> {
     if !valid_session_id(id) {
+        // 标签里存下的 ID 若在旧版本里被写坏，整页导航同样回列表并摘标签，
+        // 不能把用户留在「会话 ID 不合法」的错误页上。
+        if crate::web::is_navigation(headers) {
+            return missing_session_redirect(query, id, headers);
+        }
         return render::error(
             StatusCode::NOT_FOUND,
             "会话不存在",

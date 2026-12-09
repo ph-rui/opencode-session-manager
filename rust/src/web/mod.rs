@@ -28,14 +28,20 @@ const SEC_FETCH_MODE: HeaderName = HeaderName::from_static("sec-fetch-mode");
 
 use crate::AppState;
 
-/// 浏览器整页导航：地址栏、链接、刷新与前进/后退都会带这个值。
+/// 是否按浏览器整页请求处理（地址栏、链接、刷新、前进/后退）。
 ///
-/// 脚本发起的 `fetch` 带的是 `same-origin`/`cors`。会话已不存在时只对导航
-/// 回列表页，脚本仍拿 404 自己处理，否则脚本会把列表页当成会话页解析。
+/// 会话已不存在时，整页请求回列表页并摘掉标签，脚本请求仍拿 404 自己处理，
+/// 否则脚本会把列表页当成会话页解析。
+///
+/// 判定只看「是不是脚本请求」：`fetch`/XHR/`<img>` 由浏览器标成 `same-origin`、
+/// `cors`、`no-cors` 之一，其余一律按整页处理。早先只认 `Sec-Fetch-Mode:
+/// navigate`，不发这个头的客户端（旧内核、内嵌 WebView、剥掉 `Sec-Fetch-*`
+/// 的反向代理）点开已删除的会话会落到「会话不存在」错误页上；2026-12-09
+/// 用录屏复现过这一条路径。
 pub fn is_navigation(headers: &HeaderMap) -> bool {
-    matches!(
+    !matches!(
         headers.get(SEC_FETCH_MODE).and_then(|v| v.to_str().ok()),
-        Some("navigate")
+        Some("same-origin") | Some("cors") | Some("no-cors")
     )
 }
 
@@ -230,13 +236,20 @@ mod tests {
     use axum::http::HeaderValue;
 
     #[test]
-    fn is_navigation_only_matches_navigate_mode() {
-        let mut h = HeaderMap::new();
-        assert!(!is_navigation(&h));
-        h.insert(SEC_FETCH_MODE, HeaderValue::from_static("navigate"));
+    fn is_navigation_defaults_to_document_and_excludes_script_modes() {
+        // 不发 Sec-Fetch-* 的客户端（旧内核、内嵌 WebView、代理剥头）按整页处理。
+        let h = HeaderMap::new();
         assert!(is_navigation(&h));
-        h.insert(SEC_FETCH_MODE, HeaderValue::from_static("same-origin"));
-        assert!(!is_navigation(&h));
+        for mode in ["navigate", "websocket"] {
+            let mut h = HeaderMap::new();
+            h.insert(SEC_FETCH_MODE, HeaderValue::from_static(mode));
+            assert!(is_navigation(&h), "mode={mode}");
+        }
+        for mode in ["same-origin", "cors", "no-cors"] {
+            let mut h = HeaderMap::new();
+            h.insert(SEC_FETCH_MODE, HeaderValue::from_static(mode));
+            assert!(!is_navigation(&h), "mode={mode}");
+        }
     }
 
     #[test]
