@@ -2,15 +2,11 @@
 //!
 //! upstream 在 `state.metadata` 里已经算好改动内容：
 //!   edit / patch : `{files:[{file,status,additions,deletions,patch}],truncated}`
-//! 这里只做解析与截断，不重新计算差异。
+//! 这里只做解析，不重新计算差异，也不截断：内容完整给出。
 
 use serde_json::Value;
 
 use crate::web::highlight;
-
-const MAX_LINES_PER_FILE: usize = 300;
-const MAX_LINES_TOTAL: usize = 800;
-const MAX_FILES: usize = 20;
 
 /// diff 视图三态：`auto` 按容器宽度切换，`split` / `unified` 强制一种。
 ///
@@ -67,7 +63,6 @@ pub struct DiffFile {
     pub deletions: u64,
     pub unified: Vec<DiffLine>,
     pub split: Vec<DiffPair>,
-    pub omitted: bool,
 }
 
 pub struct DiffLine {
@@ -91,19 +86,18 @@ pub struct DiffPair {
 }
 
 /// 从工具 `state.metadata` 取改动。没有 `files` 时返回 `None`。
-pub fn from_metadata(metadata: &Value, truncate: bool) -> Option<DiffView> {
+pub fn from_metadata(metadata: &Value) -> Option<DiffView> {
     let files = metadata.get("files")?.as_array()?;
     if files.is_empty() {
         return None;
     }
-    Some(from_files(files, truncate))
+    Some(from_files(files))
 }
 
 /// 上游 `/api/session/{id}/diff` 的 `data` 数组：每项是 `{file,patch,additions,deletions,status}`。
-pub fn from_files(files: &[Value], truncate: bool) -> DiffView {
+pub fn from_files(files: &[Value]) -> DiffView {
     let mut out = Vec::new();
-    let mut total = 0usize;
-    for item in files.iter().take(MAX_FILES) {
+    for item in files {
         let path = item
             .get("file")
             .and_then(|v| v.as_str())
@@ -118,13 +112,7 @@ pub fn from_files(files: &[Value], truncate: bool) -> DiffView {
         let deletions = item.get("deletions").and_then(|v| v.as_u64()).unwrap_or(0);
         let patch = item.get("patch").and_then(|v| v.as_str()).unwrap_or("");
         let lang = highlight::language(&path);
-        let limit = if truncate {
-            MAX_LINES_PER_FILE.min(MAX_LINES_TOTAL.saturating_sub(total))
-        } else {
-            usize::MAX
-        };
-        let (unified, split, cut) = parse_patch(patch, limit, lang);
-        total += unified.len();
+        let (unified, split) = parse_patch(patch, lang);
         out.push(DiffFile {
             path,
             status,
@@ -132,23 +120,16 @@ pub fn from_files(files: &[Value], truncate: bool) -> DiffView {
             deletions,
             unified,
             split,
-            omitted: cut,
         });
-    }
-    if files.len() > MAX_FILES {
-        if let Some(last) = out.last_mut() {
-            last.omitted = true;
-        }
     }
     DiffView { files: out }
 }
 
-fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<DiffPair>, bool) {
+fn parse_patch(patch: &str, lang: &str) -> (Vec<DiffLine>, Vec<DiffPair>) {
     let mut lines: Vec<DiffLine> = Vec::new();
     let mut old_no = 0u64;
     let mut new_no = 0u64;
     let mut in_hunk = false;
-    let mut cut = false;
     let mut rows = patch.split('\n').peekable();
     while let Some(raw) = rows.next() {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -167,10 +148,6 @@ fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<Dif
             in_hunk = true;
             old_no = a;
             new_no = b;
-            if lines.len() >= limit {
-                cut = true;
-                break;
-            }
             lines.push(DiffLine {
                 kind: "hunk",
                 old_no: String::new(),
@@ -181,10 +158,6 @@ fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<Dif
             continue;
         }
         if raw.starts_with('\\') {
-            if lines.len() >= limit {
-                cut = true;
-                break;
-            }
             lines.push(DiffLine {
                 kind: "meta",
                 old_no: String::new(),
@@ -196,10 +169,6 @@ fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<Dif
         }
         if !in_hunk {
             continue;
-        }
-        if lines.len() >= limit {
-            cut = true;
-            break;
         }
         let (kind, text, old, new) = match raw.chars().next() {
             Some('+') => ("add", &raw[1..], String::new(), new_no.to_string()),
@@ -233,7 +202,7 @@ fn parse_patch(patch: &str, limit: usize, lang: &str) -> (Vec<DiffLine>, Vec<Dif
     }
     paint_lines(&mut lines, lang);
     let split = pair_lines(&lines);
-    (lines, split, cut)
+    (lines, split)
 }
 
 /// 计算删/增行的行内高亮并预生成转义好的 HTML；hunk 与上下文行只着色不点亮。
@@ -362,7 +331,7 @@ mod tests {
     #[test]
     fn parses_numbered_lines() {
         let md = json!({"files":[{"file":"/tmp/a.txt","status":"modified","additions":2,"deletions":1,"patch":PATCH}],"truncated":false});
-        let view = from_metadata(&md, true).unwrap();
+        let view = from_metadata(&md).unwrap();
         assert_eq!(view.files.len(), 1);
         let f = &view.files[0];
         assert_eq!(f.status, "修改");
@@ -379,13 +348,12 @@ mod tests {
         assert_eq!(f.unified[4].new_no, "3");
         assert_eq!(f.unified[5].old_no, "3");
         assert_eq!(f.unified[5].new_no, "4");
-        assert!(!f.omitted);
     }
 
     #[test]
     fn pairs_del_and_add_for_split_view() {
         let md = json!({"files":[{"file":"a","status":"added","patch":PATCH}]});
-        let view = from_metadata(&md, true).unwrap();
+        let view = from_metadata(&md).unwrap();
         let rows = &view.files[0].split;
         let change = rows.iter().find(|r| r.kind == "change").unwrap();
         assert_eq!(change.old_text, "two");
@@ -398,23 +366,20 @@ mod tests {
     }
 
     #[test]
-    fn truncates_long_patch() {
+    fn keeps_long_patch_whole() {
         let mut patch = String::from("@@ -1,1 +1,1 @@\n");
         for i in 0..1000 {
             patch.push_str(&format!("+line {i}\n"));
         }
         let md = json!({"files":[{"file":"a","patch":patch}]});
-        let view = from_metadata(&md, true).unwrap();
-        assert!(view.files[0].omitted);
-        assert_eq!(view.files[0].unified.len(), MAX_LINES_PER_FILE);
-        let full = from_metadata(&md, false).unwrap();
-        assert!(!full.files[0].omitted);
-        assert_eq!(full.files[0].unified.len(), 1001);
+        let view = from_metadata(&md).unwrap();
+        assert_eq!(view.files[0].unified.len(), 1001);
+        assert_eq!(view.files[0].split.len(), 1001);
     }
 
     #[test]
     fn missing_files_returns_none() {
-        assert!(from_metadata(&json!({}), true).is_none());
-        assert!(from_metadata(&json!({"files":[]}), true).is_none());
+        assert!(from_metadata(&json!({})).is_none());
+        assert!(from_metadata(&json!({"files":[]})).is_none());
     }
 }

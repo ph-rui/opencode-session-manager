@@ -72,6 +72,10 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 `scrollHeight`。会话页与列表页的 `<title>` 固定为「OpenCode 会话管理器」,不随当前
 会话名变化;辅助页仍保留各自的描述性标题。
 
+消息正文、思考块与工具输出按完整内容渲染,不截断,也不出现「查看全文」提示;长内容的
+代价是首屏 HTML 变大,折叠的思考块与工具卡在展开前不参与排版。单条 part 页
+(`/s/{id}/part/{msg}/{n}`)保留,可直接打开某一段。
+
 输入框正文按会话存进 sessionStorage(`ocs.drafts`,最多 20 条),切标签、
 点左栏、刷新都会填回来。待发送附件按会话留在内存里,同时以「标签页 + 会话」为键把 File
 写进 IndexedDB(`ocs-attach`),所以切标签与刷新后 chip、缩略图和 `input.files` 都会回填;
@@ -296,7 +300,7 @@ systemctl --user restart opencode-session-manager.service
 | `src/web/sessions.rs` | 会话行提取、相对时间、会话 ID 校验 |
 | `src/web/tabs.rs` | 会话标签栏列表：cookie 编解码、上限与首帧渲染数据 |
 | `src/web/markdown.rs` | Markdown 渲染与链接协议过滤 |
-| `src/web/messages.rs` | 消息与工具块提取、探索并组、截断 |
+| `src/web/messages.rs` | 消息与工具块提取、探索并组、完整渲染 |
 | `src/web/diff.rs` | unified patch 解析、行号、并排行配对 |
 | `src/web/pages/list.rs` | 列表页(阶段 2) |
 | `src/web/pages/session.rs` | 会话页与消息分页(阶段 3) |

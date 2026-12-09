@@ -41,7 +41,7 @@ pub async fn handle(state: &AppState, session_id: &str, message_id: &str, index:
     let Some(message) = message.get("data") else {
         return not_found();
     };
-    let Some(block) = part_from(message, session_id, message_id, index, false) else {
+    let Some(block) = part_from(message, index) else {
         return not_found();
     };
     let page = PartPage {

@@ -838,7 +838,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('正文里的 script 被转义', convo.raw.includes('&lt;script&gt;') && !convo.raw.includes('<script>'));
     ckTrue('工具卡片含名称与参数', convo.raw.includes('class="tool"') && convo.raw.includes('ls -l'));
     ckTrue('工具行有行首标记', convo.raw.includes('class="tmark"') && convo.raw.includes('$'));
-    ckTrue('长输出提示截断', convo.raw.includes('内容已截断'));
+    ckTrue('长输出完整给出', convo.raw.includes('x'.repeat(2500)) && !convo.raw.includes('内容已截断'));
     ckTrue('连续探索工具并组', convo.raw.includes('class="explore"') && convo.raw.includes('1 read, 1 search'));
     ckTrue('页面带探索并组偏好', convo.raw.includes('data-explore="1"'));
     const noExplore = await request(port, 'GET', '/s/ses_a1', { headers: { cookie: 'ocs_explore=0' } });
@@ -849,7 +849,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('diff 增删行着色', convo.raw.includes('<tr class="del">') && convo.raw.includes('<tr class="add">'));
     ckTrue('diff 行文本', convo.raw.includes('two') && convo.raw.includes('TWO'));
     ckTrue('write 显示正文与路径', convo.raw.includes('hello write') && convo.raw.includes('new.txt'));
-    ckTrue('超长文本截断并给全文链接', convo.raw.includes('/s/ses_a1/part/msg_a/8'));
+    ckTrue('超长正文完整给出', convo.raw.includes('Z'.repeat(13000)) && !convo.raw.includes('已截断'));
     ckTrue('有更早的消息链接', convo.raw.includes('加载更旧消息'));
     ckTrue('思考块默认收起', convo.raw.includes('class="reasoning"') && !convo.raw.includes('class="reasoning" open'));
     ckTrue('消息行头有标记与身份', convo.raw.includes('class="marker"') && convo.raw.includes('>你</span>') && convo.raw.includes('>助手</span>'));
@@ -876,7 +876,6 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('更早一页有回到最新', older.raw.includes('回到最新'));
 
     const partHref = '/s/ses_a1/part/msg_a/3';
-    ckTrue('超长正文有全文链接', !!partHref);
     const part = await request(port, 'GET', partHref);
     ck('全文页 200', part.status, 200);
     ckTrue('全文页含完整输出', part.raw.includes('x'.repeat(2500)) && !part.raw.includes('内容已截断'));

@@ -189,7 +189,6 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
     let home = config::home_dir().display().to_string();
     let now = crate::now_ms();
     let ctx = RenderCtx {
-        session_id: id,
         directory: &directory,
         home: &home,
         models: &model_infos,

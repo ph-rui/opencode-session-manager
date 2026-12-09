@@ -406,7 +406,6 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let model_infos = model_infos(models_value.as_ref().ok());
     let home = config::home_dir().display().to_string();
     let render_ctx = RenderCtx {
-        session_id: id,
         directory: &dir,
         home: &home,
         models: &model_infos,

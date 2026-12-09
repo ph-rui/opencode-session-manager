@@ -126,7 +126,7 @@ pub async fn handle(state: &AppState, session_id: &str, query: &str) -> Response
         .get("data")
         .and_then(|v| v.as_array())
         .unwrap_or(&empty);
-    let view = diff::from_files(items, true);
+    let view = diff::from_files(items);
     let additions = view.files.iter().map(|f| f.additions).sum();
     let deletions = view.files.iter().map(|f| f.deletions).sum();
     let auto_href = page_href(session_id, &from, &to, "auto");
@@ -349,7 +349,7 @@ pub async fn handle_changes(state: &AppState, session_id: &str, query: &str) -> 
             }
         }
     }
-    let view = diff::from_files(&items, true);
+    let view = diff::from_files(&items);
     let additions = view.files.iter().map(|f| f.additions).sum();
     let deletions = view.files.iter().map(|f| f.deletions).sum();
     let auto_href = changes_href(session_id, mode, &base_ref, "auto");

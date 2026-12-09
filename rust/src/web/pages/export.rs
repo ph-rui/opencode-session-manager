@@ -1,6 +1,6 @@
 //! 会话导出：`/s/{id}/export.md` 与 `.json`。
 //!
-//! 数据取自上游完整导出接口，不受会话页分页与截断影响。Markdown 的 `thinking`、
+//! 数据取自上游完整导出接口，不受会话页分页影响。Markdown 的 `thinking`、
 //! `tools` 查询参数控制是否包含思考块与工具行；JSON 原样返回上游 `data`。
 
 use axum::body::Body;
