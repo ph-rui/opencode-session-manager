@@ -292,30 +292,22 @@ pub fn setup(win: &Window, doc: &Document) -> Result<(), JsValue> {
 
 fn click(el: &Element, f: impl FnMut(MouseEvent) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(MouseEvent)>::new(f);
-    el.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())?;
-    cb.forget();
-    Ok(())
+    crate::bind_listener(el, "click", cb)
 }
 
 fn change(el: &Element, f: impl FnMut(Event) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(Event)>::new(f);
-    el.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref())?;
-    cb.forget();
-    Ok(())
+    crate::bind_listener(el, "change", cb)
 }
 
 fn input_event(el: &Element, f: impl FnMut(Event) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(Event)>::new(f);
-    el.add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
-    cb.forget();
-    Ok(())
+    crate::bind_listener(el, "input", cb)
 }
 
 fn keydown(el: &Element, f: impl FnMut(KeyboardEvent) + 'static) -> Result<(), JsValue> {
     let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(f);
-    el.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())?;
-    cb.forget();
-    Ok(())
+    crate::bind_listener(el, "keydown", cb)
 }
 
 fn elem(doc: &Document, id: &str) -> Option<Element> {

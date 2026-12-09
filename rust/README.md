@@ -324,7 +324,7 @@ cargo test                                          # 155 项纯逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 547 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 552 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 556 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -352,8 +352,15 @@ SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询
 按下后输入框立即清空、待发送气泡与按钮状态、成功提示与按钮恢复、失败后正文与草稿回填、
 连按只提交一次;草稿用例还覆盖「成功参数消费一次后切走再回来仍保留新草稿」。
 输入历史另有一组断言:按会话写入 `localStorage`、刷新后 ↑ 仍可取回、换会话不串。
+切标签另有一组断言:连续 20 次同文档切换后,DOM 节点数与事件监听数不随次数增长。
 `start()` 收尾时在 `<html>` 上写 `data-ocs-ready="1"`,无头测试每次整页载入后等这个
 标记再断言面板、提示条与滚动位置,避免慢机器上在交互接管前取状态。
+
+会话页挂载期注册的监听、轮询与一次性回调统一登记在 `MOUNTED`(`bind_listener`、
+`bind_listeners`、`bind_listener_capture`、`mount_keep`、`timeout_once`),`unmount` 在替换
+body 之前逐项执行并释放闭包。`Closure::forget` 会永久占住闭包捕获的元素句柄,一个后代
+节点就能把整份旧 body 钉住,因此除 `start()` 里只挂一次的全局监听外,不要再对挂载期闭包
+调用 `forget`。
 
 `/ocs_wasm.js` 与 `/ocs_wasm_bg.wasm` 已生成并提交在 `static/` 下,`cargo build` 不依赖
 `wasm-pack`。改动 `wasm/src/` 后重新生成:

@@ -45,8 +45,6 @@ thread_local! {
     /// 流式增量期间把「贴底」合并到下一帧：每个 token 都读一次 scrollHeight 会让整篇
     /// 长文档反复强制排版，主线程被切成碎片（与 JS 版 rAF 合并绘制的做法一致）。
     static PIN_RAF: Cell<bool> = Cell::new(false);
-    /// 这一代要清的 interval 句柄（换会话后旧会话不该继续轮询）。
-    static TIMERS: RefCell<Vec<i32>> = RefCell::new(Vec::new());
     /// 这一代打开的 SSE；换会话必须关掉，否则旧会话的事件会写进新页面。
     static SOURCES: RefCell<Vec<web_sys::EventSource>> = RefCell::new(Vec::new());
     /// 换会话前左栏列表的滚动位置：新页面的左栏要从原处接着显示。
@@ -342,8 +340,7 @@ fn setup_details_url(win: &Window, doc: &Document) {
             let open = target.has_attribute("open");
             url_set(&win, key, if open { Some("1") } else { None }, false);
         });
-        let _ = el.add_event_listener_with_callback("toggle", cb.as_ref().unchecked_ref());
-        cb.forget();
+        let _ = bind_listener(&el, "toggle", cb);
     }
     if let Some(el) = doc.get_element_by_id("opsToggle") {
         let win = win.clone();
@@ -355,17 +352,79 @@ fn setup_details_url(win: &Window, doc: &Document) {
                 .unwrap_or(false);
             url_set(&win, "ops", if checked { Some("1") } else { None }, false);
         });
-        let _ = el.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
-        cb.forget();
+        let _ = bind_listener(&el, "change", cb);
     }
-}
-
-fn track_timer(id: i32) {
-    TIMERS.with(|t| t.borrow_mut().push(id));
 }
 
 fn track_source(src: &web_sys::EventSource) {
     SOURCES.with(|s| s.borrow_mut().push(src.clone()));
+}
+
+thread_local! {
+    /// 本次会话页挂载期间登记的清理动作，换会话时统一执行。
+    ///
+    /// 监听的闭包用 `Closure::forget` 留下会永久占住它捕获的元素句柄，而一个
+    /// 后代节点就能把整份旧 body 一起钉住，所以挂载期注册的监听都要能注销并释放。
+    static MOUNTED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 登记一项随当前会话页销毁的清理动作。
+pub(crate) fn mount_keep(cleanup: impl FnOnce() + 'static) {
+    MOUNTED.with(|m| m.borrow_mut().push(Box::new(cleanup)));
+}
+
+/// 注册监听器，换会话时先摘监听再释放闭包。
+pub(crate) fn bind_listener<T: ?Sized + 'static>(
+    target: &web_sys::EventTarget,
+    kind: &str,
+    cb: Closure<T>,
+) -> Result<(), JsValue> {
+    bind_listeners(target, &[kind], cb)
+}
+
+/// 同一个回调挂到多个事件上，注销时按同样的事件名逐个摘掉。
+pub(crate) fn bind_listeners<T: ?Sized + 'static>(
+    target: &web_sys::EventTarget,
+    kinds: &[&str],
+    cb: Closure<T>,
+) -> Result<(), JsValue> {
+    for kind in kinds {
+        target.add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())?;
+    }
+    let target = target.clone();
+    let kinds: Vec<String> = kinds.iter().map(|kind| kind.to_string()).collect();
+    mount_keep(move || {
+        for kind in &kinds {
+            let _ = target.remove_event_listener_with_callback(kind, cb.as_ref().unchecked_ref());
+        }
+        drop(cb);
+    });
+    Ok(())
+}
+
+/// 捕获阶段注册（右键菜单的关闭要赶在菜单自己的处理之前）。
+pub(crate) fn bind_listener_capture<T: ?Sized + 'static>(
+    target: &web_sys::EventTarget,
+    kind: &'static str,
+    cb: Closure<T>,
+) -> Result<(), JsValue> {
+    target.add_event_listener_with_callback_and_bool(kind, cb.as_ref().unchecked_ref(), true)?;
+    let target = target.clone();
+    mount_keep(move || {
+        let _ = target.remove_event_listener_with_callback_and_bool(
+            kind,
+            cb.as_ref().unchecked_ref(),
+            true,
+        );
+        drop(cb);
+    });
+    Ok(())
+}
+
+/// 一次性超时回调：`once_into_js` 在触发后自己释放，不会留下捕获的元素句柄。
+fn timeout_once(win: &Window, ms: i32, cb: impl FnOnce() + 'static) {
+    let js = Closure::<dyn FnMut()>::once_into_js(cb);
+    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(js.unchecked_ref(), ms);
 }
 
 /// 状态条（#status）文本与颜色。只动这三个属性，不碰其它 DOM。
@@ -433,7 +492,7 @@ fn status_poll(win: &Window, doc: &Document) {
 }
 
 /// 状态条接线：首屏立即拉一次，之后 15 秒轮询（与 JS 版同周期）。
-/// 定时器进 TIMERS，换会话时随 unmount 清掉。
+/// 轮询句柄交给 mount_keep，换会话时随其它挂载期资源一起清掉。
 fn setup_status(win: &Window, doc: &Document) {
     if doc.get_element_by_id("status").is_none() {
         return;
@@ -448,8 +507,11 @@ fn setup_status(win: &Window, doc: &Document) {
     ) else {
         return;
     };
-    track_timer(id);
-    tick.forget();
+    let win = win.clone();
+    mount_keep(move || {
+        let _ = win.clear_interval_with_handle(id);
+        drop(tick);
+    });
 }
 
 /// SSE 连接状态也驱动状态条：onopen 拉一次 health，onerror 置「重连中」。
@@ -459,13 +521,21 @@ fn wire_sse_status(src: &web_sys::EventSource, win: &Window, doc: &Document) {
     let d = doc.clone();
     let onopen = Closure::<dyn FnMut()>::new(move || status_poll(&w, &d));
     let _ = src.set_onopen(Some(onopen.as_ref().unchecked_ref()));
-    onopen.forget();
+    let src2 = src.clone();
+    mount_keep(move || {
+        let _ = src2.set_onopen(None);
+        drop(onopen);
+    });
     let d2 = doc.clone();
     let onerror = Closure::<dyn FnMut()>::new(move || {
         status_set(&d2, false, "事件流断开,重连中…", None);
     });
     let _ = src.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-    onerror.forget();
+    let src3 = src.clone();
+    mount_keep(move || {
+        let _ = src3.set_onerror(None);
+        drop(onerror);
+    });
 }
 
 /// 换会话前收尾：停定时器、关 SSE、抬高代次。
@@ -473,11 +543,12 @@ fn wire_sse_status(src: &web_sys::EventSource, win: &Window, doc: &Document) {
 /// 消息区不重新藏起来：换 body 与重新挂载在同一个任务里跑完，浏览器不会画中间态；
 /// 而恢复 `js-ready` 之前藏起来反而会在慢机器上留一帧空白。
 fn unmount(win: &Window) {
-    TIMERS.with(|t| {
-        for id in t.borrow_mut().drain(..) {
-            let _ = win.clear_interval_with_handle(id);
-        }
-    });
+    // 先摘这一代挂上的监听与定时器，再释放闭包；晚于 body 替换就摘不到了。
+    // 这一步同时放掉闭包捕获的元素句柄，旧 body 才能被回收。
+    let mounted: Vec<Box<dyn FnOnce()>> = MOUNTED.with(|m| m.borrow_mut().drain(..).collect());
+    for cleanup in mounted {
+        cleanup();
+    }
     SOURCES.with(|s| {
         for src in s.borrow_mut().drain(..) {
             src.close();
@@ -544,7 +615,7 @@ fn pin_bottom_soon(doc: &Document) {
     PIN_RAF.set(true);
     let gen = epoch();
     let doc = doc.clone();
-    let cb = Closure::<dyn FnMut()>::new(move || {
+    let cb = Closure::<dyn FnMut()>::once_into_js(move || {
         PIN_RAF.set(false);
         // 已经换到别的会话：这一帧属于旧页面，不能再碰新页面的滚动位置。
         if epoch() != gen || !following() {
@@ -554,14 +625,9 @@ fn pin_bottom_soon(doc: &Document) {
             pin_bottom(&box_el);
         }
     });
-    if win
-        .request_animation_frame(cb.as_ref().unchecked_ref())
-        .is_err()
-    {
+    if win.request_animation_frame(cb.unchecked_ref()).is_err() {
         PIN_RAF.set(false);
-        return;
     }
-    cb.forget();
 }
 
 /// 滚动事件里更新「是否跟随」：上滑先判，小幅上滑不能被 80px 的贴底余量吃掉。
@@ -1036,8 +1102,7 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 }
             })
         };
-        search.add_event_listener_with_callback("input", handler.as_ref().unchecked_ref())?;
-        handler.forget();
+        bind_listener(&search, "input", handler)?;
     }
 
     if list_mode {
@@ -1056,8 +1121,7 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 refresh_list_in_place(&win, &doc, &form, true);
             })
         };
-        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-        submit.forget();
+        bind_listener(&form, "submit", submit)?;
     }
 
     let change = {
@@ -1085,8 +1149,7 @@ fn setup_topbar(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    form.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
-    change.forget();
+    bind_listener(&form, "change", change)?;
     Ok(())
 }
 
@@ -1496,8 +1559,18 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
         })
     };
     source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    onmessage.forget();
-    trigger.forget();
+    // 换页时摘掉处理函数并清掉在飞的防抖定时器，别让旧闭包落到新页面上。
+    let src = source.clone();
+    let win2 = win.clone();
+    mount_keep(move || {
+        let old = timer.replace(0);
+        if old != 0 {
+            let _ = win2.clear_timeout_with_handle(old);
+        }
+        let _ = src.set_onmessage(None);
+        drop(onmessage);
+        drop(trigger);
+    });
     track_source(&source);
     Ok(())
 }
@@ -1562,8 +1635,7 @@ fn setup_filter_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             url_set(&win, "filters", if open { Some("1") } else { None }, false);
         })
     };
-    btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&btn, "click", click)?;
     Ok(())
 }
 
@@ -1892,8 +1964,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let down = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             touch.set(ev.pointer_type() == "touch");
         });
-        body.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
-        down.forget();
+        bind_listener(&body, "pointerdown", down)?;
     }
 
     let ctx = {
@@ -1940,8 +2011,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             );
         })
     };
-    body.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
-    ctx.forget();
+    bind_listener(&body, "contextmenu", ctx)?;
 
     // 行尾「⋯」：触屏没有右键，点按钮在按钮下沿展开同一份菜单。
     let ops = {
@@ -1970,8 +2040,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             open_row_menu(&menu, &target, &tr, rect.left(), rect.bottom() + 2.0);
         })
     };
-    body.add_event_listener_with_callback("click", ops.as_ref().unchecked_ref())?;
-    ops.forget();
+    bind_listener(&body, "click", ops)?;
 
     let click = {
         let win = win.clone();
@@ -2066,8 +2135,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    menu.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&menu, "click", click)?;
 
     let dismiss = {
         let menu = menu.clone();
@@ -2087,8 +2155,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    body.add_event_listener_with_callback("pointerdown", dismiss.as_ref().unchecked_ref())?;
-    dismiss.forget();
+    bind_listener(&body, "pointerdown", dismiss)?;
 
     let key = {
         let menu = menu.clone();
@@ -2102,8 +2169,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    body.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-    key.forget();
+    bind_listener(&body, "keydown", key)?;
     Ok(())
 }
 
@@ -2268,8 +2334,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             }
         })
     };
-    strip.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&strip, "click", click)?;
 
     // 鼠标移到标签上（或键盘聚焦）就先取目标页。点击时 go() 命中这份正文，
     // 省掉一次请求 + 服务端渲染；没命中也不影响原流程。
@@ -2296,10 +2361,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             prefetch_page(&win, href);
         })
     };
-    for event in ["pointerover", "pointerdown", "focusin"] {
-        strip.add_event_listener_with_callback(event, prefetch.as_ref().unchecked_ref())?;
-    }
-    prefetch.forget();
+    bind_listeners(&strip, &["pointerover", "pointerdown", "focusin"], prefetch)?;
 
     let drag: Rc<RefCell<Option<TabDrag>>> = Rc::new(RefCell::new(None));
 
@@ -2347,7 +2409,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             if touch {
                 let timer_drag = drag.clone();
                 let timer_strip = strip.clone();
-                let cb = Closure::<dyn FnMut()>::new(move || {
+                let cb = Closure::<dyn FnMut()>::once_into_js(move || {
                     if let Some(state) = timer_drag.borrow_mut().as_mut() {
                         if !state.active {
                             state.active = true;
@@ -2359,14 +2421,13 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                     }
                 });
                 if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    cb.as_ref().unchecked_ref(),
+                    cb.unchecked_ref(),
                     300,
                 ) {
                     if let Some(state) = drag.borrow_mut().as_mut() {
                         state.timer = handle;
                     }
                 }
-                cb.forget();
             }
         })
     };
@@ -2479,13 +2540,9 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         })
     };
 
-    strip.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
-    strip.add_event_listener_with_callback("pointermove", moved.as_ref().unchecked_ref())?;
-    strip.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())?;
-    strip.add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())?;
-    down.forget();
-    moved.forget();
-    up.forget();
+    bind_listener(&strip, "pointerdown", down)?;
+    bind_listener(&strip, "pointermove", moved)?;
+    bind_listeners(&strip, &["pointerup", "pointercancel"], up)?;
 
     // 标签主体是 <a>，浏览器默认会把按住拖动当成「拖链接」，抢走 pointer 事件。
     // 明确取消原生拖拽，排序仍由下面的 pointer 逻辑接管。
@@ -2497,8 +2554,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             ev.prevent_default();
         }
     });
-    strip.add_event_listener_with_callback("dragstart", dragstart.as_ref().unchecked_ref())?;
-    dragstart.forget();
+    bind_listener(&strip, "dragstart", dragstart)?;
 
     // 标签右键菜单：关闭此标签 / 关闭其他标签。触摸长按仍是拖拽，进拖拽后不弹。
     let Some(body) = doc.body() else {
@@ -2543,8 +2599,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 place_menu(&menu, ev.client_x() as f64, ev.client_y() as f64);
             })
         };
-        nav.add_event_listener_with_callback("contextmenu", ctx.as_ref().unchecked_ref())?;
-        ctx.forget();
+        bind_listener(&nav, "contextmenu", ctx)?;
 
         let menu_click = {
             let win = win.clone();
@@ -2580,8 +2635,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 }
             })
         };
-        menu.add_event_listener_with_callback("click", menu_click.as_ref().unchecked_ref())?;
-        menu_click.forget();
+        bind_listener(&menu, "click", menu_click)?;
 
         let dismiss = {
             let menu = menu.clone();
@@ -2601,8 +2655,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 }
             })
         };
-        body.add_event_listener_with_callback("pointerdown", dismiss.as_ref().unchecked_ref())?;
-        dismiss.forget();
+        bind_listener(&body, "pointerdown", dismiss)?;
 
         let dismiss_ctx = {
             let menu = menu.clone();
@@ -2622,12 +2675,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 }
             })
         };
-        body.add_event_listener_with_callback_and_bool(
-            "contextmenu",
-            dismiss_ctx.as_ref().unchecked_ref(),
-            true,
-        )?;
-        dismiss_ctx.forget();
+        bind_listener_capture(&body, "contextmenu", dismiss_ctx)?;
 
         let key = {
             let menu = menu.clone();
@@ -2641,8 +2689,7 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 }
             })
         };
-        body.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-        key.forget();
+        bind_listener(&body, "keydown", key)?;
     }
     // 首屏交互都绑好后，再在后台预热其余标签页。
     schedule_tab_prefetch(win, doc, &active, &tabs.borrow());
@@ -2829,8 +2876,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&btn, "click", click)?;
 
     let body = {
         let win = win.clone();
@@ -2860,8 +2906,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    comp.add_event_listener_with_callback("click", body.as_ref().unchecked_ref())?;
-    body.forget();
+    bind_listener(&comp, "click", body)?;
 
     // 跨断点（转屏 / 拉窗口）时换档：重读该档的存储并重画，
     // 与旧版 syncNarrowClass() 里 paintComposer() 同步。
@@ -2888,8 +2933,7 @@ fn setup_composer_toggle(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 };
                 paint_composer(&comp, &btn, hidden);
             });
-            let _ = mq.add_event_listener_with_callback("change", change.as_ref().unchecked_ref());
-            change.forget();
+            let _ = bind_listener(&mq, "change", change);
         }
     }
     Ok(())
@@ -3003,8 +3047,7 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
             paint_handle(Some(&handle_for_paint), open);
             url_set(&win, "side", Some(if open { "1" } else { "0" }), false);
         });
-        handle.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+        bind_listener(&handle, "click", cb)?;
     }
 
     let dragging = Rc::new(Cell::new(false));
@@ -3088,15 +3131,10 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
         })
     };
 
-    resizer.add_event_listener_with_callback("pointerdown", down.as_ref().unchecked_ref())?;
-    resizer.add_event_listener_with_callback("pointermove", moved.as_ref().unchecked_ref())?;
-    resizer.add_event_listener_with_callback("pointerup", up.as_ref().unchecked_ref())?;
-    resizer.add_event_listener_with_callback("pointercancel", up.as_ref().unchecked_ref())?;
-    resizer.add_event_listener_with_callback("dblclick", reset.as_ref().unchecked_ref())?;
-    down.forget();
-    moved.forget();
-    up.forget();
-    reset.forget();
+    bind_listener(&resizer, "pointerdown", down)?;
+    bind_listener(&resizer, "pointermove", moved)?;
+    bind_listeners(&resizer, &["pointerup", "pointercancel"], up)?;
+    bind_listener(&resizer, "dblclick", reset)?;
 
     // 点左栏的会话行：与标签同一套同文档切换，旧内容留到新页解析完。
     if let Some(pane) = doc.get_element_by_id("listpane") {
@@ -3147,8 +3185,7 @@ fn setup_side(win: &Window, doc: &Document, shell: &Element) -> Result<(), JsVal
             let href = merge_layout(&win, &href);
             go(win.clone(), doc.clone(), href, true);
         });
-        pane.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&pane, "click", click)?;
     }
     Ok(())
 }
@@ -3230,8 +3267,7 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 format!("已切换到智能体 {label}"),
             );
         });
-        select.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
-        change.forget();
+        bind_listener(&select, "change", change)?;
     }
 
     let model_form = doc
@@ -3258,8 +3294,7 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
             rebuild_variants(&doc, &target);
             apply_control(&win, &doc, &form, model_message(&doc));
         });
-        select.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
-        change.forget();
+        bind_listener(&select, "change", change)?;
     }
     let variant_sel = doc
         .get_element_by_id("variantSel")
@@ -3270,10 +3305,8 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
             apply_control(&win, &doc, &form, model_message(&doc));
         });
-        variant_sel
-            .unwrap()
-            .add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
-        change.forget();
+        let sel = variant_sel.unwrap();
+        bind_listener(&sel, "change", change)?;
     }
 
     // 「tab agents」：按旧版 tab 键的语义切到下一个智能体。
@@ -3292,8 +3325,7 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
             cycle_agent(&win, &doc);
         });
-        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&hint, "click", click)?;
     }
     Ok(())
 }
@@ -4678,16 +4710,12 @@ fn setup_code_copy(doc: &Document) -> Result<(), JsValue> {
         let _ = btn.class_list().add_1("ok");
         let btn3 = btn.clone();
         let win3 = win2.clone();
-        let restore = Closure::<dyn FnMut()>::new(move || {
+        timeout_once(&win3, 1500, move || {
             let _ = btn3.set_text_content(Some("复制"));
             let _ = btn3.class_list().remove_1("ok");
         });
-        let _ = win3.set_timeout_with_callback_and_timeout_and_arguments_0(
-            restore.as_ref().unchecked_ref(),
-            1500,
-        );
-        restore.forget();
     });
+    // 这个委托要在整份 body 反复替换后继续工作，故意不随会话卸载。
     doc.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
     click.forget();
     Ok(())
@@ -4721,8 +4749,7 @@ fn setup_update_guard(win: &Window, doc: &Document) -> Result<(), JsValue> {
             run_update_in_place(w.clone(), d.clone());
         }
     });
-    form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-    submit.forget();
+    bind_listener(&form, "submit", submit)?;
     Ok(())
 }
 
@@ -4797,19 +4824,11 @@ fn run_update_in_place(win: Window, doc: Document) {
             }
             // 版本已追平，3 秒后收起更新条（与 JS 版复检后收起同效）。
             let d2 = d.clone();
-            let hide = Closure::<dyn FnMut()>::new(move || {
+            timeout_once(&w, 3000, move || {
                 if let Some(b) = d2.get_element_by_id("updateBar") {
                     let _ = b.set_attribute("hidden", "hidden");
                 }
             });
-            let Ok(id) = w.set_timeout_with_callback_and_timeout_and_arguments_0(
-                hide.as_ref().unchecked_ref(),
-                3000,
-            ) else {
-                return;
-            };
-            track_timer(id);
-            hide.forget();
         } else {
             let msg = value
                 .get("error")
@@ -4901,7 +4920,7 @@ fn setup_whats_new(_win: &Window, doc: &Document) -> Result<(), JsValue> {
         }
     });
     if let Some(btn) = doc.get_element_by_id("wnClose") {
-        let _ = btn.add_event_listener_with_callback("click", close_cb.as_ref().unchecked_ref());
+        let _ = bind_listener(&btn, "click", close_cb);
     }
     let click = Closure::<dyn FnMut(web_sys::MouseEvent)>::new({
         let dlg3 = dlg.clone();
@@ -4917,9 +4936,7 @@ fn setup_whats_new(_win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         }
     });
-    let _ = dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
-    click.forget();
-    close_cb.forget();
+    let _ = bind_listener(&dlg, "click", click);
     Ok(())
 }
 
@@ -4988,8 +5005,7 @@ fn setup_delete_confirm(_win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&dlg, "click", click)?;
 
     // 提交一次后禁用按钮，连点不会发出两次删除。
     if let Some(form) = doc.get_element_by_id("dlgDeleteForm") {
@@ -4999,8 +5015,7 @@ fn setup_delete_confirm(_win: &Window, doc: &Document) -> Result<(), JsValue> {
                 let _ = btn.set_attribute("disabled", "");
             }
         });
-        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-        submit.forget();
+        bind_listener(&form, "submit", submit)?;
     }
 
     // 会话页工具区的「删除」是链接：拦下跳转，改弹窗；无脚本时仍落到确认页。
@@ -5037,8 +5052,7 @@ fn setup_delete_confirm(_win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    body.add_event_listener_with_callback("click", open.as_ref().unchecked_ref())?;
-    open.forget();
+    bind_listener(&body, "click", open)?;
     Ok(())
 }
 
@@ -5109,16 +5123,9 @@ fn download_text(doc: &Document, name: &str, text: &str) {
     link.remove();
     if let Some(win) = web_sys::window() {
         let url = url.clone();
-        let revoke = Closure::<dyn FnMut()>::new(move || {
+        timeout_once(&win, 4000, move || {
             let _ = web_sys::Url::revoke_object_url(&url);
         });
-        if let Ok(id) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-            revoke.as_ref().unchecked_ref(),
-            4000,
-        ) {
-            track_timer(id);
-            revoke.forget();
-        }
     }
 }
 
@@ -5234,8 +5241,7 @@ fn setup_export(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let change = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
             sync_export_form(&doc2);
         });
-        input.add_event_listener_with_callback("change", change.as_ref().unchecked_ref())?;
-        change.forget();
+        bind_listener(&input, "change", change)?;
     }
     if let Some(btn) = doc.get_element_by_id("exportOk") {
         let win = win.clone();
@@ -5243,8 +5249,7 @@ fn setup_export(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let click = Closure::<dyn FnMut(MouseEvent)>::new(move |_ev: MouseEvent| {
             submit_export(&win, &doc);
         });
-        btn.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&btn, "click", click)?;
     }
     sync_export_form(doc);
     Ok(())
@@ -6057,8 +6062,7 @@ fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let close = Closure::<dyn FnMut()>::new(move || {
             let _ = dlg.close();
         });
-        let _ = btn.add_event_listener_with_callback("click", close.as_ref().unchecked_ref());
-        close.forget();
+        let _ = bind_listener(&btn, "click", close);
     }
     if let Some(input) = doc
         .get_element_by_id("pickFilter")
@@ -6071,8 +6075,7 @@ fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
             PICK_AT.set(0);
             render_picker(&doc2);
         });
-        input.add_event_listener_with_callback("input", change.as_ref().unchecked_ref())?;
-        change.forget();
+        bind_listener(&input, "input", change)?;
     }
     {
         let win = win.clone();
@@ -6098,8 +6101,7 @@ fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 _ => {}
             }
         });
-        dlg.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-        key.forget();
+        bind_listener(&dlg, "keydown", key)?;
     }
     {
         let win = win.clone();
@@ -6126,8 +6128,7 @@ fn setup_picker(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 pick_accept(&win, &doc2);
             }
         });
-        dlg.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&dlg, "click", click)?;
     }
     Ok(())
 }
@@ -6509,8 +6510,7 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 url_set(&win, "cmd", Some("1"), true);
             }
         });
-        hint.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&hint, "click", click)?;
     }
 
     if let Some(box_el) = doc.get_element_by_id("cmds") {
@@ -6523,8 +6523,7 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 ev.prevent_default();
             }
         });
-        box_el.add_event_listener_with_callback("mousedown", down.as_ref().unchecked_ref())?;
-        down.forget();
+        bind_listener(&box_el, "mousedown", down)?;
 
         let win = win.clone();
         let doc = doc.clone();
@@ -6563,8 +6562,7 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 accept_command(&win, &doc, idx);
             }
         });
-        box_el.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&box_el, "click", click)?;
     }
 
     if let Some(close) = doc.get_element_by_id("helpClose") {
@@ -6578,16 +6576,14 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
                 dlg.close();
             }
         });
-        close.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&close, "click", click)?;
     }
     // Esc 或「关闭」都走 dialog 的 close 事件：撤掉地址栏里的 help，刷新不再弹出。
     if let Some(dlg) = doc.get_element_by_id("dlgHelp") {
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
             url_set_global("help", None, false);
         });
-        dlg.add_event_listener_with_callback("close", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+        bind_listener(&dlg, "close", cb)?;
     }
     Ok(())
 }
@@ -6632,16 +6628,11 @@ fn remove_pending(el: &Element) {
 
 /// 成功响应后留一点时间给 live 刷新；真实消息到了由 apply_live 摘掉气泡。
 fn schedule_pending_cleanup(win: &Window, el: Element) {
-    let cb = Closure::<dyn FnMut()>::new(move || {
+    timeout_once(win, 6000, move || {
         if el.parent_node().is_some() {
             el.remove();
         }
     });
-    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-        cb.as_ref().unchecked_ref(),
-        6000,
-    );
-    cb.forget();
 }
 
 fn paint_send_busy(button: Option<&Element>, busy: bool) {
@@ -6855,8 +6846,7 @@ fn setup_action_guards(win: &Window, doc: &Document, session: &str) -> Result<()
             // submit() 不再触发 submit 事件，避免和上面的拦截递归。
             let _ = form_for_submit.submit();
         });
-        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-        submit.forget();
+        bind_listener(&form, "submit", submit)?;
     }
     Ok(())
 }
@@ -6900,8 +6890,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             repaint_attach(&doc);
         })
     };
-    input.add_event_listener_with_callback("input", grow.as_ref().unchecked_ref())?;
-    grow.forget();
+    bind_listener(&input, "input", grow)?;
 
     {
         // 用户拖动右下角 grip 改高度时记一笔，后续按键不再把它缩回去。
@@ -6911,8 +6900,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             // 与 JS 版 inputUserH 同一口径：记内高，写回时按 border-box 补边框。
             INPUT_USER_H.with(|h| h.set(input2.client_height() as f64));
         });
-        input.add_event_listener_with_callback("resize", on_resize.as_ref().unchecked_ref())?;
-        on_resize.forget();
+        bind_listener(&input, "resize", on_resize)?;
     }
 
     let keys = {
@@ -6969,8 +6957,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             }
         })
     };
-    input.add_event_listener_with_callback("keydown", keys.as_ref().unchecked_ref())?;
-    keys.forget();
+    bind_listener(&input, "keydown", keys)?;
 
     // 鼠标选择补全项：mousedown 里 preventDefault，焦点不离开输入框。
     if let Some(box_el) = doc.get_element_by_id("mentions") {
@@ -6992,8 +6979,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
             ev.prevent_default();
             accept_mention(&win, &doc, idx);
         });
-        box_el.add_event_listener_with_callback("mousedown", pick.as_ref().unchecked_ref())?;
-        pick.forget();
+        bind_listener(&box_el, "mousedown", pick)?;
     }
 
     // 正文就是一条已知命令时走命令通道；附件与 @ 引用随命令一起提交。
@@ -7038,8 +7024,7 @@ fn setup_composer(win: &Window, doc: &Document, session: &str) -> Result<(), JsV
                 execute_server_command(&win, &doc, &session, &name, &args);
             }
         });
-        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-        submit.forget();
+        bind_listener(&form, "submit", submit)?;
     }
     Ok(())
 }
@@ -7114,8 +7099,7 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             save_scroll(&win, &key, &box_el);
         })
     };
-    box_el.add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref())?;
-    on_scroll.forget();
+    bind_listener(&box_el, "scroll", on_scroll)?;
 
     // 刷新/关页前兜底存一次；sessionStorage 是同步的，能赶上导航。
     // 换会话时同一事件由 go() 主动派发（旧页先存位置），换完这一代就不该再动。
@@ -7131,8 +7115,7 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             save_scroll(&win, &key, &box_el);
         })
     };
-    win.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref())?;
-    on_hide.forget();
+    bind_listener(win, "pagehide", on_hide)?;
 
     // 图片/字体加载完高度会变：跟随中就重新贴底，否则把锚消息放回原处。
     let on_load = {
@@ -7153,8 +7136,7 @@ fn setup_scroll(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             update_jump(jump.as_ref());
         })
     };
-    win.add_event_listener_with_callback("load", on_load.as_ref().unchecked_ref())?;
-    on_load.forget();
+    bind_listener(win, "load", on_load)?;
     Ok(())
 }
 
@@ -7232,11 +7214,9 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
 }
 
 fn hide_toast_later(win: &Window, toast: Element) -> Result<(), JsValue> {
-    let hide = Closure::<dyn FnMut()>::new(move || {
+    timeout_once(win, 2600, move || {
         let _ = toast.set_attribute("hidden", "");
     });
-    win.set_timeout_with_callback_and_timeout_and_arguments_0(hide.as_ref().unchecked_ref(), 2600)?;
-    hide.forget();
     Ok(())
 }
 
@@ -7348,17 +7328,16 @@ fn setup_live(
                     let win2 = win.clone();
                     let holder2 = holder.clone();
                     let trailing2 = trailing.clone();
-                    let timer = Closure::<dyn FnMut()>::new(move || {
+                    let timer = Closure::<dyn FnMut()>::once_into_js(move || {
                         trailing2.set(false);
                         if let Some(f) = holder2.borrow().clone() {
                             f();
                         }
                     });
                     let _ = win2.set_timeout_with_callback_and_timeout_and_arguments_0(
-                        timer.as_ref().unchecked_ref(),
+                        timer.unchecked_ref(),
                         120,
                     );
-                    timer.forget();
                 }
                 return;
             }
@@ -7450,8 +7429,11 @@ fn setup_live(
         interval.as_ref().unchecked_ref(),
         LIVE_MS,
     )?;
-    track_timer(id);
-    interval.forget();
+    let win = win.clone();
+    mount_keep(move || {
+        let _ = win.clear_interval_with_handle(id);
+        drop(interval);
+    });
     Ok(Some(trigger))
 }
 
@@ -8348,7 +8330,11 @@ fn setup_events(
         })
     };
     source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    onmessage.forget();
+    let src = source.clone();
+    mount_keep(move || {
+        let _ = src.set_onmessage(None);
+        drop(onmessage);
+    });
     Ok(())
 }
 
@@ -8877,8 +8863,7 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 open_image(&doc, &src, &name, id.as_deref(), true);
             })
         };
-        box_el.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-        click.forget();
+        bind_listener(&box_el, "click", click)?;
 
         let key = {
             let doc = doc.clone();
@@ -8902,8 +8887,7 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 open_image(&doc, &src, &name, id.as_deref(), true);
             })
         };
-        box_el.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-        key.forget();
+        bind_listener(&box_el, "keydown", key)?;
     }
 
     // 点遮罩关闭；顶栏按钮与 Esc 走 dialog 自己的关闭流程。
@@ -8917,16 +8901,14 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
             }
         })
     };
-    dlg.add_event_listener_with_callback("click", outside.as_ref().unchecked_ref())?;
-    outside.forget();
+    bind_listener(&dlg, "click", outside)?;
 
     if let Some(btn) = doc.get_element_by_id("imgViewClose") {
         let close = {
             let doc = doc.clone();
             Closure::<dyn FnMut(MouseEvent)>::new(move |_ev: MouseEvent| close_image(&doc))
         };
-        btn.add_event_listener_with_callback("click", close.as_ref().unchecked_ref())?;
-        close.forget();
+        bind_listener(&btn, "click", close)?;
     }
 
     // Esc 关闭 dialog 时浏览器只移除 open，这里补上清 src 的收尾。
@@ -8934,8 +8916,7 @@ fn setup_images(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let doc = doc.clone();
         Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| close_image(&doc))
     };
-    dlg.add_event_listener_with_callback("close", closed.as_ref().unchecked_ref())?;
-    closed.forget();
+    bind_listener(&dlg, "close", closed)?;
     Ok(())
 }
 
@@ -9084,8 +9065,11 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         tick.as_ref().unchecked_ref(),
         ASKS_MS,
     )?;
-    track_timer(id);
-    tick.forget();
+    let win = win.clone();
+    mount_keep(move || {
+        let _ = win.clear_interval_with_handle(id);
+        drop(tick);
+    });
     Ok(())
 }
 
@@ -9151,8 +9135,7 @@ fn setup_inbox(
             }
         });
     });
-    chat.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    click.forget();
+    bind_listener(&chat, "click", click)?;
     Ok(())
 }
 
@@ -9267,7 +9250,7 @@ fn setup_interrupt_keys(
             }
             let d = disarm.clone();
             let timer2 = timer.clone();
-            let cb = Closure::<dyn FnMut()>::new(move || {
+            let cb = Closure::<dyn FnMut()>::once_into_js(move || {
                 if epoch() != gen {
                     return;
                 }
@@ -9275,12 +9258,11 @@ fn setup_interrupt_keys(
                 d();
             });
             if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-                cb.as_ref().unchecked_ref(),
+                cb.unchecked_ref(),
                 INTERRUPT_ARM_MS,
             ) {
                 timer.set(handle);
             }
-            cb.forget();
         })
     };
 
@@ -9352,8 +9334,7 @@ fn setup_interrupt_keys(
             disarm();
             run();
         });
-        win.add_event_listener_with_callback("ocs-interrupt", on_interrupt.as_ref().unchecked_ref())?;
-        on_interrupt.forget();
+        bind_listener(&win, "ocs-interrupt", on_interrupt)?;
     }
     {
         let disarm = disarm.clone();
@@ -9363,8 +9344,7 @@ fn setup_interrupt_keys(
             }
             disarm();
         });
-        win.add_event_listener_with_callback("ocs-disarm", on_disarm.as_ref().unchecked_ref())?;
-        on_disarm.forget();
+        bind_listener(&win, "ocs-disarm", on_disarm)?;
     }
     // 工具栏「中断」也走这条路径：带 resume=true 并唤醒排队消息，避免整页 POST
     // 丢掉地址里的 cursor/side/composer 等参数。
@@ -9379,8 +9359,7 @@ fn setup_interrupt_keys(
             disarm();
             run();
         });
-        form.add_event_listener_with_callback("submit", submit.as_ref().unchecked_ref())?;
-        submit.forget();
+        bind_listener(&form, "submit", submit)?;
     }
 
     let bind = win.clone();
@@ -9470,8 +9449,7 @@ fn setup_interrupt_keys(
             arm();
         }
     });
-    bind.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref())?;
-    key.forget();
+    bind_listener(&bind, "keydown", key)?;
     Ok(())
 }
 
@@ -9533,8 +9511,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             }
         })
     };
-    list.add_event_listener_with_callback("click", remove.as_ref().unchecked_ref())?;
-    remove.forget();
+    bind_listener(&list, "click", remove)?;
 
     let preview_key = {
         let doc = doc.clone();
@@ -9560,8 +9537,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             open_image(&doc, &src, &name, None, false);
         })
     };
-    list.add_event_listener_with_callback("keydown", preview_key.as_ref().unchecked_ref())?;
-    preview_key.forget();
+    bind_listener(&list, "keydown", preview_key)?;
 
     let changed = {
         let win = win.clone();
@@ -9576,8 +9552,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
             paint_attach(&doc, &list, &input, 0);
         })
     };
-    input.add_event_listener_with_callback("change", changed.as_ref().unchecked_ref())?;
-    changed.forget();
+    bind_listener(&input, "change", changed)?;
 
     // 粘贴截图：文件进待发送列表，文字照旧交给浏览器。
     if let Some(textarea) = doc.get_element_by_id("input") {
@@ -9610,8 +9585,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
                 },
             )
         };
-        textarea.add_event_listener_with_callback("paste", paste.as_ref().unchecked_ref())?;
-        paste.forget();
+        bind_listener(&textarea, "paste", paste)?;
     }
 
     if let Some(comp) = comp {
@@ -9626,8 +9600,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
                 let _ = comp.class_list().add_1("dragover");
             })
         };
-        comp.add_event_listener_with_callback("dragover", over.as_ref().unchecked_ref())?;
-        over.forget();
+        bind_listener(&comp, "dragover", over)?;
 
         let leave = {
             let comp = comp.clone();
@@ -9635,8 +9608,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
                 let _ = comp.class_list().remove_1("dragover");
             })
         };
-        comp.add_event_listener_with_callback("dragleave", leave.as_ref().unchecked_ref())?;
-        leave.forget();
+        bind_listener(&comp, "dragleave", leave)?;
 
         let drop = {
             let win = win.clone();
@@ -9675,8 +9647,7 @@ fn setup_attach(win: &Window, doc: &Document, session: &str) -> Result<(), JsVal
                 );
             })
         };
-        comp.add_event_listener_with_callback("drop", drop.as_ref().unchecked_ref())?;
-        drop.forget();
+        bind_listener(&comp, "drop", drop)?;
     }
 
     paint_attach(doc, &list, &input, 0);

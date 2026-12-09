@@ -2243,6 +2243,36 @@ async function startChrome() {
     ck('左栏切换后正文换成目标', await evalv(`document.querySelector('#msgList').textContent.includes('第二个会话正文')`), true);
     ck('左栏切换保留列表滚动位置', await evalv(`Math.round(document.querySelector('#listpane .side-scroll').scrollTop)`), sideTopBefore);
 
+    /* 10d-2. 反复切标签不积累旧页面
+     * 旧 body 被 wasm 侧泄漏的闭包钉住时，每切一次就多留一份整页 DOM：
+     * 节点与监听器只增不减，跑久了页面变卡。这里用 20 次往返量增量。 */
+    await open(base + '/s/ses_test');
+    await send('HeapProfiler.enable');
+    const domCounters = async () => {
+      await send('HeapProfiler.collectGarbage');
+      return send('Memory.getDOMCounters');
+    };
+    const domBefore = await domCounters();
+    const liveBefore = await evalv(`document.getElementsByTagName('*').length`);
+    let switchFails = 0;
+    for (let i = 0; i < 20; i++) {
+      const id = i % 2 === 0 ? 'ses_1' : 'ses_test';
+      await evalv(`(() => { const a = document.querySelector('.tab[data-id="${id}"] .tabmain'); if (a) a.click(); })()`);
+      const arrived = await waitFor(
+        `location.pathname === '/s/${id}' && document.getElementById('ocsSession') && document.getElementById('ocsSession').dataset.id === '${id}'`,
+        5000);
+      if (!arrived) switchFails++;
+    }
+    ck('反复切标签 20 次都能换到目标会话', switchFails, 0);
+    ck('反复切标签后停在最后一个会话', await evalv(`location.pathname`), '/s/ses_test');
+    const domAfter = await domCounters();
+    const liveAfter = await evalv(`document.getElementsByTagName('*').length`);
+    console.log('INFO: 切标签 20 次 DOM 增量 nodes=' + (domAfter.nodes - domBefore.nodes)
+      + ' live=' + (liveAfter - liveBefore)
+      + ' listeners=' + (domAfter.jsEventListeners - domBefore.jsEventListeners));
+    ck('反复切标签不留下旧页面的节点', domAfter.nodes - domBefore.nodes < 2000, true);
+    ck('反复切标签不堆积事件监听', domAfter.jsEventListeners - domBefore.jsEventListeners < 200, true);
+
     /* 10e. 每会话草稿 */
     await open(base + '/');
     await evalv(`(() => {
