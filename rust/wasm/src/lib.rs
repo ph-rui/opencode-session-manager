@@ -806,6 +806,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let live = setup_live(win, doc, &session)?;
     setup_events(win, doc, &session, live.clone())?;
     setup_asks(win, doc, &session)?;
+    setup_ask_custom(doc)?;
     setup_inbox(win, doc, &session, live.clone())?;
     setup_interrupt_keys(win, doc, &session, live)?;
     setup_details_url(win, doc);
@@ -9031,6 +9032,7 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                                     .filter(|_| !was_following)
                                     .map(scroll_anchor);
                                 el.set_inner_html(html);
+                                sync_ask_customs(&doc);
                                 if let Some(hash) = value.get("h").and_then(|v| v.as_str()) {
                                     let _ = el.set_attribute("data-h", hash);
                                 }
@@ -9071,6 +9073,116 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         drop(tick);
     });
     Ok(())
+}
+
+/// 单选 + 自填：答案以「最后动的一侧」为准。
+///
+/// 点选项时自填框里的字保留，但置灰并从表单里摘掉 `name`，提交按选项；
+/// 往自填框打字则取消同一字段的选项，提交按文字。卡片会被轮询整段替换，
+/// 监听挂在 `#asks` 上，替换后仍在；替换完再按新内容对齐一次。
+fn setup_ask_custom(doc: &Document) -> Result<(), JsValue> {
+    let Some(box_el) = doc.get_element_by_id("asks") else {
+        return Ok(());
+    };
+    let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        let Ok(Some(field)) = target.closest(".ask-field") else {
+            return;
+        };
+        let Ok(Some(custom)) = field.query_selector("input.custom") else {
+            return;
+        };
+        let Ok(custom) = custom.dyn_into::<HtmlInputElement>() else {
+            return;
+        };
+        // 打字：取消同组选项，改由自填文字作答。点选项：文字留着，但不参与提交。
+        // 只认自填框自己的 input 事件：radio 也会发 input，不能顺带把刚点的选项抹掉。
+        if ev.type_() == "input"
+            && target.class_list().contains("custom")
+            && !custom.value().trim().is_empty()
+        {
+            if let Ok(radios) = field.query_selector_all("input[type=radio]") {
+                for i in 0..radios.length() {
+                    if let Some(radio) = radios
+                        .item(i)
+                        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+                    {
+                        radio.set_checked(false);
+                    }
+                }
+            }
+        }
+        sync_ask_custom_field(&field, &custom);
+    });
+    bind_listeners(box_el.as_ref(), &["input", "change"], cb)?;
+    sync_ask_customs(doc);
+    Ok(())
+}
+
+/// 按当前选项与文字，同步自填框的置灰、提示与是否参与提交。
+fn sync_ask_custom_field(field: &Element, custom: &HtmlInputElement) {
+    let Ok(radios) = field.query_selector_all("input[type=radio]") else {
+        return;
+    };
+    if radios.length() == 0 {
+        return;
+    }
+    // 名字先记下来：选中选项时摘掉 name，改回打字时再挂回去。
+    let name = custom
+        .get_attribute("name")
+        .filter(|v| !v.is_empty())
+        .or_else(|| custom.get_attribute("data-name"))
+        .unwrap_or_default();
+    if !name.is_empty() {
+        let _ = custom.set_attribute("data-name", &name);
+    }
+    let checked = field
+        .query_selector("input[type=radio]:checked")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlInputElement>().ok());
+    let text = custom.value().trim().to_string();
+    let off = checked
+        .as_ref()
+        .map(|radio| !text.is_empty() && radio.value() != text)
+        .unwrap_or(false);
+    let _ = custom.class_list().toggle_with_force("inactive", off);
+    if off {
+        let _ = custom.set_attribute("title", "已选中上面的选项，这里填的字不会提交");
+    } else {
+        let _ = custom.remove_attribute("title");
+    }
+    if checked.is_some() {
+        let _ = custom.remove_attribute("name");
+    } else if custom.get_attribute("name").is_none() && !name.is_empty() {
+        let _ = custom.set_attribute("name", &name);
+    }
+}
+
+/// 卡片被轮询替换后重新对齐：服务端默认带出的选中项同样要摘掉自填框的 name。
+fn sync_ask_customs(doc: &Document) {
+    let Ok(Some(box_el)) = doc.query_selector("#asks") else {
+        return;
+    };
+    let Ok(fields) = box_el.query_selector_all(".ask-field") else {
+        return;
+    };
+    for i in 0..fields.length() {
+        let Some(field) = fields
+            .item(i)
+            .and_then(|node| node.dyn_into::<Element>().ok())
+        else {
+            continue;
+        };
+        let Ok(Some(custom)) = field.query_selector("input.custom") else {
+            continue;
+        };
+        if let Ok(custom) = custom.dyn_into::<HtmlInputElement>() {
+            sync_ask_custom_field(&field, &custom);
+        }
+    }
 }
 
 /// 待发送队列：改投递方式 / 取消。按钮由服务端片段渲染，监听挂在稳定的聊天栏上，

@@ -211,6 +211,12 @@ diff 视图默认 `auto`:按消息区容器宽度在统一与并排之间切换,
 会话页把待回答的表单与权限请求直接画在输入区上方;两套卡片与 `/form`、`/permission`
 页面共用 `form_card.html`、`perm_card.html`。
 
+问询卡片的「单选 + 自填」(question 工具的单选即 string 或单值 multiselect + options +
+custom)以最后动的一侧为准:点选项后自填框里的字保留、置灰,并从表单里摘掉 `name`,不参与
+提交;往自填框打字会取消同组选项。卡片被 3 秒轮询整段替换后按新内容重新对齐;`radio` 自身
+触发的 `input` 事件不会误清选项。服务端渲染不预选任何选项(`default_value` 为空),不带
+`default` 的字段首帧没有选中项。无脚本时按浏览器默认行为提交,同名控件由服务端取第一个值。
+
 会话标签栏的列表既写 `localStorage`(原有存储),也同步一份 `ocs_tabs` cookie。整页导航时
 服务端读不到 `localStorage`,只看 cookie 会把标签栏画成只剩当前一个标签,等 WASM 就位后
 再补出其余标签,看起来就是闪一下。服务端按 cookie 渲染首帧,标签项与 WASM 用同一份列表、
@@ -326,9 +332,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 155 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 547 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 546 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 556 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 564 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0

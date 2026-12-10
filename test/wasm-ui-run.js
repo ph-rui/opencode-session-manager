@@ -46,6 +46,12 @@ const INBOX_CSS = (() => {
   const to = SSR_CSS.indexOf('/* ---------- 语法着色', from);
   return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
 })();
+// 问询卡片：单选行、自填框与置灰提示的样式。
+const ASKS_CSS = (() => {
+  const from = SSR_CSS.indexOf('/* ---------- 问询卡片');
+  const to = SSR_CSS.indexOf('/* ---------- 待发送队列', from);
+  return from >= 0 && to > from ? SSR_CSS.slice(from, to) : '';
+})();
 // 旋转标记的样式：断言 10 帧确实在轮播，而不是全都隐藏或全都显示。
 const SPIN_CSS = (() => {
   const from = SSR_CSS.indexOf('/* 盲文 spinner');
@@ -97,6 +103,7 @@ html.js .apply { display: none; }
 .side-table { width: 100%; border-collapse: collapse; }
 .side-table a { color: inherit; text-decoration: none; }
 .row-link { display: block; padding: 4px 6px; }
+${ASKS_CSS}
 ${INBOX_CSS}
 ${PBAR_CSS}
 ${SPIN_CSS}
@@ -153,6 +160,31 @@ ${SIDE_ROWS}
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1" data-created="1700000000000"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2" data-created="1700000060000"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
 </code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
+<div id="asks" class="asks" data-h="ask-1">
+<div class="ask ask-form">
+<div class="ask-head"><span class="ask-icon">❓</span>Questions</div>
+<form method="post" action="/s/ses_test/form" id="askForm">
+<input type="hidden" name="csrf" value="test-csrf">
+<input type="hidden" name="formID" value="frm_test">
+<div class="ask-body">
+<div class="ask-field" data-idx="0">
+<div class="fld-title">目标分辨率</div>
+<div class="fld-desc">这一轮驱动配置按哪个输出几何改？</div>
+<div class="opts">
+<label class="opt"><input type="radio" name="f_q0" value="按 1920×384 @50fps 改（推荐）" checked><span class="opt-body"><span class="opt-label">按 1920×384 @50fps 改（推荐）</span></span></label>
+<label class="opt"><input type="radio" name="f_q0" value="先 1920×384，再切 1936×1552"><span class="opt-body"><span class="opt-label">先 1920×384，再切 1936×1552</span></span></label>
+<label class="opt"><input type="radio" name="f_q0" value="直接保留 1936×1552"><span class="opt-body"><span class="opt-label">直接保留 1936×1552</span></span></label>
+</div>
+<input class="custom" type="text" name="f_q0" placeholder="其它(自填)…">
+</div>
+</div>
+<div class="ask-foot">
+<button type="submit" name="action" value="reply" class="ask-submit">提交</button>
+<button type="submit" name="action" value="cancel" class="ask-cancel danger">取消</button>
+</div>
+</form>
+</div>
+</div>
 <div id="inbox"><details class="ibdock" data-def="0">
 <summary><span class="ibCount">2 queued</span><span class="ibNext"> · 第一条</span></summary>
 <div class="iblist">
@@ -420,6 +452,8 @@ function serveFixture() {
   let sendCount = 0;
   let sentHtml = '';
   let lastSendBody = '';
+  // 待应答卡片的轮询夹具：为 null 时回 204（内容没变），设了内容就整段替换。
+  let asksPayload = null;
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -428,6 +462,7 @@ function serveFixture() {
     ];
     inboxVersion = 'v1';
     inboxSeq = 1;
+    asksPayload = null;
   };
   // 工具正式 part 落盘的时机由 step.ended 之后的一个标记模拟。
   let toolReady = false;
@@ -653,6 +688,42 @@ function serveFixture() {
           });
           return;
         }
+      }
+      if (url.pathname === '/s/ses_test/asks') {
+        // 内容没变时与线上一致回 204，避免 3 秒轮询反复替换卡片。
+        if (!asksPayload) {
+          res.writeHead(204, { 'cache-control': 'no-store' });
+          return res.end();
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify(asksPayload));
+      }
+      if (url.pathname === '/debug/asks') {
+        if (url.searchParams.get('on') === '1') {
+          const options = [
+            '按 1920×384 @50fps 改（推荐）',
+            '先 1920×384，再切 1936×1552',
+            '直接保留 1936×1552',
+          ];
+          const text = url.searchParams.get('text') || '';
+          const checked = Number(url.searchParams.get('i') || 0);
+          const radios = options.map((v, i) =>
+            '<label class="opt"><input type="radio" name="f_q0" value="' + esc(v) + '"' +
+            (i === checked ? ' checked' : '') +
+            '><span class="opt-body"><span class="opt-label">' + esc(v) + '</span></span></label>').join('');
+          asksPayload = {
+            h: 'ask-2',
+            hidden: false,
+            html: '<div class="ask ask-form"><div class="ask-head"><span class="ask-icon">❓</span>Questions</div>' +
+              '<form method="post" action="/s/ses_test/form"><div class="ask-body">' +
+              '<div class="ask-field" data-idx="0"><div class="fld-title">目标分辨率</div>' +
+              '<div class="opts">' + radios + '</div>' +
+              '<input class="custom" type="text" name="f_q0" value="' + esc(text) + '"></div>' +
+              '</div></form></div>',
+          };
+        } else {
+          asksPayload = null;
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify({ on: !!asksPayload }));
       }
       if (url.pathname === '/s/ses_test/live') {
         liveRequests.push(Date.now());
@@ -2986,6 +3057,58 @@ async function startChrome() {
     await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q2"] [data-inbox-op="cancel"]').click()`);
     await sleep(600);
     ck('清空后隐藏队列', await evalv(`document.querySelector('#inbox').hasAttribute('hidden')`), true);
+
+    /* 11b2. 问询卡片：单选 + 自填，答案以最后动的一侧为准 */
+    await open(base + '/s/ses_test');
+    const askState = () => evalv(`(() => {
+      const f = document.querySelector('.ask-field');
+      const c = f.querySelector('input.custom');
+      const rs = [...f.querySelectorAll('input[type=radio]')];
+      return {
+        checked: rs.findIndex((r) => r.checked),
+        inactive: c.classList.contains('inactive'),
+        name: c.getAttribute('name'),
+        title: c.getAttribute('title') || '',
+        text: c.value,
+      };
+    })()`);
+    // 与截图同款：服务端已带出一项选中（或用户点过），自填框不能跟着提交。
+    ck('卡片首帧的选中项不叠加自填值', await askState(), {
+      checked: 0, inactive: false, name: null, title: '', text: '',
+    });
+    await evalv(`(() => {
+      const c = document.querySelector('.ask-field input.custom');
+      c.value = 'ad';
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    ck('往自填框打字会取消已选项', await askState(), {
+      checked: -1, inactive: false, name: 'f_q0', title: '', text: 'ad',
+    });
+    // radio 也会发 input：点选项不能连带把刚点的这一项抹掉。
+    await evalv(`document.querySelectorAll('.ask-field input[type=radio]')[1].click()`);
+    ck('点选项后文字保留并置灰', await askState(), {
+      checked: 1, inactive: true, name: null, title: '已选中上面的选项，这里填的字不会提交', text: 'ad',
+    });
+    ck('置灰时提交值以选项为准', await evalv(`[...new FormData(document.getElementById('askForm')).entries()].filter(([k]) => k === 'f_q0').map(([, v]) => v)`), ['先 1920×384，再切 1936×1552']);
+    // 文字与选项一致时不用置灰（答案本来就相同），但自填框仍不参与提交。
+    await evalv(`(() => {
+      const c = document.querySelector('.ask-field input.custom');
+      c.value = '直接保留 1936×1552';
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await evalv(`document.querySelectorAll('.ask-field input[type=radio]')[2].click()`);
+    ck('文字与选项一致时不置灰', (await askState()).inactive, false);
+    ck('一致时也只提交一份', await evalv(`[...new FormData(document.getElementById('askForm')).entries()].filter(([k]) => k === 'f_q0').map(([, v]) => v)`), ['直接保留 1936×1552']);
+    // 卡片被轮询整段替换（服务端又带出选中项）后照样对齐。
+    await evalv(`fetch('/debug/asks?on=1&i=0&text=别人填的').then(() => true)`);
+    ckTrue('轮询替换后重新对齐', await waitFor(`(() => {
+      const c = document.querySelector('.ask-field input.custom');
+      return !!c && c.getAttribute('name') === null && c.classList.contains('inactive');
+    })()`, 6000));
+    ck('替换后选中项与文字都在', await askState(), {
+      checked: 0, inactive: true, name: null, title: '已选中上面的选项，这里填的字不会提交', text: '别人填的',
+    });
+    await evalv(`fetch('/debug/asks?on=0').then(() => true)`);
 
     /* 11c. 工具参数流式行：上游建出 tool part 之前也要先显示「Writing command…」 */
     await open(base + '/?live=1');

@@ -2986,6 +2986,15 @@ form.stack textarea {
   margin-top: 4px;
 }
 
+/* 选了上面的选项时自填框里的字不参与提交：留着原文、置灰提示，聚焦时恢复正常好改。 */
+.ask-field input.custom.inactive {
+  opacity: 0.45;
+}
+
+.ask-field input.custom.inactive:focus {
+  opacity: 1;
+}
+
 .ext {
   color: var(--accent);
 }
