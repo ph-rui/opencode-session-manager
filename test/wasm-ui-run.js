@@ -1639,6 +1639,13 @@ async function startChrome() {
     ck('失效标签移出标签栏', await evalv(`[...document.querySelectorAll('.tab')].map((t) => t.dataset.id).join(',')`), 'ses_test');
     ck('失效标签移出存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_test\t会话页交互夹具');
 
+    /* 8b3. 删除会话后回到列表页：服务端带 drop，客户端据它清掉残留标签 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_a\t甲\nses_ghost\t已删除')})`);
+    await open(base + '/list?drop=ses_ghost&ok=' + encodeURIComponent('已删除会话'));
+    ck('删除后残留标签移出存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_a\t甲');
+    ck('删除后残留标签不出现在标签栏', await evalv(`[...document.querySelectorAll('#tabStrip .tab')].map((t) => t.dataset.id).join(',')`), 'ses_a');
+    ck('删除后地址栏去掉 drop', await evalv(`location.search`), '');
+
     /* 8c. 会话行右键菜单 */
     await open(base + '/s/ses_test');
     const rowMenu = await evalv(`(() => {

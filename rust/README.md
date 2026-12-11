@@ -234,6 +234,11 @@ custom)以最后动的一侧为准:点选项后自填框里的字保留、置灰
 只留给脚本请求(页面自身的核对与测试抓取)。303 落地后由脚本把 `err` 显示成右上角提示
 条:左栏会被事件流整块重绘,服务端画在左栏里的同一条 banner 往往一闪就没,无脚本时仍靠它。
 
+删除会话成功后同样回列表页,服务端把这一个 id 从 `ocs_tabs` cookie 里摘掉,303 地址里带
+`drop=<id>`;提示仍由 `ok=已删除会话` 承担,不走 `dead`——`dead` 要解释标签为什么消失。
+列表页加载后按 `drop` 清一遍 `localStorage`:只改 cookie 的话,脚本下一次写标签会把残留的
+那条又带回 cookie,标签栏就一直是删除前的样子。
+
 标签支持按住拖动排序,指针事件由脚本接管;标签主体是链接,故同时关闭原生链接拖拽
 (`draggable="false"`、`dragstart` 阻止默认、CSS `-webkit-user-drag: none`),否则浏览器
 会先启动拖链接。标签右键菜单为「关闭此标签 / 关闭其他标签」,仅剩一个标签时后者置灰。
@@ -332,9 +337,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 155 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 546 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 549 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 564 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 567 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -357,7 +362,7 @@ SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询
 换页)、带附件的服务端命令(multipart)、页内导航(新建、切换会话、时间线定位、子会话、
 父会话)、技能插入与技能 chip、导出弹窗(Markdown / JSON)。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
-与「关闭其他标签」。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
+与「关闭其他标签」;删除会话后回列表页时,标签栏与 `localStorage` 都不再留这个会话。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
 的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:
 按下后输入框立即清空、待发送气泡与按钮状态、成功提示与按钮恢复、失败后正文与草稿回填、
 连按只提交一次;草稿用例还覆盖「成功参数消费一次后切走再回来仍保留新草稿」。

@@ -714,10 +714,13 @@ pub fn start() -> Result<(), JsValue> {
     let doc = win
         .document()
         .ok_or_else(|| JsValue::from_str("no document"))?;
-    // 服务端把失效会话 303 回列表页时带 dead=<会话ID>：localStorage 里残留的
+    // 服务端 303 回列表页时会带一个标签清理参数：`dead` 表示会话已不存在（另有
+    // 提示），`drop` 表示刚删掉的会话（提示由 ok= 承担）。localStorage 里残留的
     // 标签一并摘掉，标签栏首帧就不会再画它。
-    if let Some(dead) = url_param(&win, "dead").filter(|id| !id.is_empty()) {
-        evict_stored_tab(&win, &dead);
+    for key in ["dead", "drop"] {
+        if let Some(id) = url_param(&win, key).filter(|id| !id.is_empty()) {
+            evict_stored_tab(&win, &id);
+        }
     }
     setup_visibility(&doc)?;
     setup_mention_debounce(&win, &doc);
@@ -7169,7 +7172,7 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let Some(toast) = doc.get_element_by_id("toast") else {
         return Ok(());
     };
-    // 提示只应出现一次：把 ok/err/dead 从地址栏去掉，刷新不会重复弹。
+    // 提示只应出现一次：把 ok/err/dead/drop 从地址栏去掉，刷新不会重复弹。
     let mut dead_text: Option<String> = None;
     if let Ok(href) = win.location().href() {
         if let Ok(url) = web_sys::Url::new(&href) {
@@ -7188,6 +7191,7 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
             params.delete("ok");
             params.delete("err");
             params.delete("dead");
+            params.delete("drop");
             if let Ok(history) = win.history() {
                 let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&url.href()));
             }

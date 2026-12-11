@@ -6,13 +6,14 @@
 use askama::Template;
 use axum::body::{to_bytes, Body};
 use axum::http::header::LOCATION;
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, Request, Response, StatusCode};
 use serde_json::{json, Value};
 
 use crate::web::client::{self, UpstreamError};
 use crate::web::page::query_url;
 use crate::web::render;
 use crate::web::sessions::valid_session_id;
+use crate::web::tabs;
 use crate::web::{csrf, forms, same_origin};
 use crate::AppState;
 
@@ -97,6 +98,10 @@ pub async fn handle(
 
     match run(state, session_id, action, &pairs).await {
         Ok(Done::Stay(message)) => redirect(&format!("/s/{session_id}"), Some(&message), None),
+        // 真删掉的会话也要从标签栏摘掉，与 JS 版删除后 `removeTab` 一致。
+        Ok(Done::List(message)) if action == "delete" => {
+            drop_tab_redirect("/", &message, session_id, &headers)
+        }
         Ok(Done::List(message)) => redirect("/", Some(&message), None),
         Ok(Done::Session(id, message)) => redirect(&format!("/s/{id}"), Some(&message), None),
         Err(message) => redirect(
@@ -493,6 +498,33 @@ fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {
                 None,
             )
         })
+}
+
+/// 删除成功后的 303：地址带 `drop=<会话ID>`，并把该 id 从 `ocs_tabs` 里摘掉。
+///
+/// cookie 在这里改，无脚本的首帧标签栏就是干净的；有脚本时列表页还会按 `drop`
+/// 清一遍 localStorage —— 只改 cookie 的话，客户端下一次 `save_tabs` 会把残留的
+/// 标签又写回来。这条通道与「导航到已不存在的会话」的 `dead` 分开，是因为提示语
+/// 不同：`dead` 要说明标签为什么没了，删除的提示由 `ok` 承担。
+fn drop_tab_redirect(path: &str, message: &str, id: &str, headers: &HeaderMap) -> Response<Body> {
+    let location = query_url(path, &[("ok", message), ("drop", id)]);
+    let mut builder = Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(LOCATION, location)
+        .header(header::CACHE_CONTROL, "no-store");
+    let mut tabs = tabs::from_headers(headers);
+    if tabs.iter().any(|tab| tab.id == id) {
+        tabs.retain(|tab| tab.id != id);
+        builder = builder.header(header::SET_COOKIE, tabs::cookie_line(&tabs));
+    }
+    builder.body(Body::empty()).unwrap_or_else(|_| {
+        render::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "响应构造失败",
+            "",
+            None,
+        )
+    })
 }
 
 fn cap_chars(text: &str) -> String {
