@@ -1644,6 +1644,7 @@ async function startChrome() {
     await open(base + '/list?drop=ses_ghost&ok=' + encodeURIComponent('已删除会话'));
     ck('删除后残留标签移出存储', await evalv(`localStorage.getItem('ocs.tabs')`), 'ses_a\t甲');
     ck('删除后残留标签不出现在标签栏', await evalv(`[...document.querySelectorAll('#tabStrip .tab')].map((t) => t.dataset.id).join(',')`), 'ses_a');
+    ck('删除后停在列表页', await evalv(`location.pathname`), '/list');
     ck('删除后地址栏去掉 drop', await evalv(`location.search`), '');
 
     /* 8c. 会话行右键菜单 */
