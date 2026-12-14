@@ -287,13 +287,26 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let now = crate::now_ms();
     let dir = row.directory.clone();
     let loc_query: [(&str, &str); 1] = [("location[directory]", dir.as_str())];
+    // 冷目录第一次访问时，上游的模型表和智能体表会先空着、再按 provider 分批补齐。
+    // 等表补齐再渲染，效果与 JS 版先取会话信息、再取选择器数据一致，
+    // 免得第一帧的下拉只剩「默认」和补出来的「当前」。
+    let current_model = row.model.clone();
+    let current_agent = info
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let forms_path = format!("/api/session/{id}/form");
     let perms_path = format!("/api/session/{id}/permission");
     let inbox_path = format!("/api/session/{id}/inbox");
     let (models_value, agents_value, skills_value, list_value, vcs_value, active_value, forms_value, perms_value, inbox_value) =
         tokio::join!(
-            client::get_json(state, "/api/model", &loc_query),
-            client::get_json(state, "/api/agent", &loc_query),
+            client::get_json_settled(state, "/api/model", &loc_query, |value| {
+                model_sample(value, &current_model)
+            }),
+            client::get_json_settled(state, "/api/agent", &loc_query, |value| {
+                agent_sample(value, &current_agent)
+            }),
             client::get_json(state, "/api/skill", &[]),
             client::get_json(state, "/api/session", &list_refs),
             client::get_json(state, "/api/vcs", &loc_query),
@@ -369,8 +382,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let mut agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())
         .into_iter()
         .map(|name| AgentOption {
-            selected: Some(name.as_str())
-                == info.get("agent").and_then(|v| v.as_str()),
+            selected: name == current_agent,
             label: titlecase_word(&name),
             name,
         })
@@ -378,12 +390,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     // 与 JS 版 agentOptionsHtml 一致：当前智能体可能不在 /api/agent 的列表里
     // （子智能体、旧配置），补一项并选中，否则下拉会退回「默认」，
     // 看起来像会话正在用默认智能体。
-    let current_agent = info.get("agent").and_then(|v| v.as_str()).unwrap_or("");
     if !current_agent.is_empty() && !agents.iter().any(|a| a.name == current_agent) {
         agents.insert(
             0,
             AgentOption {
-                name: current_agent.to_string(),
+                name: current_agent.clone(),
                 label: format!("{current_agent}(当前)"),
                 selected: true,
             },
@@ -963,6 +974,31 @@ pub(crate) fn agent_options(value: Option<&Value>) -> Vec<String> {
     out
 }
 
+/// 模型表取样：空表说明 location 服务还在启动；有会话当前模型才算齐；
+/// 表非空但没有这一项时记为 Missing，由重取逻辑判断是还在补还是已下架。
+pub(crate) fn model_sample(value: &Value, current: &str) -> client::Sample {
+    let models = model_options(Some(value));
+    if models.is_empty() {
+        client::Sample::Empty
+    } else if current.is_empty() || models.iter().any(|m| m.key == current) {
+        client::Sample::Ready
+    } else {
+        client::Sample::Missing
+    }
+}
+
+/// 智能体表取样，判断口径与模型表相同。
+pub(crate) fn agent_sample(value: &Value, current: &str) -> client::Sample {
+    let agents = agent_options(Some(value));
+    if agents.is_empty() {
+        client::Sample::Empty
+    } else if current.is_empty() || agents.iter().any(|name| name == current) {
+        client::Sample::Ready
+    } else {
+        client::Sample::Missing
+    }
+}
+
 /// 模型表：会话页的脚注、上下文用量都要拿它换显示名与 `limit.context`。
 pub(crate) fn model_infos(value: Option<&Value>) -> Vec<ModelInfo> {
     let Some(list) = value.and_then(|v| v.get("data")).and_then(|v| v.as_array()) else {
@@ -1056,5 +1092,30 @@ mod tests {
         assert_eq!(short_project_id(&bare, "ses_0123456789ab"), "456789ab");
         let short = serde_json::json!({ "projectID": "abc" });
         assert_eq!(short_project_id(&short, "ses_0123456789ab"), "abc");
+    }
+
+    #[test]
+    fn model_sample_waits_for_current_model() {
+        let models = serde_json::json!({ "data": [
+            { "providerID": "p", "modelID": "m1", "type": "chat" }
+        ] });
+        let empty = serde_json::json!({ "data": [] });
+        assert_eq!(model_sample(&empty, "p/m1"), client::Sample::Empty);
+        assert_eq!(model_sample(&models, "p/m1"), client::Sample::Ready);
+        assert_eq!(model_sample(&models, "p/gone"), client::Sample::Missing);
+        assert_eq!(model_sample(&models, ""), client::Sample::Ready);
+    }
+
+    #[test]
+    fn agent_sample_waits_for_current_agent() {
+        let agents = serde_json::json!({ "data": [
+            { "id": "build", "mode": "primary" },
+            { "id": "sub", "mode": "subagent" }
+        ] });
+        let empty = serde_json::json!({ "data": [] });
+        assert_eq!(agent_sample(&empty, "build"), client::Sample::Empty);
+        assert_eq!(agent_sample(&agents, "build"), client::Sample::Ready);
+        assert_eq!(agent_sample(&agents, "sub"), client::Sample::Missing);
+        assert_eq!(agent_sample(&agents, ""), client::Sample::Ready);
     }
 }

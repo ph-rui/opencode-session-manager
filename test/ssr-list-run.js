@@ -226,7 +226,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, vcsFiles: [
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
       { file: '/proj/.wt/a/src/a.txt', status: 'modified', additions: 2, deletions: 1 },
       { file: '/proj/.wt/a/new.txt', status: 'added', additions: 5, deletions: 0 },
     ], inbox: [
@@ -331,14 +331,27 @@ function startUpstream() {
           }
         }
         if (req.method === 'GET' && u.pathname === '/api/model') {
-          send(200, { data: [
+          if (state.coldModel > 0) {
+            state.coldModel--;
+            send(200, { data: [] });
+            return;
+          }
+          const hide = state.hideModelOnce;
+          state.hideModelOnce = '';
+          const list = [
             { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', type: 'chat', enabled: true, variants: [{ id: 'low' }, { id: 'high' }] },
             { providerID: 'openai', modelID: 'gpt-x', name: 'GPT X', type: 'chat', enabled: true },
             { providerID: 'openai', modelID: 'embed', name: 'Embed', type: 'embedding', enabled: true },
-          ] });
+          ];
+          send(200, { data: hide ? list.filter((m) => m.providerID + '/' + m.modelID !== hide) : list });
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/agent') {
+          if (state.coldAgent > 0) {
+            state.coldAgent--;
+            send(200, { data: [] });
+            return;
+          }
           send(200, { data: [
             { id: 'build', name: 'Build', mode: 'primary' },
             { id: 'plan', name: 'Plan', mode: 'primary' },
@@ -1306,6 +1319,33 @@ async function waitReady(port, proc, timeoutMs) {
     const subAgentPage = await request(port, 'GET', '/s/ses_child');
     ckTrue('当前智能体不在列表时补一项并选中',
       subAgentPage.raw.includes('<option value="sub" selected>sub(当前)</option>'));
+    /* 上游按目录懒加载 location 服务：冷目录第一次打开时 /api/model、/api/agent
+     * 会先返回空表或半张表，页面要重新取样到完整表再渲染。 */
+    const modelCalls = () => upstream.state.requests.filter((x) => x.startsWith('GET /api/model')).length;
+    upstream.state.coldModel = 1;
+    let before = modelCalls();
+    const coldModelPage = await request(port, 'GET', '/s/ses_b1');
+    ckTrue('模型表先空后齐时下拉完整',
+      /<option value="anthropic\/claude-x"[^>]*selected>Claude X<\/option>/.test(coldModelPage.raw));
+    ck('模型表空后重取一次', modelCalls() - before, 2);
+
+    upstream.state.coldAgent = 1;
+    const coldAgentPage = await request(port, 'GET', '/s/ses_a1');
+    ckTrue('智能体表先空后齐时选中当前项',
+      /<option value="build" selected>Build<\/option>/.test(coldAgentPage.raw)
+      && !coldAgentPage.raw.includes('build(当前)'));
+
+    upstream.state.hideModelOnce = 'anthropic/claude-x';
+    const partialModelPage = await request(port, 'GET', '/s/ses_b1');
+    ckTrue('模型表缺当前模型时重取',
+      /<option value="anthropic\/claude-x"[^>]*selected>Claude X<\/option>/.test(partialModelPage.raw)
+      && !partialModelPage.raw.includes('>anthropic/claude-x(当前)</option>'));
+
+    before = modelCalls();
+    const warmModelPage = await request(port, 'GET', '/s/ses_b1');
+    ckTrue('模型表已齐时不再重取',
+      /<option value="anthropic\/claude-x"[^>]*selected>Claude X<\/option>/.test(warmModelPage.raw));
+    ck('模型表已齐只取一次', modelCalls() - before, 1);
     ckTrue('模型表单指向 model 动作', convo.raw.includes('/s/ses_a1/model') && convo.raw.includes('name="model"'));
     ckTrue('输入区只有旧版那一条工具栏', convo.raw.includes('id="ctoolbar"') && !convo.raw.includes('class="send-row"'));
     ckTrue('工具栏顺序为智能体模型变体投递中断', (() => {

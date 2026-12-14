@@ -126,6 +126,63 @@ pub async fn get_json(
     send_with_retry(state, reqwest::Method::GET, path, query, None).await
 }
 
+/// 列表类接口的一次取样结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    /// 已经够用，可以停。
+    Ready,
+    /// 表还是空的：目录第一次访问时上游 location 服务通常还没启动完。
+    Empty,
+    /// 表非空，但缺会话当前在用的那一项：可能仍在分批加载，也可能确实没有。
+    Missing,
+}
+
+/// 取一份列表，必要时重新取样。
+///
+/// 上游按目录懒加载 location 服务。某个目录久未访问、或服务刚重启时，第一次请求会
+/// 碰上服务启动窗口：`/api/model`、`/api/agent` 先返回空表，随后按 provider 分批补齐。
+/// 空表按 100 毫秒重取；缺当前项时按 250 毫秒重取，连续两次内容一致就当作最终结果
+/// （模型已下架这类情况只多取一次）。错误照旧直接返回，不重试。
+pub async fn get_json_settled<F>(
+    state: &AppState,
+    path: &str,
+    query: &[(&str, &str)],
+    classify: F,
+) -> Result<Value, UpstreamError>
+where
+    F: Fn(&Value) -> Sample,
+{
+    const EMPTY_WAIT: Duration = Duration::from_millis(100);
+    const MISSING_WAIT: Duration = Duration::from_millis(250);
+    const MAX_WAIT: Duration = Duration::from_millis(1500);
+    let start = tokio::time::Instant::now();
+    let mut value = get_json(state, path, query).await?;
+    loop {
+        match classify(&value) {
+            Sample::Ready => return Ok(value),
+            Sample::Empty => {
+                if start.elapsed() >= MAX_WAIT {
+                    return Ok(value);
+                }
+                tokio::time::sleep(EMPTY_WAIT).await;
+                value = get_json(state, path, query).await?;
+            }
+            Sample::Missing => {
+                if start.elapsed() >= MAX_WAIT {
+                    return Ok(value);
+                }
+                tokio::time::sleep(MISSING_WAIT).await;
+                let next = get_json(state, path, query).await?;
+                let stable = next == value;
+                value = next;
+                if stable {
+                    return Ok(value);
+                }
+            }
+        }
+    }
+}
+
 /// 写操作：POST / PATCH / DELETE。401 时与 GET 一样重读密码重试一次。
 pub async fn send_json(
     state: &AppState,

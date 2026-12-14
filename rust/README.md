@@ -39,7 +39,9 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 - 列表:`GET /`(左栏会话列表 + 右栏空会话区,共享顶栏的搜索、目录/归档筛选、排序、
   cursor 翻页;行尾「⋯」与右键菜单提供改名/移动/分叉/置顶/归档/删除)
-- 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文)
+- 会话:`GET /s/{id}`(消息分页、Markdown、思考块、探索并组、diff 着色、单条全文;
+  上游按目录懒加载 location 服务,目录首次访问时模型/智能体表还没齐,
+  页面会重取到完整表再渲染,免得下拉只剩「默认」)
 - 轮询:`GET /s/{id}/live?since=<指纹>&hashes=<id.hash>&n=<窗口>`(指纹未变返回 204;
   变了只回传内容有变化的条目,`drop` 列出被并进探索组的消息 id)
 - 待应答:`GET /s/{id}/asks?h=<指纹>`(指纹未变返回 204;变了回传 `h`、`hidden` 与内联卡片 HTML)
@@ -334,10 +336,10 @@ systemctl --user restart opencode-session-manager.service
 ## 测试
 
 ```bash
-cargo test                                          # 155 项纯逻辑单测
+cargo test                                          # 157 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 549 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 555 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
 node ../test/wasm-ui-run.js                         # 567 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
