@@ -7272,6 +7272,7 @@ fn setup_live(
     let n = meta
         .get_attribute("data-n")
         .unwrap_or_else(|| "50".to_string());
+    let window_cap = n.parse::<usize>().unwrap_or(50).clamp(10, 100);
     let thinking = meta
         .get_attribute("data-thinking")
         .unwrap_or_else(|| "hide".to_string());
@@ -7387,7 +7388,7 @@ fn setup_live(
                     }
                     if status == 200 {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
-                            if apply_live(&win, &doc, &session, &value) {
+                            if apply_live(&win, &doc, &session, &value, window_cap) {
                                 if let Some(next) = value.get("fp").and_then(|v| v.as_str()) {
                                     *fp.borrow_mut() = next.to_string();
                                 }
@@ -8453,9 +8454,94 @@ fn insert_article_in_order(list: &Element, el: &Element) {
     let _ = list.append_child(el.unchecked_ref());
 }
 
+/// 更新「加载更旧消息」链接。会话页首屏只有本来就有更旧消息时才渲染这个链接；
+/// 页面开久了消息超过一页后要靠轮询回传的游标补出来，否则贴底裁剪会丢掉入口。
+fn apply_older_link(win: &Window, doc: &Document, value: &serde_json::Value) {
+    let Some(cursor) = value.get("cursor") else {
+        return;
+    };
+    let cursor = cursor.as_str().unwrap_or("");
+    if cursor.is_empty() {
+        if let Ok(Some(link)) = doc.query_selector(".older-link") {
+            link.remove();
+        }
+        return;
+    }
+    let Ok(href) = win.location().href() else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::new(&href) else {
+        return;
+    };
+    let params = url.search_params();
+    for key in ["ok", "err", "dead", "drop", "cmd", "help", "cursor"] {
+        params.delete(key);
+    }
+    params.set("cursor", cursor);
+    url.set_hash("");
+    let link = match doc.query_selector(".older-link").ok().flatten() {
+        Some(link) => link,
+        None => {
+            let Some(ops) = doc.get_element_by_id("chatOps") else {
+                return;
+            };
+            let Some(parent) = ops.parent_node() else {
+                return;
+            };
+            let Ok(link) = doc.create_element("a") else {
+                return;
+            };
+            let _ = link.set_class_name("chip older-link");
+            link.set_text_content(Some("加载更旧消息"));
+            let reference = ops.next_sibling();
+            if parent
+                .insert_before(link.unchecked_ref(), reference.as_ref())
+                .is_err()
+            {
+                return;
+            }
+            link
+        }
+    };
+    let _ = link.set_attribute("href", url.href().as_str());
+}
+
+/// 贴底时把消息区裁到最新一页，避免同一页面开一整天后节点越堆越多。
+/// 本地流式占位和待发送气泡没有 `data-created`，不参与裁剪。
+fn trim_message_window(list: &Element, cap: usize) {
+    let Ok(nodes) = list.query_selector_all("article.msg") else {
+        return;
+    };
+    let total = nodes.length() as usize;
+    if total <= cap {
+        return;
+    }
+    let drop_count = total - cap;
+    let mut stale: Vec<Element> = Vec::with_capacity(drop_count);
+    for i in 0..drop_count {
+        let Some(el) = nodes.item(i as u32).and_then(|n| n.dyn_into::<Element>().ok()) else {
+            continue;
+        };
+        if el.get_attribute("data-created").is_none() {
+            continue;
+        }
+        stale.push(el);
+    }
+    for el in stale {
+        el.remove();
+    }
+}
+
 /// 返回 false 表示这一轮没重绘消息（用户选中了文字），指纹保持不变，下一轮再试。
-fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::Value) -> bool {
+fn apply_live(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    value: &serde_json::Value,
+    window_cap: usize,
+) -> bool {
     apply_inbox(doc, value);
+    apply_older_link(win, doc, value);
     let running = value
         .get("running")
         .and_then(|v| v.as_bool())
@@ -8633,6 +8719,7 @@ fn apply_live(win: &Window, doc: &Document, session: &str, value: &serde_json::V
     }
 
     if was_following {
+        trim_message_window(&list, window_cap);
         pin_bottom(&box_el);
     } else if let Some(anchor) = anchor {
         apply_scroll_anchor(doc, &box_el, &anchor);

@@ -763,6 +763,7 @@ async function waitReady(port, proc, timeoutMs) {
     ck('队列变化时轮询 200', liveInbox.status, 200);
     const liveInboxBody = JSON.parse(liveInbox.raw);
     ck('轮询带新队列指纹', /^[0-9a-f]{16}$/.test(liveInboxBody.ib || ''), true);
+    ck('轮询回传更旧消息游标', liveInboxBody.cursor, 'older');
     ckTrue('轮询片段含队列行', liveInboxBody.inbox.includes('2 queued') && liveInboxBody.inbox.includes('id="inbox"'));
     const liveInboxSame = await request(port, 'GET', '/s/ses_a1/live?since=stale&ib=' + inboxHash);
     ckTrue('队列未变不重传片段', JSON.parse(liveInboxSame.raw).inbox === '');

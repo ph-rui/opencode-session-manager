@@ -197,6 +197,12 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         thinking_open,
         explore_group,
     };
+    // 贴底裁剪后，WASM 用这个游标更新「加载更旧消息」链接，被裁掉的早期消息仍可翻回。
+    let older_cursor = messages
+        .get("cursor")
+        .and_then(|c| c.get("next"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let (views, dropped) = messages_with_hidden(&messages, &ctx);
     let changed: Vec<MessageView> = views
         .into_iter()
@@ -220,6 +226,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         "updated": rel_time(now, updated.unwrap_or(0)),
         "drop": dropped,
         "html": html,
+        "cursor": older_cursor,
         "ib": inbox_hash,
         "inbox": inbox_html,
     })

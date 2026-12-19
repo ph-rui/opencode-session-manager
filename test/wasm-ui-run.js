@@ -129,7 +129,7 @@ const SIDE_ROWS = (() => {
   return out + '</tbody></table></div>';
 })();
 
-const FIXTURE_HTML = (withToast, live, slow, order, wake) => `<!doctype html>
+const FIXTURE_HTML = (withToast, live, slow, order, wake, trim, trimup) => `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -148,7 +148,7 @@ const FIXTURE_HTML = (withToast, live, slow, order, wake) => `<!doctype html>
 <span class="status ok" id="status">已连接</span>
 </form></header>
 <div id="updateBar" data-skip="0"><span id="updateText" class="ubtext">OpenCode 9.9.9 可用（当前 1.0.0）</span><form method="post" action="/update"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateNow">更新</button></form><form method="post" action="/update/later"><input type="hidden" name="csrf" value="test-csrf"><button type="submit" id="btnUpdateLater">稍后</button></form></div>
-<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${wake ? 'wake-stale' : live ? 'stale' : order ? 'order-stale' : 'fixture-fp'}" data-ib="v1" data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
+<div id="ocsSession" data-csrf="test-csrf" data-id="ses_test" data-parent="" data-title="会话页交互夹具" data-dir="/tmp/proj" data-fp="${trim ? 'trim-stale' : trimup ? 'trimup-stale' : wake ? 'wake-stale' : live ? 'stale' : order ? 'order-stale' : 'fixture-fp'}" data-ib="v1"${trim || trimup ? ' data-n="10"' : ''} data-thinking="hide" data-diff="unified" data-explore="1" hidden></div>
 <div class="chat-shell side-open" id="chat-shell" data-session-id="ses_test">
 <aside class="side" id="listpane">
 <a class="handle" id="btnList" href="?side=0">‹</a>
@@ -157,7 +157,7 @@ ${SIDE_ROWS}
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
-<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1" data-created="1700000000000"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2" data-created="1700000060000"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live"></article><article class="msg assistant live" id="msg_reason2" data-h="live"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old">旧消息</article><article class="msg assistant" id="msg_code" data-h="code"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
+<div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1" data-created="1700000000000"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2" data-created="1700000060000"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep" data-created="1700000120000">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live" data-created="1700000130000"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live" data-created="1700000140000"></article><article class="msg assistant live" id="msg_reason2" data-h="live" data-created="1700000150000"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason" data-created="1700000160000"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old" data-created="1700000170000">旧消息</article><article class="msg assistant" id="msg_code" data-h="code" data-created="1700000180000"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
 </code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
 <div id="asks" class="asks" data-h="ask-1">
@@ -219,6 +219,7 @@ ${SIDE_ROWS}
 <div class="more-forms"><form method="post" action="/s/ses_test/rename"><label>标题 <input type="text" name="title" value="夹具"></label><button type="submit">改名</button></form><form method="post" action="/s/ses_test/fork" id="forkForm"><input type="hidden" name="csrf" value="test-csrf"></form></div>
 <a class="danger" href="/s/ses_test/delete">删除</a>
 </div></details><details class="tui"><summary class="chip">在 TUI 打开</summary><div class="tui-box"><code>opencode</code></div></details></div>
+${trimup ? '<a class="chip older-link" href="/s/ses_test?cursor=old-cursor">加载更旧消息</a>' : ''}
 <form method="post" action="/send" id="sendform" enctype="multipart/form-data">
 <label class="attach" hidden>📎<input type="file" name="files" multiple></label>
 <textarea name="text" id="input" class="cinput" rows="2" placeholder="输入消息后点发送"></textarea>
@@ -437,6 +438,8 @@ function serveFixture() {
   let ctrlRequests = [];
   // 回到前台补拉的夹具：wakeReady 打开后 /live 才回新消息。
   let wakeReady = false;
+  // 长会话贴底裁剪夹具：trimReady 打开后 /live 才回新消息与更旧消息游标。
+  let trimReady = false;
   // /live 请求时刻：断言隐藏期间不轮询、回到前台只补一轮。
   let liveRequests = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
@@ -697,6 +700,10 @@ function serveFixture() {
         }
         return ok('application/json; charset=utf-8', JSON.stringify(asksPayload));
       }
+      if (url.pathname === '/debug/trim') {
+        trimReady = url.searchParams.get('on') === '1';
+        return ok('application/json; charset=utf-8', JSON.stringify({ trimReady }));
+      }
       if (url.pathname === '/debug/asks') {
         if (url.searchParams.get('on') === '1') {
           const options = [
@@ -742,6 +749,29 @@ function serveFixture() {
             updated: '刚刚',
             drop: [],
             html: sentHtml,
+            ib: inboxVersion,
+            inbox: '',
+          }));
+        }
+        // 贴底裁剪与上翻不裁：trimReady 打开后补一条新消息并带回更旧消息游标。
+        if ((since === 'trim-stale' || since === 'trimup-stale') && ib === inboxVersion) {
+          if (!trimReady) {
+            res.writeHead(204, { 'cache-control': 'no-store' });
+            return res.end();
+          }
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({
+            fp: since === 'trim-stale' ? 'trim-fresh' : 'trimup-fresh',
+            state_text: '空闲',
+            state_class: '',
+            running: false,
+            retrying: false,
+            updated: '刚刚',
+            drop: [],
+            html: [0, 1, 2, 3, 4].map((i) =>
+              '<article class="msg assistant" id="msg_trim' + i + '" data-h="trim">' +
+              '<div class="content">裁剪对账新消息 ' + i + '</div></article>').join(''),
+            cursor: 'trim-cursor',
             ib: inboxVersion,
             inbox: '',
           }));
@@ -1096,11 +1126,12 @@ function serveFixture() {
           sseDead = url.searchParams.get('sse') === 'dead';
           updatePosts = 0;
           wakeReady = false;
+          trimReady = false;
           liveRequests = [];
         } else {
           okLoads += 1;
         }
-        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order'), url.searchParams.has('wake')));
+        return ok('text/html; charset=utf-8', FIXTURE_HTML(url.searchParams.has('ok'), url.searchParams.has('live'), url.searchParams.has('slow'), url.searchParams.has('order'), url.searchParams.has('wake'), url.searchParams.has('trim'), url.searchParams.has('trimup')));
       }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
@@ -3043,6 +3074,39 @@ async function startChrome() {
     await sleep(6000);
     const burst = await evalv(`fetch('/debug/live').then((r) => r.json()).then((j) => j.count)`);
     ckTrue('回到前台后轮询不空转', burst <= 8, burst);
+
+    /* 11a-3. 长会话贴底窗口：节点只留最新一页，上翻历史时不裁 */
+    await open(base + '/?trim=1');
+    ck('裁剪前消息节点已有一页', await evalv(`document.querySelectorAll('#msgList article.msg').length >= 10`), true);
+    await evalv(`fetch('/debug/trim?on=1')`);
+    await evalv(`document.dispatchEvent(new Event('visibilitychange'))`);
+    ckTrue('贴底对账补进新消息', await waitFor(`!!document.querySelector('#msgList #msg_trim4')`, 4000));
+    ck('贴底对账只保留最新一页', await evalv(`document.querySelectorAll('#msgList article.msg').length`), 10);
+    ck('最旧消息节点被回收', await evalv(`!!document.querySelector('#msg_u1') && !!document.querySelector('#msg_u2')`), false);
+    ck('最新消息节点保留', await evalv(`!!document.querySelector('#msg_trim4')`), true);
+    ckTrue('补出更旧消息链接并带新游标', await evalv(`(() => {
+      const a = document.querySelector('.older-link');
+      return !!a && a.textContent === '加载更旧消息' && a.getAttribute('href').includes('cursor=trim-cursor');
+    })()`));
+
+    await open(base + '/?trimup=1');
+    await evalv(`(() => {
+      const b = document.querySelector('#messages');
+      b.scrollTop = 0;
+      b.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`);
+    await sleep(100);
+    await evalv(`fetch('/debug/trim?on=1')`);
+    await evalv(`document.dispatchEvent(new Event('visibilitychange'))`);
+    ckTrue('上翻时对账仍补进新消息', await waitFor(`!!document.querySelector('#msgList #msg_trim4')`, 4000));
+    ck('上翻时对账不裁剪消息', await evalv(`document.querySelectorAll('#msgList article.msg').length`), 15);
+    ck('最旧消息节点保留', await evalv(`!!document.querySelector('#msg_u1')`), true);
+    ckTrue('已有更旧消息链接换成新游标', await evalv(`(() => {
+      const a = document.querySelector('.older-link');
+      const href = a ? a.getAttribute('href') : '';
+      return href.includes('cursor=trim-cursor') && !href.includes('old-cursor');
+    })()`));
 
     /* 11b. 待发送队列 */
     await open(base + '/');

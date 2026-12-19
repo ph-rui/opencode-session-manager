@@ -43,7 +43,8 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
   上游按目录懒加载 location 服务,目录首次访问时模型/智能体表还没齐,
   页面会重取到完整表再渲染,免得下拉只剩「默认」)
 - 轮询:`GET /s/{id}/live?since=<指纹>&hashes=<id.hash>&n=<窗口>`(指纹未变返回 204;
-  变了只回传内容有变化的条目,`drop` 列出被并进探索组的消息 id)
+  变了只回传内容有变化的条目,`drop` 列出被并进探索组的消息 id,`cursor` 回传最新一页的
+  更旧消息游标)
 - 待应答:`GET /s/{id}/asks?h=<指纹>`(指纹未变返回 204;变了回传 `h`、`hidden` 与内联卡片 HTML)
 - 输入:`POST /s/{id}/send`(正文、附件、技能、投递方式)、`POST /s/{id}/command`
 - 动作:中断、压缩、撤销/重做、改名、移动、归档、分叉、切换模型/智能体、删除确认
@@ -71,7 +72,9 @@ HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑�
 再点击通常不必再等服务端渲染。鼠标扫过一排标签再回头点也能命中;点击时若预取还在
 路上,等同一份落地,不再对同一地址重复发整页请求。滚动标签栏只改 `#tabStrip` 自己的
 `scrollLeft`,不再用 `scrollIntoView`。流式增量的贴底合并到下一帧,一帧最多读一次
-`scrollHeight`。会话页与列表页的 `<title>` 固定为「OpenCode 会话管理器」,不随当前
+`scrollHeight`。会话页贴着底部对账时只保留最新一页消息节点(窗口与 `n` 一致),更早的
+节点随新消息到达回收;用户上翻历史时不裁剪。轮询回传的 `cursor` 用来更新「加载更旧消息」
+链接,被回收的历史仍可逐页翻回。会话页与列表页的 `<title>` 固定为「OpenCode 会话管理器」,不随当前
 会话名变化;辅助页仍保留各自的描述性标题。
 
 消息正文、思考块与工具输出按完整内容渲染,不截断,也不出现「查看全文」提示;长内容的
@@ -339,9 +342,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 157 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 555 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 556 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 568 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 578 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0

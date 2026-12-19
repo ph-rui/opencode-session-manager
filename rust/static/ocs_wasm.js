@@ -774,6 +774,10 @@ let wasm_bindgen = (function(exports) {
                 const ret = new Blob(arg0);
                 return ret;
             }, arguments); },
+            __wbg_nextSibling_91136dc7a8ec9b09: function(arg0) {
+                const ret = arg0.nextSibling;
+                return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+            },
             __wbg_next_af5ac6a08bb0a717: function() { return handleError(function (arg0) {
                 const ret = arg0.next();
                 return ret;
@@ -1060,6 +1064,9 @@ let wasm_bindgen = (function(exports) {
             },
             __wbg_set_files_3601bca0d36a3e75: function(arg0, arg1) {
                 arg0.files = arg1;
+            },
+            __wbg_set_hash_89e5e2c008b91d31: function(arg0, arg1, arg2) {
+                arg0.hash = getStringFromWasm0(arg1, arg2);
             },
             __wbg_set_headers_6d75a7df4eb22716: function(arg0, arg1) {
                 arg0.headers = arg1;
