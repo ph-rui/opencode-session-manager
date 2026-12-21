@@ -61,7 +61,7 @@ const SPIN_CSS = (() => {
 const FIXTURE_CSS = `
 :root { --bg: #fff; --fg: #333; --muted: #6f6f6f; --card: #fff; --line: #dcdcdc; --accent: #007acc; --bad: #b3261e; --mono: monospace; }
 body { margin: 0; font: 14px/1.5 sans-serif; }
-.chat-shell { display: grid; grid-template-columns: 560px 16px minmax(0, 1fr); height: 600px; }
+.chat-shell { display: grid; grid-template-columns: 560px 16px minmax(0, 1fr); height: 900px; }
 .chat-shell.side-open,
 .chat-shell:has(.side:hover) { grid-template-columns: var(--side-w, 560px) 16px minmax(0, 1fr); }
 .side { position: relative; background: #eee; overflow: hidden; }
@@ -3407,45 +3407,63 @@ async function startChrome() {
       return bar.parentElement === w && document.getElementById('asks').parentElement === w;
     })()`), true);
     const askHeight = () => evalv(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
-    const dragBefore = await askHeight();
-    await evalv(`(() => {
+    const askNatural = () => evalv(`(() => {
+      const el = document.getElementById('asks');
+      const prev = el.style.maxHeight;
+      el.style.maxHeight = 'none';
+      const h = Math.round(el.getBoundingClientRect().height);
+      el.style.maxHeight = prev;
+      return h;
+    })()`);
+    const dragAsks = (dy, pid) => evalv(`(() => {
       const bar = document.getElementById('asksBar');
       const r = bar.getBoundingClientRect();
       const x = r.left + 20;
       const y = r.top + r.height / 2;
-      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 11 }));
-      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 80, pointerId: 11 }));
-      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 80, pointerId: 11 }));
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: ${pid} }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y + (${dy}), pointerId: ${pid} }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y + (${dy}), pointerId: ${pid} }));
       return true;
     })()`);
-    const dragAfter = await askHeight();
-    ckTrue('向上拖动控制条问询框变高', dragAfter >= dragBefore + 60, dragBefore + ' -> ' + dragAfter);
-    ck('拖动后高度写入 localStorage', await evalv(`Number(localStorage.getItem('ocs.asksH'))`), dragAfter);
-    ckTrue('拖动后放开最大高度上限', await evalv(`document.getElementById('asksWrap').classList.contains('sized')`));
-    await evalv(`(() => {
+    const natHeight = await askNatural();
+    ckTrue('问询框默认高度由内容撑开', (await askHeight()) <= natHeight + 1, natHeight);
+
+    // 同一帧内连续移动只排一次动画帧：移动事件本身不立即改高度。
+    const rafDrag = await evalv(`(async () => {
+      const box = document.getElementById('asks');
       const bar = document.getElementById('asksBar');
       const r = bar.getBoundingClientRect();
       const x = r.left + 20;
       const y = r.top + r.height / 2;
-      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 12 }));
-      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y + 4000, pointerId: 12 }));
-      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y + 4000, pointerId: 12 }));
-      return true;
+      const before = Math.round(box.getBoundingClientRect().height);
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 21 }));
+      for (let i = 1; i <= 4; i++) {
+        bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y + i * 10, pointerId: 21 }));
+      }
+      const sync = Math.round(box.getBoundingClientRect().height);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const frame = Math.round(box.getBoundingClientRect().height);
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y + 40, pointerId: 21 }));
+      return { before, sync, frame };
     })()`);
+    ck('同一帧内连续移动不立即改高度', rafDrag.sync, rafDrag.before);
+    ckTrue('下一帧合并为一次高度更新', rafDrag.frame <= rafDrag.before - 30 && rafDrag.frame >= rafDrag.before - 40, JSON.stringify(rafDrag));
+    ck('移动后高度写入 localStorage', await evalv(`Number(localStorage.getItem('ocs.asksH'))`), rafDrag.frame);
+    ckTrue('拖动后带上允许调整的类', await evalv(`document.getElementById('asksWrap').classList.contains('sized')`));
+
+    await dragAsks(4000, 12);
     ck('向下拖过头被最小高度兜住', await askHeight(), 96);
-    // 恢复到刚才记录的高度，后续最小化/重开都按这个值核对。
-    await evalv(`(() => {
-      const bar = document.getElementById('asksBar');
-      const r = bar.getBoundingClientRect();
-      const x = r.left + 20;
-      const y = r.top + r.height / 2;
-      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 13 }));
-      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 100, pointerId: 13 }));
-      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 100, pointerId: 13 }));
-      return true;
-    })()`);
+    await dragAsks(-4000, 13);
+    const expandedH = await askHeight();
+    ckTrue('向上拖过头不超过卡片内容高度（不留空白）', expandedH === natHeight, expandedH + ' / ' + natHeight);
+    ck('高度用 max-height 约束而不是写死 height', await evalv(`document.getElementById('asks').style.height`), '');
+    ckTrue('拖高后消息区仍保留可见高度', await evalv(`Math.round(document.getElementById('messages').getBoundingClientRect().height)`) >= 90,
+      await evalv(`Math.round(document.getElementById('messages').getBoundingClientRect().height)`));
+    // 缩回到中间高度，后续最小化/重开都按这个值核对。
+    await dragAsks(100, 14);
     const savedHeight = await askHeight();
     ckTrue('再拖回后高度回到范围内', savedHeight > 96 && savedHeight < 432, savedHeight);
+    ck('拖动后高度写入 localStorage', await evalv(`Number(localStorage.getItem('ocs.asksH'))`), savedHeight);
 
     await evalv(`document.getElementById('asksMin').click()`);
     ck('最小化后容器带 minimized 类', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
@@ -3465,7 +3483,7 @@ async function startChrome() {
     ck('轮询替换不改变最小化状态', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
     ck('轮询替换后卡片仍收起', await evalv(`getComputedStyle(document.getElementById('asks')).display`), 'none');
     ck('轮询替换后控制条仍在', await evalv(`document.getElementById('asksBar').parentElement === document.getElementById('asksWrap') && document.getElementById('asksMin').textContent.trim() === '▴ 展开'`), true);
-    ck('轮询替换后保留上次高度', await evalv(`document.getElementById('asks').style.height`), savedHeight + 'px');
+    ck('轮询替换后保留上次最大高度', await evalv(`document.getElementById('asks').style.maxHeight`), savedHeight + 'px');
 
     await evalv(`document.getElementById('asksMin').click()`);
     ck('展开后卡片恢复显示', await evalv(`getComputedStyle(document.getElementById('asks')).display !== 'none'`), true);
@@ -3479,7 +3497,7 @@ async function startChrome() {
     await open(base + '/s/ses_test');
     ck('重开后保持最小化', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
     ck('重开后按钮为展开', await evalv(`document.getElementById('asksMin').textContent.trim()`), '▴ 展开');
-    ck('重开后高度沿用上次值', await evalv(`document.getElementById('asks').style.height`), savedHeight + 'px');
+    ck('重开后高度沿用上次值', await evalv(`document.getElementById('asks').style.maxHeight`), savedHeight + 'px');
     ck('重开后标题行仍有徽标', await evalv(`document.getElementById('headAsk').textContent.trim()`), '⚑ 1');
 
     // 问询清空后徽标与整块容器一起隐藏，再次出现时恢复。

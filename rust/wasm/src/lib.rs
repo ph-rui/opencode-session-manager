@@ -9224,6 +9224,8 @@ fn set_asks_visible(doc: &Document, visible: bool) {
     }
 }
 
+/// 问询框高度下限与上限。上限同时受聊天区高度和消息区可用空间约束：
+/// 至少给消息区留 96px，避免问询框拉高后把消息内容挤没。
 fn asks_height_bounds(win: &Window, doc: &Document) -> (f64, f64) {
     let frame = doc
         .get_element_by_id("chatpane")
@@ -9235,24 +9237,40 @@ fn asks_height_bounds(win: &Window, doc: &Document) -> (f64, f64) {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(600.0)
         });
-    let max = (frame * 0.72).max(120.0);
-    let min = 96.0_f64.min(max);
-    (min, max)
+    let min_h = 96.0_f64;
+    let mut max = (frame * 0.72).max(120.0);
+    if let (Some(box_el), Some(msgs)) = (
+        doc.get_element_by_id("asks"),
+        doc.get_element_by_id("messages"),
+    ) {
+        let box_h = box_el.get_bounding_client_rect().height();
+        let msg_h = msgs.get_bounding_client_rect().height();
+        // 问询区隐藏时高度为 0，不参与消息区空间计算。
+        if box_h > 0.0 {
+            let room = msg_h + box_h - 96.0;
+            if room > 0.0 {
+                max = max.min(room.max(min_h));
+            }
+        }
+    }
+    (min_h.min(max), max)
 }
 
+/// 写入问询框的最大高度。用 `max-height` 而不是固定 `height`：
+/// 卡片内容较短时盒子只占内容高度，拖高也不会在下方留下空白；
+/// 内容较长时按上限裁切并在盒子内部滚动。
 fn apply_asks_height(
-    win: &Window,
-    doc: &Document,
     wrap: &Element,
     box_el: &Element,
     h: f64,
+    min: f64,
+    max: f64,
 ) -> f64 {
-    let (min, max) = asks_height_bounds(win, doc);
     let clamped = h.clamp(min, max);
     if let Some(el) = box_el.dyn_ref::<HtmlElement>() {
         let _ = el
             .style()
-            .set_property("height", &format!("{}px", clamped.round() as i64));
+            .set_property("max-height", &format!("{}px", clamped.round() as i64));
     }
     let _ = wrap.class_list().add_1("sized");
     clamped
@@ -9290,7 +9308,8 @@ fn setup_asks_ui(win: &Window, doc: &Document) -> Result<(), JsValue> {
 
     if let Some(h) = local_get(win, "ocs.asksH").and_then(|v| v.parse::<f64>().ok()) {
         if h.is_finite() && h > 0.0 {
-            apply_asks_height(win, doc, &wrap, &box_el, h);
+            let (min, max) = asks_height_bounds(win, doc);
+            apply_asks_height(&wrap, &box_el, h, min, max);
         }
     }
     let minimized = local_get(win, "ocs.asksMin").as_deref() == Some("1");
@@ -9310,20 +9329,30 @@ fn setup_asks_ui(win: &Window, doc: &Document) -> Result<(), JsValue> {
     };
     bind_listener(&btn, "click", click)?;
 
+    let gen = epoch();
     let dragging = Rc::new(Cell::new(false));
+    let moved_flag = Rc::new(Cell::new(false));
     let start_y = Rc::new(Cell::new(0.0));
     let start_h = Rc::new(Cell::new(0.0));
-    let last_h = Rc::new(Cell::new(0.0));
+    let drag_y = Rc::new(Cell::new(0.0));
+    let min_h = Rc::new(Cell::new(0.0));
+    let max_h = Rc::new(Cell::new(0.0));
+    let raf_id = Rc::new(Cell::new(0i32));
 
     let down = {
         let wrap = wrap.clone();
         let bar = bar.clone();
         let box_el = box_el.clone();
         let doc = doc.clone();
+        let win = win.clone();
         let dragging = dragging.clone();
+        let moved_flag = moved_flag.clone();
         let start_y = start_y.clone();
         let start_h = start_h.clone();
-        let last_h = last_h.clone();
+        let drag_y = drag_y.clone();
+        let min_h = min_h.clone();
+        let max_h = max_h.clone();
+        let raf_id = raf_id.clone();
         Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             let on_btn = ev
                 .target()
@@ -9334,11 +9363,18 @@ fn setup_asks_ui(win: &Window, doc: &Document) -> Result<(), JsValue> {
                 return;
             }
             ev.prevent_default();
+            // 拖动期间不再读布局：上下限与起始高度只在按下时取一次。
+            let (lo, hi) = asks_height_bounds(&win, &doc);
             let h = box_el.get_bounding_client_rect().height();
+            let y = ev.client_y() as f64;
             dragging.set(true);
-            start_y.set(ev.client_y() as f64);
+            moved_flag.set(false);
+            start_y.set(y);
             start_h.set(h);
-            last_h.set(h);
+            drag_y.set(y);
+            min_h.set(lo);
+            max_h.set(hi);
+            let _ = raf_id.replace(0);
             let _ = bar.set_pointer_capture(ev.pointer_id());
             if let Some(body) = doc.body() {
                 let _ = body.class_list().add_1("asks-resizing");
@@ -9347,38 +9383,82 @@ fn setup_asks_ui(win: &Window, doc: &Document) -> Result<(), JsValue> {
     };
     let moved = {
         let win = win.clone();
-        let doc = doc.clone();
         let wrap = wrap.clone();
         let box_el = box_el.clone();
         let dragging = dragging.clone();
+        let moved_flag = moved_flag.clone();
         let start_y = start_y.clone();
         let start_h = start_h.clone();
-        let last_h = last_h.clone();
+        let drag_y = drag_y.clone();
+        let min_h = min_h.clone();
+        let max_h = max_h.clone();
+        let raf_id = raf_id.clone();
         Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             if !dragging.get() {
                 return;
             }
             ev.prevent_default();
-            let dy = start_y.get() - ev.client_y() as f64;
-            let h = apply_asks_height(&win, &doc, &wrap, &box_el, start_h.get() + dy);
-            last_h.set(h);
+            moved_flag.set(true);
+            drag_y.set(ev.client_y() as f64);
+            if raf_id.get() != 0 {
+                return;
+            }
+            let win = win.clone();
+            let wrap = wrap.clone();
+            let box_el = box_el.clone();
+            let dragging = dragging.clone();
+            let start_y = start_y.clone();
+            let start_h = start_h.clone();
+            let drag_y = drag_y.clone();
+            let min_h = min_h.clone();
+            let max_h = max_h.clone();
+            let raf_id2 = raf_id.clone();
+            let cb = Closure::<dyn FnMut()>::once_into_js(move || {
+                raf_id2.set(0);
+                if epoch() != gen || !dragging.get() {
+                    return;
+                }
+                let target = start_h.get() + (start_y.get() - drag_y.get());
+                apply_asks_height(&wrap, &box_el, target, min_h.get(), max_h.get());
+            });
+            if let Ok(id) = win.request_animation_frame(cb.unchecked_ref()) {
+                raf_id.set(id);
+            }
         })
     };
     let up = {
         let doc = doc.clone();
         let win = win.clone();
+        let wrap = wrap.clone();
+        let box_el = box_el.clone();
         let dragging = dragging.clone();
-        let last_h = last_h.clone();
+        let moved_flag = moved_flag.clone();
+        let start_y = start_y.clone();
+        let start_h = start_h.clone();
+        let drag_y = drag_y.clone();
+        let min_h = min_h.clone();
+        let max_h = max_h.clone();
+        let raf_id = raf_id.clone();
         Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
             if !dragging.replace(false) {
                 return;
             }
+            let pending = raf_id.replace(0);
+            if pending != 0 {
+                let _ = win.cancel_animation_frame(pending);
+            }
             if let Some(body) = doc.body() {
                 let _ = body.class_list().remove_1("asks-resizing");
             }
-            let h = last_h.get();
-            if h > 0.0 {
-                local_set(&win, "ocs.asksH", &format!("{}", h.round() as i64));
+            if !moved_flag.get() {
+                return;
+            }
+            let target = start_h.get() + (start_y.get() - drag_y.get());
+            apply_asks_height(&wrap, &box_el, target, min_h.get(), max_h.get());
+            // 按实际渲染高度落盘：卡片较短时请求的高度会被内容高度截住。
+            let actual = box_el.get_bounding_client_rect().height();
+            if actual.is_finite() && actual > 0.0 {
+                local_set(&win, "ocs.asksH", &format!("{}", actual.round() as i64));
             }
         })
     };

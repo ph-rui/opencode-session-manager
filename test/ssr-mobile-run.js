@@ -485,19 +485,37 @@ const BASE = `({
     await sleep(150);
     ckTrue('竖屏点展开恢复卡片', await ev(`getComputedStyle(document.getElementById('asks')).display !== 'none'`));
     const askH0 = await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
-    await ev(`(() => {
+    const askNat = await ev(`(() => {
+      const el = document.getElementById('asks');
+      const prev = el.style.maxHeight;
+      el.style.maxHeight = 'none';
+      const h = Math.round(el.getBoundingClientRect().height);
+      el.style.maxHeight = prev;
+      return h;
+    })()`);
+    ckTrue('竖屏问询框默认由内容撑开', askH0 <= askNat + 1, askH0 + ' / ' + askNat);
+    const dragAsksM = (dy, pid) => ev(`(() => {
       const bar = document.getElementById('asksBar');
       const r = bar.getBoundingClientRect();
       const x = r.left + 24;
       const y = r.top + r.height / 2;
-      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 21 }));
-      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 60, pointerId: 21 }));
-      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 60, pointerId: 21 }));
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: ${pid} }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y + (${dy}), pointerId: ${pid} }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y + (${dy}), pointerId: ${pid} }));
       return true;
     })()`);
+    await dragAsksM(60, 21);
     await sleep(150);
     const askH1 = await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
-    ckTrue('竖屏拖动控制条调整问询框高度', askH1 >= askH0 + 40, askH0 + ' -> ' + askH1);
+    ckTrue('竖屏向下拖动控制条问询框变矮', askH1 <= askH0 - 40, askH0 + ' -> ' + askH1);
+    await dragAsksM(4000, 22);
+    await sleep(100);
+    ck('竖屏向下拖过头被最小高度兜住', await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`), 96);
+    await dragAsksM(-4000, 23);
+    await sleep(100);
+    const askH2 = await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
+    ckTrue('竖屏向上拖过头不超出卡片内容（不留空白）', askH2 === askNat, askH2 + ' / ' + askNat);
+    ckTrue('竖屏拖高后消息区仍可见', (await ev(`Math.round(document.getElementById('messages').getBoundingClientRect().height)`)) >= 60);
     ckTrue('竖屏调整高度后仍无横向溢出', (await ev('document.documentElement.scrollWidth')) <= (await ev('innerWidth')) + 2);
     await ev(`localStorage.removeItem('ocs.asksH'); localStorage.removeItem('ocs.asksMin'); true`);
     cdp.close();

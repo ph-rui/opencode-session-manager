@@ -63,8 +63,8 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 
 HTML 与静态资源按 `Accept-Encoding` 压缩(Brotli 优先,回退 gzip);CSS/JS/WASM 另带弱
 `ETag`、`Last-Modified` 与 `cache-control: public, max-age=300`,命中 `If-None-Match` /
-`If-Modified-Since` 返回 304。实测会话页首屏 CSS 82 KB、脚本 84 KB、WASM 1259 KB,
-Brotli 后约 18.3 KB、11.0 KB、299 KB。标签切换是同文档换 body:点标签后先取目标页
+`If-Modified-Since` 返回 304。实测会话页首屏 CSS 82 KB、脚本 85 KB、WASM 1264 KB,
+Brotli 后约 18.3 KB、11.0 KB、300 KB。标签切换是同文档换 body:点标签后先取目标页
 HTML,解析完整份替换 body,顶栏、滚动、输入区按新 DOM 重新绑定;旧会话内容一直显示
 到新内容就绪。前进/后退走同一条路径,退回列表页才整页加载。左栏的会话行同样按这套
 流程切换,并保留左栏自身的滚动位置。标签在指针进入或键盘聚焦时先取一份目标页正文
@@ -219,9 +219,11 @@ diff 视图默认 `auto`:按消息区容器宽度在统一与并排之间切换,
 
 会话页把待回答的表单与权限请求直接画在输入区上方;两套卡片与 `/form`、`/permission`
 页面共用 `form_card.html`、`perm_card.html`。卡片外层是 `#asksWrap`,顶部控制条
-`#asksBar` 位于 3 秒轮询替换范围之外:上下拖动调整 `#asks` 高度(96px 到聊天区高度的
-72%),点 `#asksMin` 收起或展开卡片并保留一条计数栏;高度与最小化状态分别记在
-`localStorage` 的 `ocs.asksH`、`ocs.asksMin`,轮询替换与整页刷新后都保持。
+`#asksBar` 位于 3 秒轮询替换范围之外:上下拖动调整 `#asks` 的最大高度(96px 到聊天区
+高度的 72%,同时给消息区至少留 96px),点 `#asksMin` 收起或展开卡片并保留一条计数栏。
+高度用 `max-height` 约束,卡片内容较短时盒子只占内容高度,拖高不会在下方留下空白;
+拖动中的指针移动按动画帧合并,移动阶段不读取布局。高度按实际渲染值记入 `localStorage`
+的 `ocs.asksH`,最小化状态记入 `ocs.asksMin`,轮询替换与整页刷新后都保持。
 
 问询卡片的「单选 + 自填」(question 工具的单选即 string 或单值 multiselect + options +
 custom)以最后动的一侧为准:点选项后自填框里的字保留、置灰,并从表单里摘掉 `name`,不参与
@@ -353,8 +355,8 @@ cargo test                                          # 157 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 567 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 78 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 655 / 0(无头 Chromium)
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 82 / 0(窄屏/触控)
+node ../test/wasm-ui-run.js                         # 661 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
