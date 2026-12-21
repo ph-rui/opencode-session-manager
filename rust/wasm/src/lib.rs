@@ -811,6 +811,7 @@ fn mount_session(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let live = setup_live(win, doc, &session)?;
     setup_events(win, doc, &session, live.clone())?;
     setup_asks(win, doc, &session)?;
+    setup_asks_ui(win, doc)?;
     setup_ask_custom(doc)?;
     setup_inbox(win, doc, &session, live.clone())?;
     setup_interrupt_keys(win, doc, &session, live)?;
@@ -9187,6 +9188,207 @@ fn trim_previews(keep: &std::collections::HashSet<String>) {
 
 const ASKS_MS: i32 = 3000;
 
+fn ask_card_count(doc: &Document) -> usize {
+    doc.query_selector_all("#asks .ask")
+        .map(|list| list.length() as usize)
+        .unwrap_or(0)
+}
+
+/// 把当前问询卡片数量同步到标题行徽标与问询框控制条。
+fn sync_ask_chrome(doc: &Document) {
+    let count = ask_card_count(doc);
+    if let Some(bar_text) = doc.get_element_by_id("asksBarText") {
+        let _ = bar_text.set_text_content(Some(&format!("待回答 {count} 项")));
+    }
+    if let Some(head) = doc.get_element_by_id("headAsk") {
+        if count == 0 {
+            let _ = head.set_attribute("hidden", "");
+        } else {
+            let _ = head.remove_attribute("hidden");
+            let _ = head.set_text_content(Some(&format!("⚑ {count}")));
+        }
+    }
+}
+
+/// 问询容器与控制条一起显隐；内容轮询替换后也要保持两者一致。
+fn set_asks_visible(doc: &Document, visible: bool) {
+    for id in ["asksWrap", "asks"] {
+        let Some(el) = doc.get_element_by_id(id) else {
+            continue;
+        };
+        if visible {
+            let _ = el.remove_attribute("hidden");
+        } else {
+            let _ = el.set_attribute("hidden", "");
+        }
+    }
+}
+
+fn asks_height_bounds(win: &Window, doc: &Document) -> (f64, f64) {
+    let frame = doc
+        .get_element_by_id("chatpane")
+        .map(|el| el.get_bounding_client_rect().height())
+        .filter(|h| *h > 0.0)
+        .unwrap_or_else(|| {
+            win.inner_height()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(600.0)
+        });
+    let max = (frame * 0.72).max(120.0);
+    let min = 96.0_f64.min(max);
+    (min, max)
+}
+
+fn apply_asks_height(
+    win: &Window,
+    doc: &Document,
+    wrap: &Element,
+    box_el: &Element,
+    h: f64,
+) -> f64 {
+    let (min, max) = asks_height_bounds(win, doc);
+    let clamped = h.clamp(min, max);
+    if let Some(el) = box_el.dyn_ref::<HtmlElement>() {
+        let _ = el
+            .style()
+            .set_property("height", &format!("{}px", clamped.round() as i64));
+    }
+    let _ = wrap.class_list().add_1("sized");
+    clamped
+}
+
+fn paint_asks_min(wrap: &Element, btn: &Element, minimized: bool) {
+    let _ = wrap.class_list().toggle_with_force("minimized", minimized);
+    let _ = btn.set_attribute("aria-expanded", if minimized { "false" } else { "true" });
+    let (label, title) = if minimized {
+        ("▴ 展开", "展开问询")
+    } else {
+        ("▾ 最小化", "最小化问询")
+    };
+    let _ = btn.set_text_content(Some(label));
+    let _ = btn.set_attribute("title", title);
+    let _ = btn.set_attribute("aria-label", title);
+}
+
+/// 问询框控制条：上下拖动调整高度，或最小化到只留一条计数栏。
+/// 高度与最小化状态记在 localStorage，轮询替换卡片内容不会把它们冲掉。
+fn setup_asks_ui(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    sync_ask_chrome(doc);
+    let Some(wrap) = doc.get_element_by_id("asksWrap") else {
+        return Ok(());
+    };
+    let Some(box_el) = doc.get_element_by_id("asks") else {
+        return Ok(());
+    };
+    let Some(bar) = doc.get_element_by_id("asksBar") else {
+        return Ok(());
+    };
+    let Some(btn) = doc.get_element_by_id("asksMin") else {
+        return Ok(());
+    };
+
+    if let Some(h) = local_get(win, "ocs.asksH").and_then(|v| v.parse::<f64>().ok()) {
+        if h.is_finite() && h > 0.0 {
+            apply_asks_height(win, doc, &wrap, &box_el, h);
+        }
+    }
+    let minimized = local_get(win, "ocs.asksMin").as_deref() == Some("1");
+    paint_asks_min(&wrap, &btn, minimized);
+
+    let click = {
+        let wrap = wrap.clone();
+        let btn = btn.clone();
+        let win = win.clone();
+        Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
+            ev.prevent_default();
+            ev.stop_propagation();
+            let next = !wrap.class_list().contains("minimized");
+            paint_asks_min(&wrap, &btn, next);
+            local_set(&win, "ocs.asksMin", if next { "1" } else { "0" });
+        })
+    };
+    bind_listener(&btn, "click", click)?;
+
+    let dragging = Rc::new(Cell::new(false));
+    let start_y = Rc::new(Cell::new(0.0));
+    let start_h = Rc::new(Cell::new(0.0));
+    let last_h = Rc::new(Cell::new(0.0));
+
+    let down = {
+        let wrap = wrap.clone();
+        let bar = bar.clone();
+        let box_el = box_el.clone();
+        let doc = doc.clone();
+        let dragging = dragging.clone();
+        let start_y = start_y.clone();
+        let start_h = start_h.clone();
+        let last_h = last_h.clone();
+        Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            let on_btn = ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .and_then(|el| el.closest(".asks-min").ok().flatten())
+                .is_some();
+            if on_btn || wrap.class_list().contains("minimized") {
+                return;
+            }
+            ev.prevent_default();
+            let h = box_el.get_bounding_client_rect().height();
+            dragging.set(true);
+            start_y.set(ev.client_y() as f64);
+            start_h.set(h);
+            last_h.set(h);
+            let _ = bar.set_pointer_capture(ev.pointer_id());
+            if let Some(body) = doc.body() {
+                let _ = body.class_list().add_1("asks-resizing");
+            }
+        })
+    };
+    let moved = {
+        let win = win.clone();
+        let doc = doc.clone();
+        let wrap = wrap.clone();
+        let box_el = box_el.clone();
+        let dragging = dragging.clone();
+        let start_y = start_y.clone();
+        let start_h = start_h.clone();
+        let last_h = last_h.clone();
+        Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            if !dragging.get() {
+                return;
+            }
+            ev.prevent_default();
+            let dy = start_y.get() - ev.client_y() as f64;
+            let h = apply_asks_height(&win, &doc, &wrap, &box_el, start_h.get() + dy);
+            last_h.set(h);
+        })
+    };
+    let up = {
+        let doc = doc.clone();
+        let win = win.clone();
+        let dragging = dragging.clone();
+        let last_h = last_h.clone();
+        Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
+            if !dragging.replace(false) {
+                return;
+            }
+            if let Some(body) = doc.body() {
+                let _ = body.class_list().remove_1("asks-resizing");
+            }
+            let h = last_h.get();
+            if h > 0.0 {
+                local_set(&win, "ocs.asksH", &format!("{}", h.round() as i64));
+            }
+        })
+    };
+
+    bind_listener(&bar, "pointerdown", down)?;
+    bind_listener(&bar, "pointermove", moved)?;
+    bind_listeners(&bar, &["pointerup", "pointercancel"], up)?;
+    Ok(())
+}
+
 fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(box_el) = doc.get_element_by_id("asks") else {
         return Ok(());
@@ -9253,15 +9455,12 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                                 if let Some(hash) = value.get("h").and_then(|v| v.as_str()) {
                                     let _ = el.set_attribute("data-h", hash);
                                 }
-                                if value
+                                let hidden = value
                                     .get("hidden")
                                     .and_then(|v| v.as_bool())
-                                    .unwrap_or(false)
-                                {
-                                    let _ = el.set_attribute("hidden", "");
-                                } else {
-                                    let _ = el.remove_attribute("hidden");
-                                }
+                                    .unwrap_or(false);
+                                set_asks_visible(&doc, !hidden);
+                                sync_ask_chrome(&doc);
                                 if let Some(m) = messages {
                                     if was_following {
                                         pin_bottom(&m);

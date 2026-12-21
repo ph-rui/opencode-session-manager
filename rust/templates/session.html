@@ -21,7 +21,7 @@
 <tbody>
 {% for r in list_rows %}
 <tr{% if r.current %} class="current"{% endif %} data-id="{{ r.id }}" data-title="{{ r.title }}" data-dir="{{ r.directory }}" data-pinned="{% if r.pinned %}1{% else %}0{% endif %}" data-archived="{% if r.archived %}1{% else %}0{% endif %}">
-<td class="title"><a class="row-link" href="/s/{{ r.id }}{{ list_suffix }}"><div class="tmain">{{ r.title }}{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
+<td class="title"><a class="row-link" href="/s/{{ r.id }}{{ list_suffix }}"><div class="tmain"><span class="ttitle">{{ r.title }}</span>{% if r.retry %}<span class="runmark retry" title="重试中">◌ 重试中</span>{% else if r.running %}<span class="runmark" title="运行中">● 运行中</span>{% endif %}</div><div class="tdir">{{ r.directory }}</div></a></td>
 <td class="upd">{{ r.updated }}</td>
 <td class="tok">{{ r.tokens }}</td>
 </tr>
@@ -42,6 +42,7 @@
 <div class="chat-titleline">
 <a class="chip back" href="{{ all_href }}">‹ 会话</a>
 <h1>{{ title }}</h1>
+<span id="headAsk" class="ask-badge head-ask" title="有待处理问询"{% if asks_count == 0 %} hidden{% endif %}>⚑ {{ asks_count }}</span>
 {% if !footer_ctx_compact.is_empty() %}<span class="chat-ctx" title="{{ footer_ctx_title }}">{{ footer_ctx_compact }}</span>{% endif %}
 <span class="state {{ state_class }}" id="stateBadge">{{ state_text }}</span>
 <details class="info"{% if info_open %} open{% endif %}>
@@ -137,7 +138,12 @@
 <a class="jump" href="#latest">跳到最新 ↓</a>
 <div id="latest"></div>
 </div>
+<div id="asksWrap" class="asks-wrap"{% if asks_hidden %} hidden{% endif %}>
+<div class="asks-bar" id="asksBar" title="上下拖动调整高度">
+<span class="asks-drag" aria-hidden="true"></span><span class="asks-bar-text" id="asksBarText">待回答 {{ asks_count }} 项</span><button type="button" class="asks-min" id="asksMin" title="最小化问询" aria-label="最小化问询" aria-expanded="true" aria-controls="asks">▾ 最小化</button>
+</div>
 <div id="asks" class="asks" data-h="{{ asks_hash }}"{% if asks_hidden %} hidden{% endif %}>{% include "asks_inner.html" %}</div>
+</div>
 {% include "inbox.html" %}
 <div class="chat-composer{% if composer_hidden %} collapsed{% endif %}" id="composer">
 <div id="cmds" class="cmdpop" role="listbox" aria-label="命令" hidden></div>

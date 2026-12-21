@@ -228,10 +228,24 @@ a {
 }
 
 .tmain {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.tmain .ttitle {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+}
+
+.tmain .runmark,
+.tmain .ask-badge {
+  flex: none;
+  margin-left: 0;
 }
 
 .tdir {
@@ -1355,6 +1369,11 @@ td.ops form {
   color: #b8860b;
   font-size: 11px;
   white-space: nowrap;
+}
+
+.ask-badge.head-ask {
+  flex: none;
+  margin-left: 0;
 }
 
 .empty {
@@ -2866,17 +2885,99 @@ form.stack textarea {
 
 /* ---------- 问询卡片（表单与权限应答） ---------- */
 
+.asks-wrap {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+
+.asks-wrap[hidden] {
+  display: none;
+}
+
+.asks-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.asks-drag {
+  flex: none;
+  width: 26px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.asks-bar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asks-min {
+  flex: none;
+  min-height: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.asks-min:hover {
+  border-color: var(--accent);
+}
+
+.asks-wrap.minimized .asks {
+  display: none;
+}
+
+body.asks-resizing,
+body.asks-resizing * {
+  cursor: ns-resize !important;
+  user-select: none !important;
+}
+
 .asks {
   flex: none;
   max-height: 46vh;
   overflow-y: auto;
   padding: 0 12px;
-  border-top: 1px solid var(--line);
-  background: var(--card);
+}
+
+.asks-wrap.sized .asks {
+  max-height: 72vh;
 }
 
 .asks[hidden] {
   display: none;
+}
+
+@media (pointer: coarse) {
+  .asks-bar {
+    height: 38px;
+  }
+  .asks-min {
+    min-height: 32px;
+    padding: 3px 10px;
+    font-size: 13px;
+  }
 }
 
 .asks .ask {

@@ -614,6 +614,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('首页右栏是未选择会话空态', home.raw.includes('>未选择会话</h1>') && home.raw.includes('从左侧选择一个会话'));
     ckTrue('首页列表只有三列', home.raw.includes('>标题</th>') && home.raw.includes('>更新</th>') && home.raw.includes('>Tokens</th>') && !home.raw.includes('>模型</th>') && !home.raw.includes('>操作</th>'));
     ckTrue('首页标题固定为面板名', home.raw.includes('<title>OpenCode 会话管理器</title>'));
+    ckTrue('列表行标题包在省略容器内', home.raw.includes('<div class="tmain"><span class="ttitle">Alpha 会话</span>'));
     ckTrue('首页列表不含行内操作（进会话页处理）', !home.raw.includes('action="/s/ses_a1/archive"') && !home.raw.includes('action="/s/ses_a1/pin"') && !home.raw.includes('href="/s/ses_a1/delete"'));
     ckTrue('列表显示置顶徽标', home.raw.includes('badge pin') && home.raw.includes('置顶'));
     ckTrue('置顶会话排在前面', home.raw.indexOf('Beta 会话') < home.raw.indexOf('Alpha 会话'));
@@ -735,6 +736,22 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页内联待答表单', session.raw.includes('class="ask ask-form"') && session.raw.includes('确认目录') && session.raw.includes('name="formID" value="frm_1"'));
     ckTrue('会话页表单回会话页', session.raw.includes('name="next" value="/s/ses_a1"'));
     ckTrue('会话页内联权限请求', session.raw.includes('class="ask ask-perm"') && session.raw.includes('name="requestID" value="per_1"'));
+    ckTrue('会话页问询容器带拖动条与最小化按钮',
+      session.raw.includes('<div id="asksWrap" class="asks-wrap">') &&
+      session.raw.includes('<div class="asks-bar" id="asksBar" title="上下拖动调整高度">') &&
+      session.raw.includes('<button type="button" class="asks-min" id="asksMin"') &&
+      session.raw.includes('>待回答 2 项</span>'));
+    ckTrue('会话页标题行显示待答问询数',
+      session.raw.includes('<span id="headAsk" class="ask-badge head-ask" title="有待处理问询">⚑ 2</span>'));
+    const noAskSession = await request(port, 'GET', '/s/ses_b1');
+    ck('无问询会话页 200', noAskSession.status, 200);
+    ckTrue('无问询会话隐藏标题行徽标与问询容器',
+      noAskSession.raw.includes('<span id="headAsk" class="ask-badge head-ask" title="有待处理问询" hidden>⚑ 0</span>') &&
+      /<div id="asksWrap" class="asks-wrap" hidden>/.test(noAskSession.raw) &&
+      /<div id="asks" class="asks" data-h="[0-9a-f]+" hidden>/.test(noAskSession.raw));
+    const noAskAsks = await request(port, 'GET', '/s/ses_b1/asks?h=stale');
+    ck('无问询片段标隐藏', JSON.parse(noAskAsks.raw).hidden, true);
+    ck('无问询片段为空', JSON.parse(noAskAsks.raw).html.trim(), '');
     ckTrue('会话页有图片预览框', session.raw.includes('id="dlgImage"') && session.raw.includes('id="imgView"') && session.raw.includes('id="imgViewClose"'));
     ckTrue('代码块带语言名与复制按钮',
       session.raw.includes('<div class="codeblock"><div class="cbhead"><span class="cblang">sh</span>') &&
@@ -803,6 +820,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell side-open"') && session.raw.includes('class="side"'));
     ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
     ckTrue('左栏当前会话高亮', /<tr class="current"[^>]*data-id="ses_a1"/.test(session.raw) && session.raw.includes('class="tmain"'));
+    ckTrue('会话页左栏行标题包在省略容器内', session.raw.includes('<div class="tmain"><span class="ttitle">Alpha 会话</span>'));
     ckTrue('会话页筛选提交回会话页', session.raw.includes('class="topbar-form"') && session.raw.includes('action="/s/ses_a1"'));
     ckTrue('会话页不再有左栏筛选', !session.raw.includes('class="side-filters"'));
     ckTrue('会话页有 TUI 命令', session.raw.includes('opencode --session ses_a1') && session.raw.includes('/proj/a') && session.raw.includes('在 TUI 打开'));

@@ -157,9 +157,14 @@ ${SIDE_ROWS}
 <div class="rz" id="resizer-mid"></div>
 <section class="chat" id="chatpane">
 <nav id="sessionTabs" aria-label="最近打开的会话"><div id="tabStrip"><div class="tab active" data-id="ses_test"><a class="tabmain" href="/s/ses_test" title="会话页交互夹具" aria-current="page"><span class="tabtitle">会话页交互夹具</span></a><button type="button" class="tabx" title="关闭标签页" aria-label="关闭标签页">×</button></div></div></nav>
+<header class="chat-head"><div class="chat-titleline"><h1>会话页交互夹具</h1><span id="headAsk" class="ask-badge head-ask" title="有待处理问询">⚑ 1</span></div></header>
 <div class="chat-body" id="messages"><div id="msgList"><div class="filler">消息正文</div><article class="msg user" id="msg_u1" data-h="u1" data-created="1700000000000"><div class="content">第一条用户消息</div></article><article class="msg user" id="msg_u2" data-h="u2" data-created="1700000060000"><div class="content">第二条用户消息</div></article><article class="msg assistant" id="msg_keep" data-h="keep" data-created="1700000120000">保持不变<img class="att-img" id="att_img" data-img-id="msg_keep:0" alt="截图.png" src="data:image/png;base64,iVBORw0KGgo="></article><article class="msg assistant live" id="msg_tool3" data-h="live" data-created="1700000130000"><div class="toolrow" data-tool-id="call_t3"><span class="tmark">$</span><span class="tname">ls</span></div></article><article class="msg assistant live" id="msg_tool4" data-h="live" data-created="1700000140000"></article><article class="msg assistant live" id="msg_reason2" data-h="live" data-created="1700000150000"><details class="reasoning" open><summary><span class="rWord">Thinking</span></summary><div class="content">运行中的思考</div></details></article><article class="msg assistant" id="msg_reason" data-h="reason" data-created="1700000160000"><details class="reasoning"><summary><span class="rWord rDone">Thought</span></summary></details></article><article class="msg assistant" id="msg_old" data-h="old" data-created="1700000170000">旧消息</article><article class="msg assistant" id="msg_code" data-h="code" data-created="1700000180000"><div class="content"><div class="codeblock"><div class="cbhead"><span class="cblang">sh</span><button type="button" class="cbcopy" title="复制代码" aria-label="复制代码">复制</button></div><pre><code class="language-sh">ls -l
 </code></pre></div></div></article></div><a class="jump" href="#latest" hidden>跳到最新</a><div id="latest"></div></div>
 <a class="jump" href="#latest" hidden>跳到最新</a>
+<div id="asksWrap" class="asks-wrap">
+<div class="asks-bar" id="asksBar" title="上下拖动调整高度">
+<span class="asks-drag" aria-hidden="true"></span><span class="asks-bar-text" id="asksBarText">待回答 1 项</span><button type="button" class="asks-min" id="asksMin" title="最小化问询" aria-label="最小化问询" aria-expanded="true" aria-controls="asks">▾ 最小化</button>
+</div>
 <div id="asks" class="asks" data-h="ask-1">
 <div class="ask ask-form">
 <div class="ask-head"><span class="ask-icon">❓</span>Questions</div>
@@ -183,6 +188,7 @@ ${SIDE_ROWS}
 <button type="submit" name="action" value="cancel" class="ask-cancel danger">取消</button>
 </div>
 </form>
+</div>
 </div>
 </div>
 <div id="inbox"><details class="ibdock" data-def="0">
@@ -737,7 +743,9 @@ function serveFixture() {
         return ok('application/json; charset=utf-8', JSON.stringify({ trimReady }));
       }
       if (url.pathname === '/debug/asks') {
-        if (url.searchParams.get('on') === '1') {
+        if (url.searchParams.get('empty') === '1') {
+          asksPayload = { h: 'ask-0', hidden: true, html: '' };
+        } else if (url.searchParams.get('on') === '1') {
           const options = [
             '按 1920×384 @50fps 改（推荐）',
             '先 1920×384，再切 1936×1552',
@@ -745,20 +753,21 @@ function serveFixture() {
           ];
           const text = url.searchParams.get('text') || '';
           const checked = Number(url.searchParams.get('i') || 0);
-          const radios = options.map((v, i) =>
-            '<label class="opt"><input type="radio" name="f_q0" value="' + esc(v) + '"' +
-            (i === checked ? ' checked' : '') +
-            '><span class="opt-body"><span class="opt-label">' + esc(v) + '</span></span></label>').join('');
-          asksPayload = {
-            h: 'ask-2',
-            hidden: false,
-            html: '<div class="ask ask-form"><div class="ask-head"><span class="ask-icon">❓</span>Questions</div>' +
+          const count = Math.max(1, Math.min(3, Number(url.searchParams.get('n') || 1)));
+          const cards = Array.from({ length: count }, (_, idx) => {
+            const key = 'f_q' + idx;
+            const radios = options.map((v, i) =>
+              '<label class="opt"><input type="radio" name="' + key + '" value="' + esc(v) + '"' +
+              (i === checked ? ' checked' : '') +
+              '><span class="opt-body"><span class="opt-label">' + esc(v) + '</span></span></label>').join('');
+            return '<div class="ask ask-form"><div class="ask-head"><span class="ask-icon">❓</span>Questions</div>' +
               '<form method="post" action="/s/ses_test/form"><div class="ask-body">' +
               '<div class="ask-field" data-idx="0"><div class="fld-title">目标分辨率</div>' +
               '<div class="opts">' + radios + '</div>' +
-              '<input class="custom" type="text" name="f_q0" value="' + esc(text) + '"></div>' +
-              '</div></form></div>',
-          };
+              '<input class="custom" type="text" name="' + key + '" value="' + esc(text) + '"></div>' +
+              '</div></form></div>';
+          }).join('');
+          asksPayload = { h: 'ask-2', hidden: false, html: cards };
         } else {
           asksPayload = null;
         }
@@ -3386,6 +3395,105 @@ async function startChrome() {
       checked: 0, inactive: true, name: null, title: '已选中上面的选项，这里填的字不会提交', text: '别人填的',
     });
     await evalv(`fetch('/debug/asks?on=0').then(() => true)`);
+
+    /* 11b3. 问询框：标题行徽标与计数条同步，卡片可上下拖动高度、可最小化 */
+    await evalv(`(() => { localStorage.removeItem('ocs.asksH'); localStorage.removeItem('ocs.asksMin'); return true; })()`);
+    await open(base + '/s/ses_test');
+    ck('标题行显示待答问询数', await evalv(`(() => { const el = document.getElementById('headAsk'); return el && !el.hidden ? el.textContent.trim() : null; })()`), '⚑ 1');
+    ck('控制条显示问询数', await evalv(`document.getElementById('asksBarText').textContent`), '待回答 1 项');
+    ck('控制条在轮询替换范围之外', await evalv(`(() => {
+      const w = document.getElementById('asksWrap');
+      const bar = document.getElementById('asksBar');
+      return bar.parentElement === w && document.getElementById('asks').parentElement === w;
+    })()`), true);
+    const askHeight = () => evalv(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
+    const dragBefore = await askHeight();
+    await evalv(`(() => {
+      const bar = document.getElementById('asksBar');
+      const r = bar.getBoundingClientRect();
+      const x = r.left + 20;
+      const y = r.top + r.height / 2;
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 11 }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 80, pointerId: 11 }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 80, pointerId: 11 }));
+      return true;
+    })()`);
+    const dragAfter = await askHeight();
+    ckTrue('向上拖动控制条问询框变高', dragAfter >= dragBefore + 60, dragBefore + ' -> ' + dragAfter);
+    ck('拖动后高度写入 localStorage', await evalv(`Number(localStorage.getItem('ocs.asksH'))`), dragAfter);
+    ckTrue('拖动后放开最大高度上限', await evalv(`document.getElementById('asksWrap').classList.contains('sized')`));
+    await evalv(`(() => {
+      const bar = document.getElementById('asksBar');
+      const r = bar.getBoundingClientRect();
+      const x = r.left + 20;
+      const y = r.top + r.height / 2;
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 12 }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y + 4000, pointerId: 12 }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y + 4000, pointerId: 12 }));
+      return true;
+    })()`);
+    ck('向下拖过头被最小高度兜住', await askHeight(), 96);
+    // 恢复到刚才记录的高度，后续最小化/重开都按这个值核对。
+    await evalv(`(() => {
+      const bar = document.getElementById('asksBar');
+      const r = bar.getBoundingClientRect();
+      const x = r.left + 20;
+      const y = r.top + r.height / 2;
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 13 }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 100, pointerId: 13 }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 100, pointerId: 13 }));
+      return true;
+    })()`);
+    const savedHeight = await askHeight();
+    ckTrue('再拖回后高度回到范围内', savedHeight > 96 && savedHeight < 432, savedHeight);
+
+    await evalv(`document.getElementById('asksMin').click()`);
+    ck('最小化后容器带 minimized 类', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
+    ck('最小化后卡片收起', await evalv(`getComputedStyle(document.getElementById('asks')).display`), 'none');
+    ck('最小化后按钮改为展开', await evalv(`document.getElementById('asksMin').textContent.trim()`), '▴ 展开');
+    ck('最小化后 aria-expanded 为 false', await evalv(`document.getElementById('asksMin').getAttribute('aria-expanded')`), 'false');
+    ck('最小化后仍显示计数条', await evalv(`(() => {
+      const r = document.getElementById('asksBar').getBoundingClientRect();
+      return r.height > 0 ? document.getElementById('asksBarText').textContent : null;
+    })()`), '待回答 1 项');
+    ck('最小化状态写入 localStorage', await evalv(`localStorage.getItem('ocs.asksMin')`), '1');
+
+    // 轮询整段替换卡片内容：计数变为 2，控制条与最小化/高度状态都不丢。
+    await evalv(`fetch('/debug/asks?on=1&n=2&i=1&text=轮询后').then(() => true)`);
+    ckTrue('轮询后计数条更新为 2 项', await waitFor(`document.getElementById('asksBarText').textContent === '待回答 2 项'`, 6000));
+    ck('轮询后标题行徽标计数更新', await evalv(`document.getElementById('headAsk').textContent.trim()`), '⚑ 2');
+    ck('轮询替换不改变最小化状态', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
+    ck('轮询替换后卡片仍收起', await evalv(`getComputedStyle(document.getElementById('asks')).display`), 'none');
+    ck('轮询替换后控制条仍在', await evalv(`document.getElementById('asksBar').parentElement === document.getElementById('asksWrap') && document.getElementById('asksMin').textContent.trim() === '▴ 展开'`), true);
+    ck('轮询替换后保留上次高度', await evalv(`document.getElementById('asks').style.height`), savedHeight + 'px');
+
+    await evalv(`document.getElementById('asksMin').click()`);
+    ck('展开后卡片恢复显示', await evalv(`getComputedStyle(document.getElementById('asks')).display !== 'none'`), true);
+    ck('展开后按钮改回最小化', await evalv(`document.getElementById('asksMin').textContent.trim()`), '▾ 最小化');
+    ck('展开后 aria-expanded 为 true', await evalv(`document.getElementById('asksMin').getAttribute('aria-expanded')`), 'true');
+    ck('展开状态写入 localStorage', await evalv(`localStorage.getItem('ocs.asksMin')`), '0');
+    ck('展开后沿用拖动后的高度', await askHeight(), savedHeight);
+
+    // 最小化后重开，状态与高度从 localStorage 恢复。
+    await evalv(`document.getElementById('asksMin').click()`);
+    await open(base + '/s/ses_test');
+    ck('重开后保持最小化', await evalv(`document.getElementById('asksWrap').classList.contains('minimized')`), true);
+    ck('重开后按钮为展开', await evalv(`document.getElementById('asksMin').textContent.trim()`), '▴ 展开');
+    ck('重开后高度沿用上次值', await evalv(`document.getElementById('asks').style.height`), savedHeight + 'px');
+    ck('重开后标题行仍有徽标', await evalv(`document.getElementById('headAsk').textContent.trim()`), '⚑ 1');
+
+    // 问询清空后徽标与整块容器一起隐藏，再次出现时恢复。
+    await evalv(`fetch('/debug/asks?empty=1').then(() => true)`);
+    ckTrue('问询清空后隐藏标题行徽标', await waitFor(`(() => { const el = document.getElementById('headAsk'); return !!el && el.hidden; })()`, 6000));
+    ckTrue('问询清空后隐藏控制条与卡片', await evalv(`document.getElementById('asksWrap').hidden && document.getElementById('asks').hidden`));
+    await evalv(`fetch('/debug/asks?on=1&n=1').then(() => true)`);
+    ckTrue('问询重新出现后徽标恢复', await waitFor(`(() => {
+      const el = document.getElementById('headAsk');
+      return !!el && !el.hidden && el.textContent.trim() === '⚑ 1';
+    })()`, 6000));
+    ckTrue('问询重新出现后容器恢复', await evalv(`!document.getElementById('asksWrap').hidden && !document.getElementById('asks').hidden`));
+    await evalv(`fetch('/debug/asks?on=0').then(() => true)`);
+    await evalv(`(() => { localStorage.removeItem('ocs.asksH'); localStorage.removeItem('ocs.asksMin'); return true; })()`);
 
     /* 11c. 工具参数流式行：上游建出 tool part 之前也要先显示「Writing command…」 */
     await open(base + '/?live=1');

@@ -45,6 +45,7 @@ pub struct SessionPage {
     pub perms: Vec<PermissionView>,
     pub asks_hash: String,
     pub asks_hidden: bool,
+    pub asks_count: usize,
     pub inbox_items: Vec<InboxItem>,
     pub inbox_count: usize,
     pub inbox_next: String,
@@ -325,6 +326,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
     let perms = permissions_from(perms_raw);
     let asks_hash = asks_hash(forms_raw, perms_raw);
     let asks_hidden = forms.is_empty() && perms.is_empty();
+    let asks_count = forms.len() + perms.len();
     let active_data = active_value.as_ref().ok().and_then(|v| v.get("data"));
     let active_state = |sid: &str| {
         active_data
@@ -689,6 +691,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
         perms,
         asks_hash,
         asks_hidden,
+        asks_count,
         inbox_items: inbox_view.inbox_items,
         inbox_count: inbox_view.inbox_count,
         inbox_next: inbox_view.inbox_next,

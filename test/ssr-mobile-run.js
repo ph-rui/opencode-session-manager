@@ -25,6 +25,7 @@ const BIN = process.env.OCS_SERVER_BIN || path.join(ROOT, 'rust', 'target', 'deb
 const CHROME = process.env.CHROME_BIN || path.join(
   os.homedir(), '.cache/ms-playwright/chromium-1134/chrome-linux/chrome');
 const SID = 'ses_mobile01';
+const SID_ASK = 'ses_mobileask01';
 
 let pass = 0;
 let fail = 0;
@@ -90,6 +91,17 @@ const SESSION = {
   cost: 0,
 };
 
+// 带一个待答问询和超长标题的会话：验证手机端标题行徽标与问询框控制条。
+const SESSION_ASK = Object.assign({}, SESSION, {
+  id: SID_ASK,
+  title: '长标题用于验证手机端待答问询徽标不会被截断也不会随左栏一起隐藏'.repeat(3),
+  time: Object.assign({}, SESSION.time, {
+    created: 1699999000000,
+    updated: 1699999000000,
+    idle: 1699999000000,
+  }),
+});
+
 function startUpstream() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
@@ -99,7 +111,7 @@ function startUpstream() {
       };
       const u = req.url.split('?')[0];
       if (u === '/api/session/active') return j(200, { data: {} });
-      if (u === '/api/session') return j(200, { location: { directory: '/tmp' }, data: [SESSION] });
+      if (u === '/api/session') return j(200, { location: { directory: '/tmp' }, data: [SESSION, SESSION_ASK] });
       if (u === '/api/model') return j(200, { data: [{ providerID: 'p', modelID: 'm1', name: 'M1', limit: { context: 100000 } }] });
       if (u === '/api/agent') return j(200, { data: [{ id: 'build', name: 'Build' }] });
       if (u === '/api/skill') return j(200, { data: [] });
@@ -107,6 +119,16 @@ function startUpstream() {
       if (u === '/api/event') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         res.write(': ok\n\n');
+        // 待答问询事件：让列表/左栏行按 SSE 增量画出 ⚑ 徽标（与真实上游同协议）。
+        const askTimer = setTimeout(() => {
+          try {
+            res.write('data: ' + JSON.stringify({
+              type: 'form.created',
+              data: { sessionID: SID_ASK, form: { id: 'frm_m', sessionID: SID_ASK } },
+            }) + '\n\n');
+          } catch (_) { /* 连接已关闭 */ }
+        }, 400);
+        res.on('close', () => clearTimeout(askTimer));
         return; // 保持连接；事件轮询兜底即可
       }
       if (u.startsWith('/api/session/' + SID + '/message')) {
@@ -165,6 +187,18 @@ function startUpstream() {
       if (u === '/api/session/' + SID + '/diff') {
         return j(200, { data: [{ file: 'a.txt', status: 'modified', additions: 1, deletions: 1, patch: '@@ -1 +1 @@\n-old\n+new\n' }] });
       }
+      if (u === '/api/session/' + SID_ASK) return j(200, { data: SESSION_ASK });
+      if (u === '/api/session/' + SID_ASK + '/form') {
+        return j(200, { data: [{ id: 'frm_m', sessionID: SID_ASK, title: '确认尺寸', fields: [
+          { key: 'q0', type: 'string', title: '目标分辨率', default: '1920×384' },
+        ] }] });
+      }
+      if (u === '/api/session/' + SID_ASK + '/message') {
+        return j(200, { data: [
+          { type: 'user', role: 'user', id: 'msg_ask_u1', text: '确认分辨率', time: { created: 1699999001000 } },
+        ] });
+      }
+      if (u.startsWith('/api/session/' + SID_ASK)) return j(200, { data: [] }); // permission / inbox
       if (u === '/api/session/' + SID) return j(200, { data: SESSION });
       if (u.startsWith('/api/session/' + SID)) return j(200, { data: [] }); // form / permission / inbox
       j(404, { error: 'not found' });
@@ -403,6 +437,69 @@ const BASE = `({
       return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
     })()`);
     ck('竖屏变更页自动用统一视图', dpageM, { u: 'table', sp: 'none' });
+
+    /* ---------- 手机竖屏：待答问询徽标与问询框控制条 ---------- */
+    await cdp.send('Page.navigate', { url: base + '/s/' + SID_ASK });
+    await sleep(2500);
+    const askM = await ev(`(() => {
+      const side = document.querySelector('.side');
+      const head = document.getElementById('headAsk');
+      const wrap = document.getElementById('asksWrap');
+      const bar = document.getElementById('asksBar');
+      const btn = document.getElementById('asksMin');
+      const hr = head ? head.getBoundingClientRect() : null;
+      const br = bar ? bar.getBoundingClientRect() : null;
+      const qr = btn ? btn.getBoundingClientRect() : null;
+      return {
+        vw: innerWidth,
+        sw: document.documentElement.scrollWidth,
+        sideDisp: side ? getComputedStyle(side).display : null,
+        headHidden: head ? head.hasAttribute('hidden') : null,
+        headText: head ? head.textContent.trim() : null,
+        headDisp: head ? getComputedStyle(head).display : null,
+        headW: hr ? Math.round(hr.width) : 0,
+        headRight: hr ? Math.round(hr.right) : 0,
+        wrapHidden: wrap ? wrap.hidden : null,
+        barText: document.getElementById('asksBarText') ? document.getElementById('asksBarText').textContent : null,
+        barH: br ? Math.round(br.height) : 0,
+        barTouch: bar ? getComputedStyle(bar).touchAction : null,
+        btnText: btn ? btn.textContent.trim() : null,
+        btnH: qr ? Math.round(qr.height) : 0,
+        asksDisp: getComputedStyle(document.getElementById('asks')).display,
+      };
+    })()`);
+    ck('竖屏隐藏左栏', askM.sideDisp, 'none');
+    ckTrue('竖屏标题行显示待答问询徽标', askM.headHidden === false && askM.headDisp !== 'none' && askM.headText === '⚑ 1', JSON.stringify(askM));
+    ckTrue('竖屏徽标落在视口内', askM.headW > 0 && askM.headRight <= askM.vw + 2, JSON.stringify(askM));
+    ck('竖屏显示问询控制条', askM.barText, '待回答 1 项');
+    ckTrue('竖屏控制条支持触屏拖动', askM.barTouch === 'none', askM.barTouch);
+    ckTrue('竖屏控制条与按钮是触屏尺寸', askM.barH >= 34 && askM.btnH >= 30, askM.barH + ' / ' + askM.btnH);
+    ck('竖屏问询卡片默认展开', askM.asksDisp, 'block');
+    ckTrue('竖屏问询页无横向溢出', askM.sw <= askM.vw + 2);
+    await ev(`document.getElementById('asksMin').click()`);
+    await sleep(150);
+    ck('竖屏点最小化收起卡片', await ev(`getComputedStyle(document.getElementById('asks')).display`), 'none');
+    ck('竖屏最小化后控制条仍在', await ev(`document.getElementById('asksBarText').textContent`), '待回答 1 项');
+    ck('竖屏最小化后标题徽标仍在', await ev(`(() => { const h = document.getElementById('headAsk'); return h && !h.hasAttribute('hidden') ? h.textContent.trim() : null; })()`), '⚑ 1');
+    await ev(`document.getElementById('asksMin').click()`);
+    await sleep(150);
+    ckTrue('竖屏点展开恢复卡片', await ev(`getComputedStyle(document.getElementById('asks')).display !== 'none'`));
+    const askH0 = await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
+    await ev(`(() => {
+      const bar = document.getElementById('asksBar');
+      const r = bar.getBoundingClientRect();
+      const x = r.left + 24;
+      const y = r.top + r.height / 2;
+      bar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 21 }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: x, clientY: y - 60, pointerId: 21 }));
+      bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y - 60, pointerId: 21 }));
+      return true;
+    })()`);
+    await sleep(150);
+    const askH1 = await ev(`Math.round(document.getElementById('asks').getBoundingClientRect().height)`);
+    ckTrue('竖屏拖动控制条调整问询框高度', askH1 >= askH0 + 40, askH0 + ' -> ' + askH1);
+    ckTrue('竖屏调整高度后仍无横向溢出', (await ev('document.documentElement.scrollWidth')) <= (await ev('innerWidth')) + 2);
+    await ev(`localStorage.removeItem('ocs.asksH'); localStorage.removeItem('ocs.asksMin'); true`);
     cdp.close();
 
     /* ---------- 手机横屏 894x393（高度断点） ---------- */
@@ -485,6 +582,38 @@ const BASE = `({
       return { u: u ? getComputedStyle(u).display : null, sp: sp ? getComputedStyle(sp).display : null };
     })()`);
     ck('桌面变更页自动用并排视图', dpageD, { u: 'none', sp: 'table' });
+
+    /* 桌面超长标题行：徽标在标题省略号之后仍完整可见 */
+    await cdpD.send('Page.navigate', { url: base + '/s/' + SID_ASK });
+    await sleep(2500);
+    const askD = await evD(`(() => {
+      const row = document.querySelector('tr[data-id="${SID_ASK}"]');
+      const tmain = row && row.querySelector('.tmain');
+      const title = row && row.querySelector('.ttitle');
+      const badge = row && row.querySelector('.ask-badge');
+      const cell = row && row.querySelector('td.title');
+      const head = document.getElementById('headAsk');
+      const rect = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), left: Math.round(r.left), right: Math.round(r.right) }; };
+      return {
+        sideDisp: getComputedStyle(document.querySelector('.side')).display,
+        flex: tmain ? getComputedStyle(tmain).display : null,
+        ellipsis: title ? getComputedStyle(title).textOverflow : null,
+        titleRect: rect(title),
+        badgeText: badge ? badge.textContent.trim() : null,
+        badgeRect: rect(badge),
+        cellRect: rect(cell),
+        headHidden: head ? head.hasAttribute('hidden') : null,
+        headText: head ? head.textContent.trim() : null,
+      };
+    })()`);
+    ckTrue('桌面左栏可见', askD.sideDisp !== 'none');
+    ck('桌面左栏行使用弹性标题布局', askD.flex, 'flex');
+    ck('桌面长标题用省略号收尾', askD.ellipsis, 'ellipsis');
+    ckTrue('长标题行的问询徽标仍完整可见',
+      askD.badgeText === '⚑ 1' && askD.badgeRect && askD.badgeRect.w > 0 &&
+      askD.badgeRect.right <= askD.cellRect.right + 1, JSON.stringify(askD));
+    ckTrue('长标题在徽标左侧截断', askD.titleRect && askD.badgeRect && askD.titleRect.right <= askD.badgeRect.left + 1, JSON.stringify(askD));
+    ckTrue('桌面标题行也显示问询徽标', askD.headHidden === false && askD.headText === '⚑ 1', JSON.stringify(askD));
     cdpD.close();
   } finally {
     proc.child.kill();
