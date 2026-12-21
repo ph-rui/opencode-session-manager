@@ -349,7 +349,7 @@ cargo test                                          # 157 项纯逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 559 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 597 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 622 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -373,7 +373,9 @@ SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询
 页内导航(新建、切换会话、时间线定位、子会话、
 父会话)、技能插入与技能 chip、导出弹窗(Markdown / JSON)。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
-与「关闭其他标签」;删除会话后回列表页时,标签栏与 `localStorage` 都不再留这个会话。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
+与「关闭其他标签」,以及改名/移动的提示与提交字段、复制会话 ID/复制转录写入剪贴板、
+归档与取消归档、分叉等待提示与留在原页刷新、删除确认框取消不提交;删除会话后回列表页时,
+标签栏与 `localStorage` 都不再留这个会话。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`
 的历史长度、前进后退、带参数刷新、标签是链接、切会话保留布局与筛选。发送另有一组断言:
 按下后输入框立即清空、待发送气泡与按钮状态、成功提示与按钮恢复、失败后正文与草稿回填、
 连按只提交一次;草稿用例还覆盖「成功参数消费一次后切走再回来仍保留新草稿」。

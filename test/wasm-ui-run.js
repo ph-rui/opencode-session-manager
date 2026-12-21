@@ -450,6 +450,8 @@ function serveFixture() {
   let dlgFailCreate = false;
   // 导出弹窗请求记录：格式、查询参数与是否真的走到下载接口。
   let exportRequests = [];
+  // 行菜单「复制转录」的导出请求记录。
+  let transcriptRequests = [];
   // 删除会话确认弹窗：每次提交记一条，用来断言「取消不发、确认只发一次」。
   let deleteRequests = [];
   // 带 ?ok= 的列表页载入次数：删除后的 303 应恰好落到一次成功提示。
@@ -904,6 +906,9 @@ function serveFixture() {
       if (url.pathname === '/debug/export' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(exportRequests));
       }
+      if (url.pathname === '/debug/transcript' && req.method === 'GET') {
+        return ok('application/json; charset=utf-8', JSON.stringify(transcriptRequests));
+      }
       if (url.pathname === '/api/session' && url.searchParams.get('parentID') === 'ses_test') {
         return ok('application/json; charset=utf-8', JSON.stringify({
           data: [{
@@ -923,6 +928,10 @@ function serveFixture() {
       if (url.pathname === '/s/ses_test/export.md') {
         exportRequests.push({ format: 'md', query: url.search });
         return ok('text/markdown; charset=utf-8', '# 会话导出\n\n正文');
+      }
+      if (url.pathname === '/s/ses_1/export.md') {
+        transcriptRequests.push({ path: url.pathname, query: url.search });
+        return ok('text/markdown; charset=utf-8', '# 会话导出\n\n转录正文');
       }
       if (url.pathname === '/s/ses_test/export.json') {
         exportRequests.push({ format: 'json', query: url.search });
@@ -1753,6 +1762,10 @@ async function startChrome() {
     ck('会话页动作留在当前会话', await evalv(`location.pathname`), '/s/ses_2');
     ck('会话页动作不新增历史条目', await evalv(`history.length`), sessionHist);
     ckTrue('会话页动作提示参数用完即清', !(await evalv(`location.search.includes('ok=')`)));
+    const pinActs = await evalv(`fetch('/debug/actions').then((r) => r.json())`);
+    const pinReq = pinActs.filter((a) => a.path === '/s/ses_1/pin').pop();
+    ckTrue('会话页置顶提交动作带 CSRF',
+      !!pinReq && pinReq.type.startsWith('application/x-www-form-urlencoded') && pinReq.body.includes('csrf=test-csrf'));
 
     // 行菜单「分叉」：浏览器直接请求上游接口，等待期间提示，完成后留在当前页刷新并提示。
     await evalv(`fetch('/debug/fork?reset=1&delay=800&fail=0').then((r) => r.json())`);
@@ -1783,6 +1796,114 @@ async function startChrome() {
     ckTrue('行菜单分叉失败提示原因', await waitFor(`document.querySelector('#toast') && document.querySelector('#toast').textContent === '分叉失败：上游繁忙'`, 3000));
     ck('行菜单分叉失败留在当前会话', await evalv(`location.pathname`), '/s/ses_2');
     await evalv(`fetch('/debug/fork?reset=1&delay=0&fail=0').then((r) => r.json())`);
+
+    /* 8c2. 行菜单其余动作：复制会话 ID、复制转录、改名、移动、归档、删除弹窗 */
+    const actsBase = (await evalv(`fetch('/debug/actions').then((r) => r.json())`)).length;
+    const menuActs = async () => (await evalv(`fetch('/debug/actions').then((r) => r.json())`)).slice(actsBase);
+    const menuClick = (id, act) => evalv(`(() => {
+      const row = document.querySelector('tr[data-id="${id}"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="${act}"]').click();
+    })()`);
+    const settleAction = () => sleep(1400);
+
+    await evalv(`(() => {
+      window.__copied = null;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } },
+      });
+    })()`);
+    await menuClick('ses_1', 'copyid');
+    await sleep(250);
+    ck('行菜单复制会话 ID 写入剪贴板', await evalv(`window.__copied`), 'ses_1');
+    ck('行菜单复制会话 ID 提示', await evalv(`document.getElementById('toast').textContent`), '已复制到剪贴板');
+
+    const txBefore = (await evalv(`fetch('/debug/transcript').then((r) => r.json())`)).length;
+    await menuClick('ses_1', 'transcript');
+    ckTrue('行菜单复制转录请求导出接口', await waitFor(`fetch('/debug/transcript').then((r) => r.json()).then((a) => a.length > ${txBefore})`, 3000));
+    ckTrue('行菜单复制转录写入剪贴板', await waitFor(`window.__copied === ${JSON.stringify('# 会话导出\n\n转录正文')}`, 3000));
+    const txReq = await evalv(`fetch('/debug/transcript').then((r) => r.json())`);
+    const txLast = txReq[txReq.length - 1];
+    ck('复制转录请求该会话', txLast && txLast.path, '/s/ses_1/export.md');
+    ck('复制转录默认隐去思考与工具', txLast && txLast.query, '?thinking=hide&tools=hide');
+    ck('复制转录成功提示', await evalv(`document.getElementById('toast').textContent`), '已复制到剪贴板');
+
+    await evalv(`window.prompt = () => null`);
+    await menuClick('ses_1', 'rename');
+    await sleep(300);
+    ck('改名取消不发请求', (await menuActs()).filter((a) => a.path === '/s/ses_1/rename').length, 0);
+
+    await evalv(`window.prompt = () => '   '`);
+    await menuClick('ses_1', 'rename');
+    await sleep(300);
+    ck('改名空白标题不发请求', (await menuActs()).filter((a) => a.path === '/s/ses_1/rename').length, 0);
+
+    await evalv(`(() => {
+      window.__renamePrompt = null;
+      window.prompt = (msg, def) => { window.__renamePrompt = { msg, def }; return ' 改名后的标题 '; };
+    })()`);
+    await menuClick('ses_1', 'rename');
+    await sleep(400);
+    const renameReq = (await menuActs()).filter((a) => a.path === '/s/ses_1/rename').pop();
+    ck('改名弹层带提示与当前标题', await evalv(`window.__renamePrompt && window.__renamePrompt.msg + '|' + window.__renamePrompt.def`), '新的标题|切换目标会话 1');
+    ck('改名提交标题与 CSRF', renameReq
+      ? new URLSearchParams(renameReq.body).get('title') + '|' + new URLSearchParams(renameReq.body).get('csrf')
+      : 'none', '改名后的标题|test-csrf');
+    await settleAction();
+
+    await evalv(`window.prompt = () => 'relative/dir'`);
+    await menuClick('ses_1', 'move');
+    await sleep(300);
+    ck('移动拒绝相对路径', await evalv(`document.getElementById('toast').textContent`), '目标目录必须是绝对路径');
+    ck('移动相对路径不发请求', (await menuActs()).filter((a) => a.path === '/s/ses_1/move').length, 0);
+
+    await evalv(`(() => {
+      window.__movePrompt = null;
+      window.prompt = (msg, def) => { window.__movePrompt = { msg, def }; return ' /tmp/moved '; };
+    })()`);
+    await menuClick('ses_1', 'move');
+    await sleep(400);
+    const moveReq = (await menuActs()).filter((a) => a.path === '/s/ses_1/move').pop();
+    ck('移动弹层带当前目录', await evalv(`window.__movePrompt && window.__movePrompt.def`), '/tmp/proj1');
+    ck('移动提交目标目录与 CSRF', moveReq
+      ? new URLSearchParams(moveReq.body).get('directory') + '|' + new URLSearchParams(moveReq.body).get('csrf')
+      : 'none', '/tmp/moved|test-csrf');
+    await settleAction();
+
+    await evalv(`(() => {
+      window.__confirmCalled = 0;
+      window.confirm = () => { window.__confirmCalled++; return false; };
+    })()`);
+    await menuClick('ses_1', 'archive');
+    await sleep(400);
+    ck('取消归档不弹确认', await evalv(`window.__confirmCalled`), 0);
+    const unarchiveReq = (await menuActs()).filter((a) => a.path === '/s/ses_1/unarchive').pop();
+    ck('已归档行提交取消归档', !!unarchiveReq && unarchiveReq.body.includes('csrf=test-csrf'), true);
+    await settleAction();
+
+    await evalv(`(() => {
+      window.__archiveConfirm = null;
+      window.confirm = (msg) => { window.__archiveConfirm = msg; return true; };
+    })()`);
+    await menuClick('ses_2', 'archive');
+    await sleep(400);
+    ck('归档弹确认说明', await evalv(`window.__archiveConfirm`), '归档后该会话默认从列表隐藏(仅本面板记录,OpenCode 本身不感知)。继续?');
+    const archiveReq = (await menuActs()).filter((a) => a.path === '/s/ses_2/archive').pop();
+    ck('未归档行确认后提交归档', !!archiveReq && archiveReq.body.includes('csrf=test-csrf'), true);
+    await settleAction();
+
+    const delBefore = await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.count)`);
+    await menuClick('ses_1', 'del');
+    await sleep(150);
+    ck('会话页行菜单删除打开确认框', await evalv(`document.getElementById('dlgDelete').open`), true);
+    ck('会话页删除确认框带行标题', await evalv(`document.getElementById('dlgDeleteText').textContent`), '即将删除「切换目标会话 1」。会话与消息会从 OpenCode 中移除，不能恢复。');
+    await evalv(`document.querySelector('#dlgDelete [data-close]').click()`);
+    await sleep(150);
+    ck('会话页删除取消关闭弹窗', await evalv(`document.getElementById('dlgDelete').open`), false);
+    ck('会话页删除取消不发请求', await evalv(`fetch('/debug/deletes').then((r) => r.json()).then((v) => v.count)`), delBefore);
+    ck('会话页删除取消不前跳', await evalv(`location.pathname`), '/s/ses_2');
 
     /* 8d. 真实鼠标拖动标签（回归：<a> 的原生拖链接不能抢走 pointer） */
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_a\t甲\nses_b\t乙')})`);
