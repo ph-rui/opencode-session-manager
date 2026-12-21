@@ -3,6 +3,8 @@
 //! 全部走表单 POST，先校验同源与 CSRF，再以服务端身份调用上游。结果用 303 重定向
 //! 回会话页（删除回列表），`ok` / `err` 查询参数由页面顶部提示。
 
+use std::time::Duration;
+
 use askama::Template;
 use axum::body::{to_bytes, Body};
 use axum::http::header::LOCATION;
@@ -21,6 +23,8 @@ const BODY_LIMIT: usize = 64 * 1024;
 const FLASH_MAX: usize = 300;
 const TITLE_MAX: usize = 200;
 const DIR_MAX: usize = 4096;
+/// 分叉在上游会复制整段会话历史，大会话可能耗时数十秒到数分钟。
+const FORK_TIMEOUT: Duration = Duration::from_secs(300);
 
 const ACTIONS: &[&str] = &[
     "interrupt",
@@ -268,9 +272,15 @@ async fn run(
             } else {
                 return Err("分叉位置不合法".to_string());
             };
-            let value = post(state, &format!("/api/session/{id}/fork"), Some(body))
-                .await
-                .map_err(|e| format!("分叉失败：{e}"))?;
+            let value = client::send_json_with_timeout(
+                state,
+                reqwest::Method::POST,
+                &format!("/api/session/{id}/fork"),
+                Some(body),
+                FORK_TIMEOUT,
+            )
+            .await
+            .map_err(|e| format!("分叉失败：{e}"))?;
             let new_id = value
                 .get("data")
                 .and_then(|d| d.get("id"))

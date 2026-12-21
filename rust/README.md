@@ -124,9 +124,11 @@ Enter/Tab 选中、Esc 只关面板不中断。服务端命令走本站 `/s/{id}
 切智能体,`End` 在页面焦点下跳回最新,`/help` 打开键位说明。
 
 `/fork` 先列出「完整会话」与当前页的用户消息(新→旧),选中后把 `before` 随分叉请求发给
-上游;`/models` 先选模型,模型带推理档位时再选一档,最后一次性提交;`/agents` 从工具栏
-下拉里选智能体;`/exploration` 在折叠与逐条显示之间切换,偏好记在 cookie `ocs_explore`
-(缺省折叠),增量轮询按 `ex` 沿用同一偏好。
+上游,完成后打开新会话;分叉请求由浏览器直接 POST `/api/session/{id}/fork`,经代理转发,
+不受服务端动作默认的 10 秒上游超时限制,等待期间提示「正在分叉…」。`/models` 先选模型,
+模型带推理档位时再选一档,最后一次性提交;`/agents` 从工具栏下拉里选智能体;
+`/exploration` 在折叠与逐条显示之间切换,偏好记在 cookie `ocs_explore`(缺省折叠),
+增量轮询按 `ex` 沿用同一偏好。
 
 视图与浮层状态写进查询参数，刷新、复制链接、收藏都还原到同一视图。列表页用
 `q`、`dir`、`project`、`order`、`archived`、`cursor` 与 `filters`；会话页沿用这组筛选
@@ -248,7 +250,10 @@ custom)以最后动的一侧为准:点选项后自填框里的字保留、置灰
 (`draggable="false"`、`dragstart` 阻止默认、CSS `-webkit-user-drag: none`),否则浏览器
 会先启动拖链接。标签右键菜单为「关闭此标签 / 关闭其他标签」,仅剩一个标签时后者置灰。
 会话行右键菜单为「打开 / 改名 / 移动 / 分叉 / 置顶 / 复制会话 ID / 复制转录 / 归档 /
-删除」,置顶与归档按当前状态切换文案;动作复用页面已有的 POST 端点,改名与移动用
+删除」,置顶与归档按当前状态切换文案;行菜单「分叉」与 JS 版一致,直接请求上游接口,
+等待期间提示「正在分叉…」,完成后留在当前页刷新列表或左栏并提示「已从末尾分叉会话」;
+服务端 `/s/{id}/fork` 留给无脚本表单,上游超时单独放宽到 300 秒(分叉需复制整段历史,
+大会话可能耗时数十秒以上);其余动作复用页面已有的 POST 端点,改名与移动用
 `prompt()` 取值,删除弹出页内确认框(文案带会话标题),确认后提交同一个 POST 并
 回到列表;脚本缺失时链接仍指向 `/s/{id}/delete` 确认页。两个菜单在光标处展开并夹回视口,
 点菜单外或按 Esc 收起。
@@ -342,9 +347,9 @@ systemctl --user restart opencode-session-manager.service
 cargo test                                          # 157 项纯逻辑单测
 (cd wasm && cargo test)                             # 16 项交互逻辑单测
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 0
-OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 556 / 0
+OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 559 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 58 / 0(窄屏/触控)
-node ../test/wasm-ui-run.js                         # 578 / 0(无头 Chromium)
+node ../test/wasm-ui-run.js                         # 597 / 0(无头 Chromium)
 OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 40 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
@@ -363,8 +368,9 @@ OCS_PORT=49451 bash ../test/e2e-stream.sh           # 4 / 0,1 跳过
 SSE 文本/思考增量写入、对账替换后保留已流出的正文、轮询换消息、对账补进来的旧消息按时间插回原位、
 隐藏后回到前台立即对账、状态条实时刷新
 (health 文案与事件流断开文案)、代码块复制按钮(剪贴板、按钮反馈、toast)、更新前确认
-与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层、探索组开关(写 cookie 后同文档
-换页)、带附件的服务端命令(multipart)、页内导航(新建、切换会话、时间线定位、子会话、
+与原地进度及 What's new 弹窗、模型/智能体/分叉选择弹层(分叉等待提示、留在原页刷新或
+打开新会话)、探索组开关(写 cookie 后同文档换页)、带附件的服务端命令(multipart)、
+页内导航(新建、切换会话、时间线定位、子会话、
 父会话)、技能插入与技能 chip、导出弹窗(Markdown / JSON)。标签排序用 CDP
 发送真实鼠标事件,覆盖 `<a>` 原生拖链接;右键菜单断言展开项、置顶/归档文案、菜单外关闭
 与「关闭其他标签」;删除会话后回列表页时,标签栏与 `localStorage` 都不再留这个会话。地址栏状态另有一组断言:点击后参数变化、`pushState`/`replaceState`

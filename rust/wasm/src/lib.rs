@@ -113,6 +113,8 @@ thread_local! {
     static PICK_MODEL: RefCell<String> = RefCell::new(String::new());
     /// 同文档换页后要补的一条提示（探索组开关用）。
     static PENDING_TOAST: RefCell<Option<(String, String)>> = RefCell::new(None);
+    /// 提示条的隐藏代次：旧提示的延时隐藏不能把新提示（如长时间分叉的等待提示）藏掉。
+    static TOAST_GEN: Cell<u32> = Cell::new(0);
 }
 
 #[derive(Clone)]
@@ -1908,6 +1910,130 @@ fn run_action(
     });
 }
 
+/// 浏览器直接请求上游分叉接口（经代理，无服务端动作 `UPSTREAM_TIMEOUT` 的 10 秒限制）。
+/// 上游要复制整段会话历史，大会话可能等待数十秒到数分钟；返回新会话 ID 与标题（若有）。
+async fn fork_request(
+    win: &Window,
+    id: &str,
+    before: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    let body = if before.is_empty() {
+        "{}".to_string()
+    } else {
+        serde_json::json!({ "before": before }).to_string()
+    };
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&JsValue::from_str(&body));
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    let headers = web_sys::Headers::new().map_err(|_| "网络错误".to_string())?;
+    headers
+        .set("content-type", "application/json")
+        .map_err(|_| "网络错误".to_string())?;
+    init.set_headers(&headers);
+    let url = format!("/api/session/{id}/fork");
+    let req = web_sys::Request::new_with_str_and_init(&url, &init)
+        .map_err(|_| "网络错误".to_string())?;
+    let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
+        .await
+        .map_err(|_| "网络错误".to_string())?;
+    let resp: web_sys::Response = value.dyn_into().map_err(|_| "网络错误".to_string())?;
+    let status = resp.status();
+    let text = wasm_bindgen_futures::JsFuture::from(
+        resp.text().map_err(|_| "读取响应失败".to_string())?,
+    )
+    .await
+    .map_err(|_| "读取响应失败".to_string())?
+    .as_string()
+    .ok_or_else(|| "读取响应失败".to_string())?;
+    let json = serde_json::from_str::<serde_json::Value>(&text).ok();
+    if !resp.ok() {
+        let message = json
+            .as_ref()
+            .and_then(|v| {
+                v.get("message")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| v.get("error").and_then(|x| x.as_str()))
+                    .or_else(|| {
+                        v.get("data")
+                            .and_then(|d| d.get("message"))
+                            .and_then(|x| x.as_str())
+                    })
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(message);
+    }
+    let json = json.ok_or_else(|| "响应不是合法 JSON".to_string())?;
+    let made = json.get("data").filter(|v| v.is_object()).unwrap_or(&json);
+    let info = made.get("info").filter(|v| v.is_object()).unwrap_or(made);
+    let made_id = info
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let made_title = info
+        .get("title")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    Ok((made_id, made_title))
+}
+
+/// 分叉成功后留在原页刷新：会话页重绘当前会话与左栏，列表页原位刷新左栏。
+fn refresh_after_fork(win: &Window, doc: &Document, message: &str) {
+    if doc.get_element_by_id("chat-shell").is_some() {
+        PENDING_TOAST.with(|t| *t.borrow_mut() = Some((message.to_string(), "ok".to_string())));
+        refresh_page(win, doc);
+        return;
+    }
+    show_toast(win, doc, message, "ok");
+    if let Some(form) = doc
+        .query_selector(".topbar-form")
+        .ok()
+        .flatten()
+        .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
+    {
+        refresh_list_in_place(win, doc, &form, false);
+    } else {
+        let _ = win.location().reload();
+    }
+}
+
+/// 分叉：与 JS 版 `forkSession(sid, before, open)` 对齐。
+/// 行菜单只刷新列表/左栏并提示；`/fork` 弹层成功后才打开新会话。
+fn fork_session(win: &Window, doc: &Document, id: &str, before: &str, open: bool) {
+    if id.is_empty() {
+        return;
+    }
+    let win = win.clone();
+    let doc = doc.clone();
+    let id = id.to_string();
+    let before = before.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        show_busy_toast(&doc, "正在分叉…");
+        match fork_request(&win, &id, &before).await {
+            Err(reason) => show_toast(&win, &doc, &format!("分叉失败：{reason}"), "bad"),
+            Ok((new_id, title)) if open => {
+                if let Some(new_id) = new_id {
+                    let message = match title {
+                        Some(title) => format!("已分叉会话：{title}"),
+                        None => "已分叉会话".to_string(),
+                    };
+                    let href = merge_layout(
+                        &win,
+                        &format!("/s/{new_id}?ok={}", encode_component(&message)),
+                    );
+                    navigate_to(&win, &doc, &href);
+                } else {
+                    refresh_after_fork(&win, &doc, "已分叉会话，列表已刷新");
+                }
+            }
+            Ok(_) => refresh_after_fork(&win, &doc, "已从末尾分叉会话"),
+        }
+    });
+}
+
 fn copy_transcript(win: &Window, doc: &Document, id: &str) {
     let win = win.clone();
     let doc = doc.clone();
@@ -2109,7 +2235,7 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     }
                     run_action(&win, &doc, &id, "move", vec![("directory", value)], false);
                 }
-                "fork" => run_action(&win, &doc, &id, "fork", Vec::new(), true),
+                "fork" => fork_session(&win, &doc, &id, "", false),
                 "pin" => run_action(&win, &doc, &id, "pin", back, false),
                 "archive" => {
                     let archived = row.get_attribute("data-archived").as_deref() == Some("1");
@@ -5497,7 +5623,7 @@ fn pick_accept(win: &Window, doc: &Document) {
         }
         "fork" => {
             pick_close(doc);
-            submit_fork(doc, &item.key);
+            fork_session(win, doc, &current_session(doc), &item.key, true);
         }
         "session" | "subagent" => {
             pick_close(doc);
@@ -5542,30 +5668,6 @@ fn apply_model_selection(win: &Window, doc: &Document, model: &str, variant: &st
         .and_then(|el| el.dyn_into::<HtmlFormElement>().ok())
     {
         apply_control(win, doc, &form, model_message(doc));
-    }
-}
-
-fn submit_fork(doc: &Document, before: &str) {
-    let Some(form) = doc
-        .query_selector("form[action$=\"/fork\"]")
-        .ok()
-        .flatten()
-    else {
-        return;
-    };
-    if let Ok(Some(old)) = form.query_selector("input[name=\"before\"]") {
-        old.remove();
-    }
-    if !before.is_empty() {
-        if let Ok(input) = doc.create_element("input") {
-            let _ = input.set_attribute("type", "hidden");
-            let _ = input.set_attribute("name", "before");
-            let _ = input.set_attribute("value", before);
-            let _ = form.append_child(&input);
-        }
-    }
-    if let Some(form) = form.dyn_ref::<HtmlFormElement>() {
-        let _ = form.request_submit();
     }
 }
 
@@ -7218,9 +7320,20 @@ fn setup_toast(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
+fn toast_tick() -> u32 {
+    TOAST_GEN.with(|g| {
+        let next = g.get() + 1;
+        g.set(next);
+        next
+    })
+}
+
 fn hide_toast_later(win: &Window, toast: Element) -> Result<(), JsValue> {
+    let gen = toast_tick();
     timeout_once(win, 2600, move || {
-        let _ = toast.set_attribute("hidden", "");
+        if TOAST_GEN.with(|g| g.get()) == gen {
+            let _ = toast.set_attribute("hidden", "");
+        }
     });
     Ok(())
 }
@@ -7236,6 +7349,19 @@ fn show_toast(win: &Window, doc: &Document, text: &str, kind: &str) {
     node.set_text_content(Some(text));
     let _ = toast.remove_attribute("hidden");
     let _ = hide_toast_later(win, toast);
+}
+
+/// 等待中的提示：停掉 CSS 退场动画并保持显示，直到被结果提示替换。
+fn show_busy_toast(doc: &Document, text: &str) {
+    let Some(toast) = doc.get_element_by_id("toast") else {
+        return;
+    };
+    let _ = toast.set_class_name("warn busy");
+    let _ = toast.set_attribute("role", "status");
+    let node: &web_sys::Node = toast.unchecked_ref();
+    node.set_text_content(Some(text));
+    let _ = toast.remove_attribute("hidden");
+    let _ = toast_tick();
 }
 
 /* ---------------- 会话页轮询：状态、进度条与消息重绘 ---------------- */

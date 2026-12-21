@@ -226,7 +226,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, forkDelay: 0, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
       { file: '/proj/.wt/a/src/a.txt', status: 'modified', additions: 2, deletions: 1 },
       { file: '/proj/.wt/a/new.txt', status: 'added', additions: 5, deletions: 0 },
     ], inbox: [
@@ -271,7 +271,11 @@ function startUpstream() {
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/revert/stage') { send(200, {}); return; }
         if (req.method === 'DELETE' && u.pathname === '/api/session/ses_a1/revert') { send(204); return; }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/move') { send(204); return; }
-        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/fork') { send(200, { data: { id: 'ses_fork1' } }); return; }
+        if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/fork') {
+          if (state.forkDelay > 0) setTimeout(() => send(200, { data: { id: 'ses_fork1' } }), state.forkDelay);
+          else send(200, { data: { id: 'ses_fork1' } });
+          return;
+        }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/prompt') {
           if (state.prompt409) send(409, { error: 'busy' });
           else send(200, { data: {} });
@@ -1024,6 +1028,16 @@ async function waitReady(port, proc, timeoutMs) {
     const forkBefore = await act('/s/ses_a1/fork', { before: 'msg_u' });
     ck('按消息分叉 303', forkBefore.status, 303);
     ck('按消息分叉带 before', JSON.parse(upstream.state.lastRequest.body).before, 'msg_u');
+
+    // 大会话在上游复制历史可能远超默认 10 秒写超时：服务端分叉动作单独放宽。
+    upstream.state.forkDelay = 10500;
+    const slowForkStart = Date.now();
+    const slowFork = await act('/s/ses_a1/fork');
+    const slowForkMs = Date.now() - slowForkStart;
+    upstream.state.forkDelay = 0;
+    ck('慢分叉 303', slowFork.status, 303);
+    ckTrue('慢分叉耗时超过默认写超时', slowForkMs >= 10000);
+    ckTrue('慢分叉跳到新会话', slowFork.headers.location.startsWith('/s/ses_fork1?ok='));
 
     upstream.state.lastRequest = null;
     const badFork = await act('/s/ses_a1/fork', { before: 'https://evil.example/x' });

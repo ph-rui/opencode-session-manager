@@ -123,7 +123,7 @@ pub async fn get_json(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<Value, UpstreamError> {
-    send_with_retry(state, reqwest::Method::GET, path, query, None).await
+    send_with_retry(state, reqwest::Method::GET, path, query, None, UPSTREAM_TIMEOUT).await
 }
 
 /// 列表类接口的一次取样结果。
@@ -190,7 +190,19 @@ pub async fn send_json(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, UpstreamError> {
-    send_with_retry(state, method, path, &[], body.as_ref()).await
+    send_with_retry(state, method, path, &[], body.as_ref(), UPSTREAM_TIMEOUT).await
+}
+
+/// 与 `send_json` 相同，但使用调用方指定的上游超时。
+/// 分叉要复制整段会话历史，大会话耗时可能远超默认的 10 秒。
+pub async fn send_json_with_timeout(
+    state: &AppState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    timeout: Duration,
+) -> Result<Value, UpstreamError> {
+    send_with_retry(state, method, path, &[], body.as_ref(), timeout).await
 }
 
 async fn send_with_retry(
@@ -199,6 +211,7 @@ async fn send_with_retry(
     path: &str,
     query: &[(&str, &str)],
     body: Option<&Value>,
+    timeout: Duration,
 ) -> Result<Value, UpstreamError> {
     let (base, password) = target(state, false).await?;
     let query_owned: Vec<(&str, &str)> = query.to_vec();
@@ -210,7 +223,7 @@ async fn send_with_retry(
         path,
         &query_owned,
         body,
-        UPSTREAM_TIMEOUT,
+        timeout,
     )
     .await
     {
@@ -226,7 +239,7 @@ async fn send_with_retry(
                 path,
                 &query_owned,
                 body,
-                UPSTREAM_TIMEOUT,
+                timeout,
             )
             .await
         }

@@ -425,6 +425,10 @@ function serveFixture() {
   // 服务端命令执行的请求体：用来断言走的是 JSON 命令通道。
   let cmdRequests = [];
   let actionRequests = [];
+  // 分叉夹具：行菜单与 /fork 弹层直接请求上游接口，记录请求体并按需延迟/报错。
+  let forkRequests = [];
+  let forkDelay = 0;
+  let forkFail = false;
   let partialRequests = [];
   // 列表页实时刷新夹具：只有带 live=1 打开列表时才在事件流里补一条会话更新。
   let listLive = false;
@@ -617,6 +621,32 @@ function serveFixture() {
       if (url.pathname === '/debug/deletes' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify({ count: deleteRequests.length, last: deleteRequests[deleteRequests.length - 1] || null, okLoads }));
       }
+      if (req.method === 'POST' && /^\/api\/session\/ses_(test|1|2)\/fork$/.test(url.pathname)) {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          forkRequests.push({ path: url.pathname, body, type: req.headers['content-type'] || '' });
+          const reply = () => {
+            if (forkFail) {
+              res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+              res.end(JSON.stringify({ error: '上游繁忙' }));
+              return;
+            }
+            ok('application/json; charset=utf-8', JSON.stringify({
+              data: { id: 'ses_forked', info: { id: 'ses_forked', title: '已分叉会话', parentID: null } },
+            }));
+          };
+          if (forkDelay > 0) setTimeout(reply, forkDelay);
+          else reply();
+        });
+        return;
+      }
+      if (url.pathname === '/debug/fork' && req.method === 'GET') {
+        if (url.searchParams.has('reset')) forkRequests = [];
+        if (url.searchParams.has('delay')) forkDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('fail')) forkFail = url.searchParams.get('fail') === '1';
+        return ok('application/json; charset=utf-8', JSON.stringify({ requests: forkRequests, delay: forkDelay, fail: forkFail }));
+      }
       if (req.method === 'POST' && /^\/s\/ses_(test|1|2)\/(pin|archive|unarchive|fork|rename|move|undo|redo)$/.test(url.pathname)) {
         let body = '';
         req.on('data', (c) => (body += c));
@@ -641,7 +671,7 @@ function serveFixture() {
         res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
         return res.end('<!doctype html><html><head><title>会话不存在</title></head><body><h1>会话不存在</h1></body></html>');
       }
-      if (/^\/s\/ses_(test|1|2|3|4|a|b|c)$/.test(url.pathname)) {
+      if (/^\/s\/ses_(test|1|2|3|4|forked|a|b|c)$/.test(url.pathname)) {
         // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
         // 只让真正的整页导航重置队列；后台预热标签页是 fetch，不能把夹具状态清掉。
@@ -652,7 +682,7 @@ function serveFixture() {
           html = html
             .replace(/data-session-id="ses_test"/g, `data-session-id="${sid}"`)
             .replace(/data-id="ses_test"/g, `data-id="${sid}"`)
-            .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : '第二个会话')
+            .replace('会话页交互夹具', sid === 'ses_1' ? '切换目标会话' : sid === 'ses_forked' ? '分叉会话' : '第二个会话')
             .replace('消息正文', sid === 'ses_1' ? '目标会话正文' : '第二个会话正文');
         }
         if (String(req.headers.cookie || '').includes('ocs_explore=0')) {
@@ -1724,6 +1754,36 @@ async function startChrome() {
     ck('会话页动作不新增历史条目', await evalv(`history.length`), sessionHist);
     ckTrue('会话页动作提示参数用完即清', !(await evalv(`location.search.includes('ok=')`)));
 
+    // 行菜单「分叉」：浏览器直接请求上游接口，等待期间提示，完成后留在当前页刷新并提示。
+    await evalv(`fetch('/debug/fork?reset=1&delay=800&fail=0').then((r) => r.json())`);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="fork"]').click();
+    })()`);
+    await sleep(200);
+    ck('行菜单分叉显示等待提示', await evalv(`document.querySelector('#toast').textContent`), '正在分叉…');
+    ck('行菜单分叉等待提示保持显示', await evalv(`!document.querySelector('#toast').hidden && document.querySelector('#toast').classList.contains('warn') && document.querySelector('#toast').classList.contains('busy')`), true);
+    const rowForkReq = await evalv(`fetch('/debug/fork').then((r) => r.json())`);
+    ck('行菜单分叉直接请求上游接口', rowForkReq.requests[0] && rowForkReq.requests[0].path, '/api/session/ses_1/fork');
+    ck('行菜单整段分叉请求体', rowForkReq.requests[0] && rowForkReq.requests[0].body, '{}');
+    ckTrue('行菜单分叉完成后提示已分叉', await waitFor(`document.querySelector('#toast') && document.querySelector('#toast').textContent === '已从末尾分叉会话'`, 5000));
+    ck('行菜单分叉后留在当前会话', await evalv(`location.pathname`), '/s/ses_2');
+    ck('行菜单分叉后刷新当前会话', await evalv(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id`), 'ses_2');
+
+    // 上游报错时提示原因，不离开当前会话。
+    await evalv(`fetch('/debug/fork?reset=1&delay=0&fail=1').then((r) => r.json())`);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_1"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="fork"]').click();
+    })()`);
+    ckTrue('行菜单分叉失败提示原因', await waitFor(`document.querySelector('#toast') && document.querySelector('#toast').textContent === '分叉失败：上游繁忙'`, 3000));
+    ck('行菜单分叉失败留在当前会话', await evalv(`location.pathname`), '/s/ses_2');
+    await evalv(`fetch('/debug/fork?reset=1&delay=0&fail=0').then((r) => r.json())`);
+
     /* 8d. 真实鼠标拖动标签（回归：<a> 的原生拖链接不能抢走 pointer） */
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_a\t甲\nses_b\t乙')})`);
     await open(base + '/s/ses_test');
@@ -1799,6 +1859,23 @@ async function startChrome() {
       return !window.__confirmCalled;
     })()`));
     await evalv(`window.confirm = () => true`);
+
+    // 列表页行菜单「分叉」：留在列表原位刷新左栏并提示。
+    await open(base + '/list?q=abc');
+    await evalv(`fetch('/debug/fork?reset=1&delay=0&fail=0').then((r) => r.json())`);
+    await evalv(`(() => {
+      const row = document.querySelector('tr[data-id="ses_test"]');
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8, button: 2 }));
+      document.querySelector('#rowMenu [data-act="fork"]').click();
+    })()`);
+    ckTrue('列表页分叉后提示已分叉', await waitFor(`document.querySelector('#toast') && document.querySelector('#toast').textContent === '已从末尾分叉会话'`, 3000));
+    await sleep(400);
+    const listForkReq = await evalv(`fetch('/debug/fork').then((r) => r.json())`);
+    ck('列表页分叉直接请求上游接口', listForkReq.requests[0] && listForkReq.requests[0].path, '/api/session/ses_test/fork');
+    ck('列表页分叉后原位刷新左栏', await evalv(`document.querySelector('aside.home-side').dataset.probe || ''`), '1');
+    ck('列表页分叉后保留筛选', await evalv(`new URLSearchParams(location.search).get('q')`), 'abc');
+    ck('列表页分叉后留在列表', await evalv(`location.pathname`), '/list');
 
     await open(base + '/list?q=abc');
     const listTabMenu = await evalv(`(() => {
@@ -2676,7 +2753,7 @@ async function startChrome() {
     ck('智能体选择提交', agentPick.path, '/agent');
     ck('选中的智能体', new URLSearchParams(agentPick.body).get('agent'), 'plan');
 
-    await evalv(`window.__forkBefore = 'unset'; document.addEventListener('submit', (e) => { if (e.target && e.target.id === 'forkForm') { e.preventDefault(); window.__forkBefore = new FormData(e.target).get('before'); } }, true)`);
+    await evalv(`fetch('/debug/fork?reset=1&delay=900&fail=0').then((r) => r.json())`);
     await typeIn('/fork', 5);
     await evalv(`document.querySelector('#input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
     await sleep(120);
@@ -2685,9 +2762,16 @@ async function startChrome() {
     await evalv(`(() => { const f = document.querySelector('#pickFilter'); f.value = '第二条'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     ck('分叉弹层可按消息内容过滤', (await pickList()).length, 1);
     await evalv(`document.querySelector('#pickFilter').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
-    await sleep(120);
-    ck('选中消息后把分叉点放进表单', await evalv(`window.__forkBefore`), 'msg_u2');
+    await sleep(200);
     ck('分叉后关闭弹层', await evalv(`document.querySelector('#dlgPick').open`), false);
+    ck('按消息分叉显示等待提示', await evalv(`document.querySelector('#toast').textContent`), '正在分叉…');
+    const pickForkReq = await evalv(`fetch('/debug/fork').then((r) => r.json())`);
+    ck('按消息分叉直接请求上游接口', pickForkReq.requests[0] && pickForkReq.requests[0].path, '/api/session/ses_test/fork');
+    ck('选中消息后把分叉点放进请求体', pickForkReq.requests[0] && JSON.parse(pickForkReq.requests[0].body).before, 'msg_u2');
+    ckTrue('分叉完成后打开新会话', await waitFor(`location.pathname === '/s/ses_forked'`, 5000));
+    ckTrue('打开新会话后地址栏提示参数已清', await waitFor(`!location.search.includes('ok=')`, 2000));
+    ck('分叉后打开新会话页', await evalv(`document.querySelector('#ocsSession') && document.querySelector('#ocsSession').dataset.id`), 'ses_forked');
+    await evalv(`fetch('/debug/fork?reset=1&delay=0&fail=0').then((r) => r.json())`);
 
     // 探索开关换页要命中会话页路径（真实入口是 /s/{id}），夹具按 cookie 渲染偏好。
     await open(base + '/s/ses_test');
@@ -3408,7 +3492,10 @@ async function startChrome() {
           && String((e.params.entry || {}).text || '').includes('502'))
         // 8b2 故意点一个上游已删除的会话：探测请求本身就是 404。
         && !(String((e.params.entry || {}).url || '').endsWith('/s/ses_dead')
-          && String((e.params.entry || {}).text || '').includes('404'))));
+          && String((e.params.entry || {}).text || '').includes('404'))
+        // 8c 故意让分叉接口报错，验证失败提示且不离开当前会话。
+        && !(String((e.params.entry || {}).url || '').endsWith('/api/session/ses_1/fork')
+          && String((e.params.entry || {}).text || '').includes('500'))));
     ck('页面无脚本异常', errors, []);
   } finally {
     if (chrome) chrome.close();
