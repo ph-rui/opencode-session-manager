@@ -39,14 +39,37 @@ thread_local! {
     static PREFETCH: RefCell<BTreeMap<String, (f64, String)>> = RefCell::new(BTreeMap::new());
     /// 正在取的地址。同一地址的悬停与点击共用这一份请求，不重复打服务端。
     static PREFETCH_INFLIGHT: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+    /// 同时只预取一页：已有请求在飞时，先记下最后停到的目标，等它完成再取。
+    static PREFETCH_NEXT: RefCell<Option<String>> = RefCell::new(None);
     /// 摘掉一个标签的入口：标签状态由 `setup_tabs` 持有，`go()` 拿到 404 时
     /// 通过它同时改内存列表、localStorage/cookie 与标签栏 DOM。
     static TAB_EVICT: RefCell<Option<Rc<dyn Fn(&str) -> bool>>> = RefCell::new(None);
     /// 流式增量期间把「贴底」合并到下一帧：每个 token 都读一次 scrollHeight 会让整篇
     /// 长文档反复强制排版，主线程被切成碎片（与 JS 版 rAF 合并绘制的做法一致）。
     static PIN_RAF: Cell<bool> = Cell::new(false);
-    /// 这一代打开的 SSE；换会话必须关掉，否则旧会话的事件会写进新页面。
-    static SOURCES: RefCell<Vec<web_sys::EventSource>> = RefCell::new(Vec::new());
+    /// 跨标签共享的事件流：本标签 ID、广播通道、角色、主标签与连接状态。
+    static HUB_ID: RefCell<String> = RefCell::new(String::new());
+    static HUB_CHANNEL: RefCell<Option<web_sys::BroadcastChannel>> = RefCell::new(None);
+    static HUB_ROLE: Cell<u8> = Cell::new(0);
+    static HUB_LEADER_ID: RefCell<String> = RefCell::new(String::new());
+    static HUB_TERM: Cell<f64> = Cell::new(0.0);
+    static HUB_SEEN_AT: Cell<f64> = Cell::new(0.0);
+    static HUB_HEART_AT: Cell<f64> = Cell::new(0.0);
+    static HUB_OPEN: Cell<bool> = Cell::new(false);
+    /// 主标签的事件流是否处于断开重连状态（与 `HUB_OPEN` 区分开「刚启动正在连接」）。
+    static HUB_ERR: Cell<bool> = Cell::new(false);
+    static HUB_SOURCE: RefCell<Option<web_sys::EventSource>> = RefCell::new(None);
+    /// 主标签的 EventSource 回调随文档存活，关闭连接时只释放连接自身的回调。
+    static HUB_SOURCE_KEEP: RefCell<Vec<Box<dyn std::any::Any>>> = RefCell::new(Vec::new());
+    static HUB_HANDLER: RefCell<Option<Rc<dyn Fn(&str)>>> = RefCell::new(None);
+    static HUB_STATUS: RefCell<Option<Rc<dyn Fn(bool, bool)>>> = RefCell::new(None);
+    static HUB_WIRED: Cell<bool> = Cell::new(false);
+    static HUB_ELECT_HANDLE: Cell<i32> = Cell::new(0);
+    static HUB_ATTACH_SEQ: Cell<u32> = Cell::new(0);
+    /// 列表页隐藏期间漏掉的刷新，回到前台后补一次。
+    static LIST_WAKE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    /// 问询框隐藏期间不轮询，回到前台后立即对账一次。
+    static ASKS_WAKE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
     /// 换会话前左栏列表的滚动位置：新页面的左栏要从原处接着显示。
     static SIDE_TOP: Cell<f64> = Cell::new(0.0);
     /// 命令面板当前显示的命令、高亮下标、替换区间（UTF-16 偏移）与开关。
@@ -358,8 +381,480 @@ fn setup_details_url(win: &Window, doc: &Document) {
     }
 }
 
-fn track_source(src: &web_sys::EventSource) {
-    SOURCES.with(|s| s.borrow_mut().push(src.clone()));
+/* ------------------- 跨标签共享的 SSE 事件流 ------------------- */
+
+/// 多个浏览器标签页只保留一条 `/api/event`：通过 BroadcastChannel 选出一个主标签，
+/// 主标签连接事件流并把原始事件转发给其余标签；主标签关闭或失联时重新选举。
+const SSE_CHANNEL_NAME: &str = "ocs-sse";
+const SSE_ELECT_MS: i32 = 100;
+const SSE_ELECT_JITTER_MS: f64 = 80.0;
+const SSE_HEARTBEAT_MS: f64 = 1500.0;
+const SSE_LEADER_LOST_MS: f64 = 5000.0;
+const HUB_ROLE_NONE: u8 = 0;
+const HUB_ROLE_CANDIDATE: u8 = 1;
+const HUB_ROLE_LEADER: u8 = 2;
+const HUB_ROLE_FOLLOWER: u8 = 3;
+
+fn hub_role() -> u8 {
+    HUB_ROLE.with(|r| r.get())
+}
+
+fn hub_set_role(role: u8) {
+    HUB_ROLE.with(|r| r.set(role));
+}
+
+fn hub_id() -> String {
+    HUB_ID.with(|s| s.borrow().clone())
+}
+
+fn hub_open_state() -> bool {
+    HUB_OPEN.with(|c| c.get())
+}
+
+fn hub_err_state() -> bool {
+    HUB_ERR.with(|c| c.get())
+}
+
+fn hub_post(value: &serde_json::Value) {
+    HUB_CHANNEL.with(|slot| {
+        if let Some(ch) = slot.borrow().as_ref() {
+            let _ = ch.post_message(&JsValue::from_str(&value.to_string()));
+        }
+    });
+}
+
+fn hub_notify_status(open: bool, err: bool) {
+    if !open && !err {
+        return;
+    }
+    let cb = HUB_STATUS.with(|s| s.borrow().clone());
+    if let Some(cb) = cb {
+        cb(open, err);
+    }
+}
+
+/// 把主标签的连接状态应用到本地；`force_status` 用于重连失败时的重复通知。
+fn hub_apply_remote(open: bool, err: bool, force_status: bool) {
+    let prev_open = HUB_OPEN.with(|c| c.replace(open));
+    let prev_err = HUB_ERR.with(|c| c.replace(err));
+    if open || err {
+        if force_status || prev_open != open || prev_err != err {
+            hub_notify_status(open, err);
+        }
+    }
+}
+
+fn hub_post_leader() {
+    let id = hub_id();
+    let term = HUB_TERM.with(|c| c.get());
+    let open = hub_open_state();
+    let err = hub_err_state();
+    hub_post(&serde_json::json!({
+        "t": "leader", "id": id, "term": term, "open": open, "err": err
+    }));
+}
+
+fn hub_post_state() {
+    let id = hub_id();
+    let term = HUB_TERM.with(|c| c.get());
+    let open = hub_open_state();
+    let err = hub_err_state();
+    hub_post(&serde_json::json!({
+        "t": "state", "id": id, "term": term, "open": open, "err": err
+    }));
+}
+
+fn hub_dispatch(data: &str) {
+    let handler = HUB_HANDLER.with(|h| h.borrow().clone());
+    if let Some(f) = handler {
+        f(data);
+    }
+}
+
+fn hub_clear_elect() {
+    let handle = HUB_ELECT_HANDLE.with(|c| {
+        let h = c.get();
+        c.set(0);
+        h
+    });
+    if handle != 0 {
+        if let Some(win) = web_sys::window() {
+            let _ = win.clear_timeout_with_handle(handle);
+        }
+    }
+}
+
+fn hub_close_source() {
+    let src = HUB_SOURCE.with(|s| s.borrow_mut().take());
+    if let Some(src) = src {
+        src.set_onmessage(None);
+        src.set_onopen(None);
+        src.set_onerror(None);
+        src.close();
+    }
+    HUB_SOURCE_KEEP.with(|k| k.borrow_mut().clear());
+}
+
+/// 主标签事件流连上或断开：更新本地状态、通知其它标签并驱动状态条。
+fn hub_leader_state(open: bool, err: bool) {
+    HUB_OPEN.with(|c| c.set(open));
+    HUB_ERR.with(|c| c.set(err));
+    hub_post_state();
+    hub_notify_status(open, err);
+}
+
+fn hub_open_source() {
+    if HUB_SOURCE.with(|s| s.borrow().is_some()) {
+        return;
+    }
+    let Ok(source) = web_sys::EventSource::new("/api/event") else {
+        hub_leader_state(false, true);
+        return;
+    };
+    let onopen = Closure::<dyn FnMut()>::new(move || {
+        if hub_role() != HUB_ROLE_LEADER {
+            return;
+        }
+        hub_leader_state(true, false);
+    });
+    source.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+    let onerror = Closure::<dyn FnMut()>::new(move || {
+        if hub_role() != HUB_ROLE_LEADER {
+            return;
+        }
+        hub_leader_state(false, true);
+    });
+    source.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+    let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+        move |ev: web_sys::MessageEvent| {
+            if hub_role() != HUB_ROLE_LEADER {
+                return;
+            }
+            let Ok(data) = ev.data().dyn_into::<js_sys::JsString>() else {
+                return;
+            };
+            let data = String::from(data);
+            hub_post(&serde_json::json!({"t": "event", "id": hub_id(), "data": &data}));
+            hub_dispatch(&data);
+        },
+    );
+    source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+    HUB_SOURCE_KEEP.with(|keep| {
+        let mut keep = keep.borrow_mut();
+        keep.push(Box::new(onopen));
+        keep.push(Box::new(onerror));
+        keep.push(Box::new(onmessage));
+    });
+    HUB_SOURCE.with(|s| *s.borrow_mut() = Some(source));
+}
+
+fn hub_become_leader() {
+    hub_clear_elect();
+    let now = js_sys::Date::now();
+    let old = HUB_TERM.with(|c| c.get());
+    let term = now.max(old + 1.0);
+    HUB_TERM.with(|c| c.set(term));
+    let id = hub_id();
+    HUB_LEADER_ID.with(|s| *s.borrow_mut() = id);
+    HUB_SEEN_AT.with(|c| c.set(now));
+    HUB_HEART_AT.with(|c| c.set(now));
+    HUB_OPEN.with(|c| c.set(false));
+    HUB_ERR.with(|c| c.set(false));
+    hub_set_role(HUB_ROLE_LEADER);
+    hub_post_leader();
+    hub_open_source();
+}
+
+fn hub_start_candidate() {
+    hub_clear_elect();
+    if HUB_CHANNEL.with(|c| c.borrow().is_none()) {
+        hub_become_leader();
+        return;
+    }
+    hub_set_role(HUB_ROLE_CANDIDATE);
+    HUB_LEADER_ID.with(|s| s.borrow_mut().clear());
+    HUB_SEEN_AT.with(|c| c.set(0.0));
+    let id = hub_id();
+    hub_post(&serde_json::json!({"t": "probe", "id": id}));
+    let delay = SSE_ELECT_MS + (js_sys::Math::random() * SSE_ELECT_JITTER_MS) as i32;
+    let cb = Closure::<dyn FnMut()>::once_into_js(move || {
+        HUB_ELECT_HANDLE.with(|c| c.set(0));
+        if hub_role() == HUB_ROLE_CANDIDATE {
+            hub_become_leader();
+        }
+    });
+    if let Some(win) = web_sys::window() {
+        match win.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), delay) {
+            Ok(handle) => HUB_ELECT_HANDLE.with(|c| c.set(handle)),
+            Err(_) => hub_become_leader(),
+        }
+    }
+}
+
+/// 同一任期下按标签 ID 字典序决定先后，避免两个候选同时成为主标签。
+fn hub_leader_better(from: &str, term: f64, self_id: &str, my_term: f64) -> bool {
+    if term != my_term {
+        return term > my_term;
+    }
+    from < self_id
+}
+
+fn hub_accept_leader(id: &str, term: f64) -> bool {
+    let current_term = HUB_TERM.with(|c| c.get());
+    if term > current_term {
+        return true;
+    }
+    if term < current_term {
+        return false;
+    }
+    let current = HUB_LEADER_ID.with(|s| s.borrow().clone());
+    current.is_empty() || current == id || id < current.as_str()
+}
+
+fn hub_adopt_leader(id: &str, term: f64) {
+    hub_clear_elect();
+    hub_set_role(HUB_ROLE_FOLLOWER);
+    HUB_LEADER_ID.with(|s| *s.borrow_mut() = id.to_string());
+    HUB_TERM.with(|c| c.set(c.get().max(term)));
+    HUB_SEEN_AT.with(|c| c.set(js_sys::Date::now()));
+}
+
+fn hub_step_down_to(id: &str, term: f64, open: bool, err: bool, force_status: bool) {
+    hub_close_source();
+    hub_adopt_leader(id, term);
+    hub_apply_remote(open, err, force_status);
+}
+
+fn hub_on_channel_message(ev: web_sys::MessageEvent) {
+    let Ok(raw) = ev.data().dyn_into::<js_sys::JsString>() else {
+        return;
+    };
+    let raw = String::from(raw);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let kind = value.get("t").and_then(|v| v.as_str()).unwrap_or("");
+    let from = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let self_id = hub_id();
+    if from == self_id {
+        return;
+    }
+    match kind {
+        "probe" => {
+            if from.is_empty() {
+                return;
+            }
+            match hub_role() {
+                HUB_ROLE_LEADER => hub_post_leader(),
+                HUB_ROLE_CANDIDATE if from < self_id.as_str() => {
+                    // 同时启动的多个候选者让 ID 较小的一个先成为主标签。
+                    hub_clear_elect();
+                    hub_set_role(HUB_ROLE_FOLLOWER);
+                    HUB_LEADER_ID.with(|s| *s.borrow_mut() = from.to_string());
+                    HUB_SEEN_AT.with(|c| c.set(js_sys::Date::now()));
+                }
+                _ => {}
+            }
+        }
+        "leader" | "state" => {
+            if from.is_empty() {
+                return;
+            }
+            let term = value.get("term").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let open = value.get("open").and_then(|v| v.as_bool()).unwrap_or(false);
+            let err = value.get("err").and_then(|v| v.as_bool()).unwrap_or(false);
+            let force_status = kind == "state";
+            if hub_role() == HUB_ROLE_LEADER {
+                if hub_leader_better(from, term, &self_id, HUB_TERM.with(|c| c.get())) {
+                    hub_step_down_to(from, term, open, err, force_status);
+                } else if kind == "leader" {
+                    // 对方的任期/ID 不占优：重申自己，让对端尽快退下来。
+                    hub_post_leader();
+                }
+                return;
+            }
+            if !hub_accept_leader(from, term) {
+                return;
+            }
+            hub_adopt_leader(from, term);
+            hub_apply_remote(open, err, force_status);
+        }
+        "bye" => {
+            let current = HUB_LEADER_ID.with(|s| s.borrow().clone());
+            if !from.is_empty() && current == from && hub_role() != HUB_ROLE_LEADER {
+                hub_start_candidate();
+            }
+        }
+        "event" => {
+            if hub_role() == HUB_ROLE_LEADER {
+                return;
+            }
+            if let Some(data) = value.get("data").and_then(|v| v.as_str()) {
+                hub_dispatch(data);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hub_tick(doc: &Document) {
+    let now = js_sys::Date::now();
+    match hub_role() {
+        HUB_ROLE_LEADER => {
+            let last = HUB_HEART_AT.with(|c| c.get());
+            if now - last >= SSE_HEARTBEAT_MS {
+                HUB_HEART_AT.with(|c| c.set(now));
+                hub_post_leader();
+            }
+        }
+        HUB_ROLE_FOLLOWER => {
+            let seen = HUB_SEEN_AT.with(|c| c.get());
+            if !doc.hidden() && now - seen > SSE_LEADER_LOST_MS {
+                hub_start_candidate();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 回到前台时补一次探测，避免后台定时器被降频后还按旧周期等主标签。
+fn sse_hub_on_visible(doc: &Document) {
+    if doc.hidden() {
+        return;
+    }
+    let now = js_sys::Date::now();
+    match hub_role() {
+        HUB_ROLE_LEADER => {
+            HUB_HEART_AT.with(|c| c.set(now));
+            hub_post_leader();
+        }
+        HUB_ROLE_FOLLOWER => {
+            let seen = HUB_SEEN_AT.with(|c| c.get());
+            if now - seen > SSE_LEADER_LOST_MS {
+                hub_start_candidate();
+            } else {
+                let id = hub_id();
+                hub_post(&serde_json::json!({"t": "probe", "id": id}));
+            }
+        }
+        HUB_ROLE_CANDIDATE | HUB_ROLE_NONE => hub_start_candidate(),
+        _ => {}
+    }
+}
+
+fn hub_attach(handler: Rc<dyn Fn(&str)>, status: Rc<dyn Fn(bool, bool)>) -> u32 {
+    let token = HUB_ATTACH_SEQ.with(|c| {
+        let next = c.get() + 1;
+        c.set(next);
+        next
+    });
+    HUB_HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+    HUB_STATUS.with(|s| *s.borrow_mut() = Some(status));
+    // 把当前连接状态同步给新挂载的页面（同文档切会话时状态条也是新节点）。
+    if hub_open_state() {
+        hub_notify_status(true, false);
+    } else if hub_err_state() {
+        hub_notify_status(false, true);
+    }
+    // 新标签加入或换页后，向主标签要一次当前连接状态。
+    if hub_role() == HUB_ROLE_FOLLOWER {
+        let id = hub_id();
+        hub_post(&serde_json::json!({"t": "probe", "id": id}));
+    }
+    token
+}
+
+fn hub_detach(token: u32) {
+    if HUB_ATTACH_SEQ.with(|c| c.get()) != token {
+        return;
+    }
+    HUB_HANDLER.with(|h| *h.borrow_mut() = None);
+    HUB_STATUS.with(|s| *s.borrow_mut() = None);
+}
+
+fn make_hub_status(win: &Window, doc: &Document) -> Rc<dyn Fn(bool, bool)> {
+    let win = win.clone();
+    let doc = doc.clone();
+    Rc::new(move |open: bool, err: bool| {
+        if open {
+            status_poll(&win, &doc);
+        } else if err {
+            status_set(&doc, false, "事件流断开,重连中…", None);
+        }
+    })
+}
+
+fn setup_sse_hub(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    if HUB_WIRED.replace(true) {
+        return Ok(());
+    }
+    let id = format!(
+        "{}-{}",
+        js_sys::Date::now() as u64,
+        (js_sys::Math::random() * 1_000_000_000.0) as u64
+    );
+    HUB_ID.with(|s| *s.borrow_mut() = id);
+    match web_sys::BroadcastChannel::new(SSE_CHANNEL_NAME) {
+        Ok(channel) => {
+            let onmessage = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+                hub_on_channel_message,
+            );
+            channel.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+            onmessage.forget();
+            HUB_CHANNEL.with(|s| *s.borrow_mut() = Some(channel));
+            hub_start_candidate();
+        }
+        Err(_) => {
+            // 浏览器不支持 BroadcastChannel 时退回到本标签独享连接。
+            hub_become_leader();
+        }
+    }
+    let tick = {
+        let doc = doc.clone();
+        Closure::<dyn FnMut()>::new(move || hub_tick(&doc))
+    };
+    if win
+        .set_interval_with_callback_and_timeout_and_arguments_0(
+            tick.as_ref().unchecked_ref(),
+            1000,
+        )
+        .is_ok()
+    {
+        tick.forget();
+    }
+    // 同文档切会话时 `apply_page` 会派发一个合成的 pagehide 保存滚动位置，
+    // 只有浏览器真实触发的卸载事件才退出主标签，避免把共享连接误关掉。
+    let leave = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        if !ev.is_trusted() {
+            return;
+        }
+        if hub_role() == HUB_ROLE_LEADER {
+            let id = hub_id();
+            hub_post(&serde_json::json!({"t": "bye", "id": id}));
+            hub_close_source();
+            hub_set_role(HUB_ROLE_NONE);
+        }
+    });
+    let leave: js_sys::Function = leave.into_js_value().unchecked_into();
+    win.add_event_listener_with_callback("pagehide", leave.as_ref())?;
+    win.add_event_listener_with_callback("beforeunload", leave.as_ref())?;
+    // 页面从 bfcache 恢复时不会重新执行脚本，此时原来的主标签已让位，需要重新参与选举。
+    let restore = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        if !ev.is_trusted() {
+            return;
+        }
+        if hub_role() == HUB_ROLE_NONE {
+            hub_start_candidate();
+        }
+    });
+    let restore: js_sys::Function = restore.into_js_value().unchecked_into();
+    win.add_event_listener_with_callback("pageshow", restore.as_ref())?;
+    Ok(())
+}
+
+/// 其它模块只关心当前标签是否有一条正常连接的 SSE，决定轮询间隔。
+fn sse_hub_open() -> bool {
+    hub_open_state()
 }
 
 thread_local! {
@@ -516,31 +1011,7 @@ fn setup_status(win: &Window, doc: &Document) {
     });
 }
 
-/// SSE 连接状态也驱动状态条：onopen 拉一次 health，onerror 置「重连中」。
-/// EventSource 自带自动重连，重连成功会再触发 onopen，状态随之恢复。
-fn wire_sse_status(src: &web_sys::EventSource, win: &Window, doc: &Document) {
-    let w = win.clone();
-    let d = doc.clone();
-    let onopen = Closure::<dyn FnMut()>::new(move || status_poll(&w, &d));
-    let _ = src.set_onopen(Some(onopen.as_ref().unchecked_ref()));
-    let src2 = src.clone();
-    mount_keep(move || {
-        let _ = src2.set_onopen(None);
-        drop(onopen);
-    });
-    let d2 = doc.clone();
-    let onerror = Closure::<dyn FnMut()>::new(move || {
-        status_set(&d2, false, "事件流断开,重连中…", None);
-    });
-    let _ = src.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-    let src3 = src.clone();
-    mount_keep(move || {
-        let _ = src3.set_onerror(None);
-        drop(onerror);
-    });
-}
-
-/// 换会话前收尾：停定时器、关 SSE、抬高代次。
+/// 换会话前收尾：停定时器、摘事件处理函数、抬高代次。共享 SSE 连接保留。
 ///
 /// 消息区不重新藏起来：换 body 与重新挂载在同一个任务里跑完，浏览器不会画中间态；
 /// 而恢复 `js-ready` 之前藏起来反而会在慢机器上留一帧空白。
@@ -551,11 +1022,6 @@ fn unmount(win: &Window) {
     for cleanup in mounted {
         cleanup();
     }
-    SOURCES.with(|s| {
-        for src in s.borrow_mut().drain(..) {
-            src.close();
-        }
-    });
     EPOCH.with(|c| c.set(c.get() + 1));
     // 新页面不该继承旧页面的面板与历史游标。
     CMD_OPEN.with(|c| c.set(false));
@@ -578,6 +1044,8 @@ fn unmount(win: &Window) {
     HIST_DRAFT.with(|d| d.borrow_mut().clear());
     LIVE.with(|l| *l.borrow_mut() = None);
     LIVE_WAKE.with(|l| *l.borrow_mut() = None);
+    LIST_WAKE.with(|l| *l.borrow_mut() = None);
+    ASKS_WAKE.with(|l| *l.borrow_mut() = None);
 }
 
 fn following() -> bool {
@@ -725,6 +1193,7 @@ pub fn start() -> Result<(), JsValue> {
         }
     }
     setup_visibility(&doc)?;
+    setup_sse_hub(&win, &doc)?;
     setup_mention_debounce(&win, &doc);
     // document 级委托：body 随标签切换整份替换，监听仍有效。
     setup_code_copy(&doc)?;
@@ -839,6 +1308,8 @@ fn take_prefetch(href: &str) -> Option<String> {
 }
 
 /// 标签上的指针进入/按下或键盘聚焦时先取整页，点下去就不用再等服务端渲染。
+/// 同一时间只预取一页；有请求在飞时只记下最后停到的目标，等它完成再取，
+/// 避免扫过一排标签就同时向上游发起一堆整页渲染。
 fn prefetch_page(win: &Window, href: String) {
     let now = js_sys::Date::now();
     if PREFETCH.with(|slot| {
@@ -848,12 +1319,17 @@ fn prefetch_page(win: &Window, href: String) {
     }) {
         return;
     }
-    if PREFETCH_INFLIGHT.with(|slot| slot.borrow().contains(&href)) {
+    let busy = PREFETCH_INFLIGHT.with(|slot| !slot.borrow().is_empty());
+    if busy {
+        if !PREFETCH_INFLIGHT.with(|slot| slot.borrow().contains(&href)) {
+            PREFETCH_NEXT.with(|slot| *slot.borrow_mut() = Some(href));
+        }
         return;
     }
     PREFETCH_INFLIGHT.with(|slot| {
         slot.borrow_mut().insert(href.clone());
     });
+    PREFETCH_NEXT.with(|slot| *slot.borrow_mut() = None);
     let w = win.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let fetched = fetch_get(&w, &href).await;
@@ -880,6 +1356,12 @@ fn prefetch_page(win: &Window, href: String) {
                 }
                 map.insert(href.clone(), (now, text));
             });
+        }
+        let next = PREFETCH_NEXT.with(|slot| slot.borrow_mut().take());
+        if let Some(next) = next {
+            if next != href {
+                prefetch_page(&w, next);
+            }
         }
     });
 }
@@ -965,6 +1447,8 @@ fn apply_page(win: &Window, doc: &Document, href: &str, text: &str, push: bool, 
 /// 同文档切到另一个会话：取整页 HTML，只换 body，旧内容一直留到新内容解析完。
 /// 地址在鼠标悬停时已经取过就直接用，省掉一次请求与服务端渲染。
 fn go(win: Window, doc: Document, href: String, push: bool) {
+    // 用户已经决定切走：不再接着预取之前扫过的其它标签。
+    PREFETCH_NEXT.with(|slot| *slot.borrow_mut() = None);
     let seq = NAV_SEQ.with(|s| {
         let next = s.get() + 1;
         s.set(next);
@@ -1470,49 +1954,70 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
     {
         return Ok(());
     }
-    let Ok(source) = web_sys::EventSource::new("/api/event") else {
-        return Ok(());
-    };
-    wire_sse_status(&source, win, doc);
     let timer = Rc::new(Cell::new(0i32));
-    let trigger = {
+    let schedule: Rc<dyn Fn()> = {
         let win = win.clone();
         let doc = doc.clone();
         let timer = timer.clone();
-        Closure::<dyn FnMut()>::new(move || {
-            timer.set(0);
-            let Some(form_el) = doc.query_selector(".topbar-form").ok().flatten() else {
+        Rc::new(move || {
+            if doc.hidden() {
                 return;
-            };
-            let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+            }
+            if win
+                .location()
+                .search()
+                .map(|s| s.contains("cursor="))
+                .unwrap_or(false)
+            {
                 return;
-            };
-            refresh_list_in_place(&win, &doc, &form, false);
+            }
+            let old = timer.replace(0);
+            if old != 0 {
+                win.clear_timeout_with_handle(old);
+            }
+            let w = win.clone();
+            let d = doc.clone();
+            let tm = timer.clone();
+            let cb = Closure::<dyn FnMut()>::once_into_js(move || {
+                tm.set(0);
+                let Some(form_el) = d.query_selector(".topbar-form").ok().flatten() else {
+                    return;
+                };
+                let Ok(form) = form_el.dyn_into::<HtmlFormElement>() else {
+                    return;
+                };
+                refresh_list_in_place(&w, &d, &form, false);
+            });
+            if let Ok(handle) =
+                win.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 500)
+            {
+                timer.set(handle);
+            }
         })
     };
-    let func = trigger
-        .as_ref()
-        .unchecked_ref::<js_sys::Function>()
-        .clone();
-    let connected = Rc::new(Cell::new(false));
-    let onmessage = {
+    let connected = Rc::new(Cell::new(sse_hub_open()));
+    let dirty = Rc::new(Cell::new(false));
+    let handler: Rc<dyn Fn(&str)> = {
         let win = win.clone();
         let doc = doc.clone();
-        let timer = timer.clone();
+        let schedule = schedule.clone();
         let connected = connected.clone();
-        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
-            let Ok(data) = ev.data().dyn_into::<js_sys::JsString>() else {
+        let dirty = dirty.clone();
+        let gen = epoch();
+        Rc::new(move |data: &str| {
+            if epoch() != gen {
                 return;
-            };
-            let data = String::from(data);
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
                 return;
             };
             let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let payload = value.get("data");
-            // 问询事件只改行内徽标，不重取左栏。
+            // 问询事件只改行内徽标，不重取左栏；隐藏页记下状态，回到前台再重画。
             if let Some(hit) = ask_event(kind, payload) {
-                paint_ask_badge(&doc, &hit);
+                if !doc.hidden() {
+                    paint_ask_badge(&doc, &hit);
+                }
                 return;
             }
             if kind == "server.connected" {
@@ -1547,41 +2052,34 @@ fn setup_list_live(win: &Window, doc: &Document) -> Result<(), JsValue> {
                     purge_history(&win, sid);
                 }
             }
-            if win
-                .location()
-                .search()
-                .map(|s| s.contains("cursor="))
-                .unwrap_or(false)
-            {
+            if doc.hidden() {
+                dirty.set(true);
                 return;
             }
-            let old = timer.replace(0);
-            if old != 0 {
-                win.clear_timeout_with_handle(old);
-            }
-            if let Ok(handle) = win.set_timeout_with_callback_and_timeout_and_arguments_0(&func, 500)
-            {
-                timer.set(handle);
-            }
+            schedule();
         })
     };
-    source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    // 换页时摘掉处理函数并清掉在飞的防抖定时器，别让旧闭包落到新页面上。
-    let src = source.clone();
+    LIST_WAKE.with(|slot| {
+        let schedule = schedule.clone();
+        let dirty = dirty.clone();
+        *slot.borrow_mut() = Some(Rc::new(move || {
+            if dirty.replace(false) {
+                schedule();
+            }
+        }));
+    });
+    let token = hub_attach(handler, make_hub_status(win, doc));
     let win2 = win.clone();
     mount_keep(move || {
         let old = timer.replace(0);
         if old != 0 {
             let _ = win2.clear_timeout_with_handle(old);
         }
-        let _ = src.set_onmessage(None);
-        drop(onmessage);
-        drop(trigger);
+        LIST_WAKE.with(|slot| *slot.borrow_mut() = None);
+        hub_detach(token);
     });
-    track_source(&source);
     Ok(())
 }
-
 
 /// 窄屏的「筛选」按钮：展开/收起工程目录、排序、已归档与计数。
 /// 没有脚本时按钮保持 `hidden`，这些字段照常显示，不影响提交。
@@ -2304,47 +2802,6 @@ fn setup_row_menu(win: &Window, doc: &Document) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// 空闲时预热其余标签页：首屏与滚动还原先落定，再逐页取正文。用户静置一段时间
-/// 后点标签，正文通常已经在缓存里，不必再等一次整页请求与服务端渲染。
-/// 逐页串行，避免一次把上游压满；换会话后旧一代的任务看到代次变化就停手。
-fn schedule_tab_prefetch(win: &Window, doc: &Document, active: &str, tabs: &[logic::Tab]) {
-    let targets: Vec<String> = tabs
-        .iter()
-        .filter(|tab| tab.id != active && !tab.id.is_empty())
-        .map(|tab| tab.id.clone())
-        .collect();
-    if targets.is_empty() {
-        return;
-    }
-    let gen = epoch();
-    let w = win.clone();
-    let d = doc.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        sleep_ms(&w, 1200).await;
-        for id in targets {
-            if epoch() != gen {
-                return;
-            }
-            if d.hidden() {
-                return;
-            }
-            let href = merge_layout(&w, &format!("/s/{id}"));
-            prefetch_page(&w, href.clone());
-            // 等这一页取完再取下一页；最多等 8 秒，失败或超时就跳过。
-            for _ in 0..160 {
-                if epoch() != gen {
-                    return;
-                }
-                if !PREFETCH_INFLIGHT.with(|s| s.borrow().contains(&href)) {
-                    break;
-                }
-                sleep_ms(&w, 50).await;
-            }
-            sleep_ms(&w, 120).await;
-        }
-    });
-}
-
 fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue> {
     let Some(nav) = doc.get_element_by_id("sessionTabs") else {
         return Ok(());
@@ -2822,8 +3279,6 @@ fn setup_tabs(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         };
         bind_listener(&body, "keydown", key)?;
     }
-    // 首屏交互都绑好后，再在后台预热其余标签页。
-    schedule_tab_prefetch(win, doc, &active, &tabs.borrow());
     Ok(())
 }
 
@@ -4674,6 +5129,8 @@ fn setup_visibility(doc: &Document) -> Result<(), JsValue> {
             c.set(0.0);
             at
         });
+        sse_hub_on_visible(&d);
+        repaint_asks(&d);
         if hidden > 0.0 {
             LIVE_WAKE.with(|l| {
                 if let Some(f) = l.borrow().as_ref() {
@@ -4683,6 +5140,19 @@ fn setup_visibility(doc: &Document) -> Result<(), JsValue> {
         } else {
             trigger_live();
         }
+        // 列表页隐藏期间如果收到过变化事件，回到前台立即补一次刷新；
+        // 没有变化时 wake 内部不会发请求。
+        LIST_WAKE.with(|l| {
+            if let Some(f) = l.borrow().as_ref() {
+                f();
+            }
+        });
+        // 隐藏期间问询卡片与徽标都停了；回到前台（或显式触发可见性事件）立即对账。
+        ASKS_WAKE.with(|l| {
+            if let Some(f) = l.borrow().as_ref() {
+                f();
+            }
+        });
     });
     doc.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref())?;
     cb.forget();
@@ -7368,6 +7838,8 @@ fn show_busy_toast(doc: &Document, text: &str) {
 /* ---------------- 会话页轮询：状态、进度条与消息重绘 ---------------- */
 
 const LIVE_MS: i32 = 2500;
+/// SSE 正常时 `/live` 兜底轮询的间隔；断线时恢复 2.5 秒。
+const LIVE_HEALTHY_MS: f64 = 10_000.0;
 /// SSE 推来增量时按这个间隔合并请求；2.5 秒的定时轮询继续兜底。
 const LIVE_MIN_GAP_MS: f64 = 120.0;
 /// 请求在飞超过这个时长就当作已经挂起，允许重新发起一轮。
@@ -7556,7 +8028,15 @@ fn setup_live(
 
     let interval = {
         let trigger = trigger.clone();
-        Closure::<dyn FnMut()>::new(move || trigger())
+        let last = last.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            if sse_hub_open()
+                && js_sys::Date::now() - last.get() < LIVE_HEALTHY_MS
+            {
+                return;
+            }
+            trigger();
+        })
     };
     let id = win.set_interval_with_callback_and_timeout_and_arguments_0(
         interval.as_ref().unchecked_ref(),
@@ -8337,8 +8817,45 @@ fn resume_stream(doc: &Document, article: &Element, text: Option<&str>, reasonin
     }
 }
 
+/// 推理收尾时把权威全文记到本标签页，整页刷新/切标签回来还能补回空思考块。
+/// 少数 provider 的 ended 不带正文，退回用增量拼出来的 DOM 内容（仅可见页）。
+fn store_reason_ended(
+    win: &Window,
+    doc: &Document,
+    session: &str,
+    payload: Option<&serde_json::Value>,
+    allow_dom: bool,
+) {
+    let Some(payload) = payload else {
+        return;
+    };
+    let mut text = payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let message_id = payload
+        .get("assistantMessageID")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if text.trim().is_empty() && allow_dom {
+        if let Some(article) = doc.get_element_by_id(message_id) {
+            if let Some(section) = last_match(&article, ".content[data-stream=\"reasoning\"]") {
+                text = section.text_content().unwrap_or_default();
+            }
+        }
+    }
+    let ordinal = payload
+        .get("ordinal")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize);
+    reason_store(win, session, message_id, ordinal, &text);
+}
+
 /// 事件流推来的增量只用来触发一次增量对账；真正的 HTML 仍由服务端渲染，
-/// 避免在 WASM 里重写一遍消息渲染逻辑。
+/// 避免在 WASM 里重写一遍消息渲染逻辑。事件来自跨标签共享的 Hub：
+/// 主标签直连 `/api/event`，其余标签接收转发；隐藏标签只记轻量状态，
+/// 流式 DOM 更新留到回到前台后由 `/live` 对账。
 fn setup_events(
     win: &Window,
     doc: &Document,
@@ -8348,37 +8865,49 @@ fn setup_events(
     let Some(live) = live else {
         return Ok(());
     };
-    let Ok(source) = web_sys::EventSource::new("/api/event") else {
-        // 浏览器不支持或已被策略拦住时退回到 2.5 秒轮询。
-        return Ok(());
-    };
-    // 换会话时由 unmount 关掉；否则旧会话的事件会继续往新页面里写。
-    track_source(&source);
-    wire_sse_status(&source, win, doc);
     let gen = epoch();
-    let connected = Rc::new(Cell::new(false));
-    let onmessage = {
+    let connected = Rc::new(Cell::new(sse_hub_open()));
+    let handler: Rc<dyn Fn(&str)> = {
         let live = live.clone();
         let connected = connected.clone();
         let session = session.to_string();
         let win = win.clone();
         let doc = doc.clone();
-        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |ev: web_sys::MessageEvent| {
+        Rc::new(move |data: &str| {
             if epoch() != gen {
                 return;
             }
-            let Ok(data) = ev.data().dyn_into::<js_sys::JsString>() else {
-                return;
-            };
-            let data = String::from(data);
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
                 return;
             };
             let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let payload = value.get("data");
+            let hidden = doc.hidden();
             // 问询事件只改左栏行内徽标；其他会话的事件也要处理（当前会话的消息区不受影响）。
+            let ask_kind = matches!(
+                kind,
+                "form.created"
+                    | "form.replied"
+                    | "form.cancelled"
+                    | "permission.asked"
+                    | "permission.replied"
+                    | "permission.rejected"
+            );
             if let Some(hit) = ask_event(kind, payload) {
-                paint_ask_badge(&doc, &hit);
+                if !hidden {
+                    paint_ask_badge(&doc, &hit);
+                }
+            }
+            if ask_kind {
+                // 当前页的问询卡片可能新增、被别处回答或撤销；即使忙时没有记下键，
+                // 也马上拉一次 `/asks` 对账（服务端内容没变时回 204）。
+                if !hidden {
+                    ASKS_WAKE.with(|slot| {
+                        if let Some(f) = slot.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
                 return;
             }
             let sid = payload
@@ -8390,51 +8919,29 @@ fn setup_events(
             }
             if kind == "server.connected" {
                 // 第一次连上时首屏已经是最新的；重连后补一次，避免断线期间漏消息。
-                if !connected.replace(true) {
+                if !connected.replace(true) || hidden {
                     return;
                 }
+                let live = live.clone();
                 let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    Closure::<dyn FnMut()>::new({
-                        let live = live.clone();
-                        move || live()
-                    })
-                    .into_js_value()
-                    .unchecked_ref(),
+                    Closure::<dyn FnMut()>::new(move || live())
+                        .into_js_value()
+                        .unchecked_ref(),
                     0,
                 );
-                let _ = doc;
+                return;
+            }
+            if hidden {
+                // 隐藏标签不写消息 DOM；推理全文仍记下来，回到前台统一对账。
+                if kind == "session.reasoning.ended" {
+                    store_reason_ended(&win, &doc, &session, payload, false);
+                }
                 return;
             }
             // 文本/推理增量直接写 DOM；step 结束时再由增量对账换成正式排版。
             let applied = apply_stream(&doc, kind, payload);
-            // 推理收尾时把权威全文记到本标签页，整页刷新/切标签回来还能补回空思考块。
-            // 少数 provider 的 ended 不带正文，退回用增量拼出来的 DOM 内容。
             if kind == "session.reasoning.ended" {
-                if let Some(payload) = payload {
-                    let mut text = payload
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let message_id = payload
-                        .get("assistantMessageID")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if text.trim().is_empty() {
-                        if let Some(article) = doc.get_element_by_id(message_id) {
-                            if let Some(section) =
-                                last_match(&article, ".content[data-stream=\"reasoning\"]")
-                            {
-                                text = section.text_content().unwrap_or_default();
-                            }
-                        }
-                    }
-                    let ordinal = payload
-                        .get("ordinal")
-                        .and_then(|v| v.as_u64())
-                        .map(|v| v as usize);
-                    reason_store(&win, &session, message_id, ordinal, &text);
-                }
+                store_reason_ended(&win, &doc, &session, payload, true);
             }
             if applied {
                 return;
@@ -8462,12 +8969,8 @@ fn setup_events(
             }
         })
     };
-    source.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
-    let src = source.clone();
-    mount_keep(move || {
-        let _ = src.set_onmessage(None);
-        drop(onmessage);
-    });
+    let token = hub_attach(handler, make_hub_status(win, doc));
+    mount_keep(move || hub_detach(token));
     Ok(())
 }
 
@@ -9187,6 +9690,8 @@ fn trim_previews(keep: &std::collections::HashSet<String>) {
 /* ---------------- 待应答卡片轮询 ---------------- */
 
 const ASKS_MS: i32 = 3000;
+/// SSE 正常时 `/asks` 兜底轮询的间隔；断线或有问询事件时立即恢复。
+const ASKS_HEALTHY_MS: f64 = 10_000.0;
 
 fn ask_card_count(doc: &Document) -> usize {
     doc.query_selector_all("#asks .ask")
@@ -9482,20 +9987,27 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         return Ok(());
     }
     let busy = Rc::new(Cell::new(false));
-    let tick = {
+    let last = Rc::new(Cell::new(0.0f64));
+    let tick: Rc<dyn Fn()> = {
         let win = win.clone();
         let doc = doc.clone();
         let busy = busy.clone();
+        let last = last.clone();
         let box_el = box_el.clone();
         let session = session.to_string();
         let gen = epoch();
-        Closure::<dyn FnMut()>::new(move || {
+        Rc::new(move || {
             if epoch() != gen {
                 return;
             }
             if busy.get() || doc.hidden() {
                 return;
             }
+            let now = js_sys::Date::now();
+            if sse_hub_open() && now - last.get() < ASKS_HEALTHY_MS {
+                return;
+            }
+            last.set(now);
             busy.set(true);
             let win = win.clone();
             let doc = doc.clone();
@@ -9559,18 +10071,33 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             });
         })
     };
+    let wake: Rc<dyn Fn()> = {
+        let busy = busy.clone();
+        let last = last.clone();
+        let tick = tick.clone();
+        Rc::new(move || {
+            busy.set(false);
+            last.set(0.0);
+            tick();
+        })
+    };
+    ASKS_WAKE.with(|l| *l.borrow_mut() = Some(wake));
+    let interval = {
+        let tick = tick.clone();
+        Closure::<dyn FnMut()>::new(move || tick())
+    };
     let id = win.set_interval_with_callback_and_timeout_and_arguments_0(
-        tick.as_ref().unchecked_ref(),
+        interval.as_ref().unchecked_ref(),
         ASKS_MS,
     )?;
     let win = win.clone();
     mount_keep(move || {
         let _ = win.clear_interval_with_handle(id);
-        drop(tick);
+        ASKS_WAKE.with(|l| *l.borrow_mut() = None);
+        drop(interval);
     });
     Ok(())
 }
-
 /// 单选 + 自填：答案以「最后动的一侧」为准。
 ///
 /// 点选项时自填框里的字保留，但置灰并从表单里摘掉 `name`，提交按选项；

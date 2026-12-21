@@ -452,6 +452,12 @@ function serveFixture() {
   let trimReady = false;
   // /live 请求时刻：断言隐藏期间不轮询、回到前台只补一轮。
   let liveRequests = [];
+  // /asks 请求时刻：断言 SSE 正常与断线时的轮询频率。
+  let askRequests = [];
+  // 当前打开的 /api/event 连接：断言多标签只保留一条连接，并可按需推送事件。
+  const sseClients = new Set();
+  // 慢速会话页的请求记录：断言标签预取只在悬停时按需发起且单并发。
+  let slowPages = [];
   // 新建 / 导入 / 目录浏览夹具的请求记录与「首次创建失败」开关。
   let dlgFailCreate = false;
   // 导出弹窗请求记录：格式、查询参数与是否真的走到下载接口。
@@ -469,6 +475,12 @@ function serveFixture() {
   let lastSendBody = '';
   // 待应答卡片的轮询夹具：为 null 时回 204（内容没变），设了内容就整段替换。
   let asksPayload = null;
+  const emitSse = (ev) => {
+    const line = 'data: ' + JSON.stringify(ev) + '\n\n';
+    for (const client of sseClients) {
+      try { client.write(line); } catch (_) {}
+    }
+  };
   // 每次整页载入都回到初始队列：前面的用例可能改过投递方式/取消过条目。
   const resetInbox = () => {
     inboxItems = [
@@ -531,9 +543,12 @@ function serveFixture() {
           'connection': 'keep-alive',
         });
         res.write(': connected\n\n');
+        sseClients.add(res);
+        const quiet = String(req.headers.referer || '').includes('quiet=1');
         // 依次推 started / delta / ended，再推 step.ended 让客户端拉一次增量对账：
         // 用来验证「文本逐字追加」和「替换整条时不丢已流出的正文」。
-        const timers = [
+        // quiet=1 留给多标签/轮询用例：关闭自动事件，只由 /debug/emit 控制节奏。
+        const timers = quiet ? [] : [
           [300, { type: 'session.reasoning.started', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0 } }],
           [330, { type: 'session.reasoning.delta', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, delta: '思考' } }],
           [360, { type: 'session.reasoning.ended', data: { sessionID: 'ses_test', assistantMessageID: 'msg_live', ordinal: 0, text: '思考全文' } }],
@@ -566,13 +581,13 @@ function serveFixture() {
           if (ev.type === 'fixture.tool.ready') { toolReady = true; return; }
           res.write('data: ' + JSON.stringify(ev) + '\n\n');
         }, at));
-        if (listLive) {
+        if (!quiet && listLive) {
           timers.push(setTimeout(() => {
             res.write('data: ' + JSON.stringify({ type: 'session.updated', data: { sessionID: 'ses_live' } }) + '\n\n');
           }, 900));
         }
         // 列表页夹具追加问询事件：验证行内 ⚑ 计数与回复后移除。
-        if (String(req.headers.referer || '').includes('/list')) {
+        if (!quiet && String(req.headers.referer || '').includes('/list')) {
           const asks = [
             [200, { type: 'form.created', data: { sessionID: 'ses_1', form: { id: 'form_a', sessionID: 'ses_1' } } }],
             [300, { type: 'permission.asked', data: { id: 'perm_a', sessionID: 'ses_2' } }],
@@ -586,7 +601,10 @@ function serveFixture() {
             }, at));
           }
         }
-        res.on('close', () => timers.forEach(clearTimeout));
+        res.on('close', () => {
+          sseClients.delete(res);
+          timers.forEach(clearTimeout);
+        });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/send') {
@@ -679,12 +697,13 @@ function serveFixture() {
         res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
         return res.end('<!doctype html><html><head><title>会话不存在</title></head><body><h1>会话不存在</h1></body></html>');
       }
-      if (/^\/s\/ses_(test|1|2|3|4|forked|a|b|c)$/.test(url.pathname)) {
+      if (/^\/s\/ses_(test|1|2|3|4|forked|a|b|c|slow1|slow2)$/.test(url.pathname)) {
         // 切标签/点左栏要同文档换 body，目标页得是真正的 ses_1 / ses_2 页面
         // （SSR 里 id 与正文都不同），且慢 700ms 返回，方便采到加载态。
         // 只让真正的整页导航重置队列；后台预热标签页是 fetch，不能把夹具状态清掉。
         if (req.headers['sec-fetch-mode'] === 'navigate') resetInbox();
         const sid = url.pathname.slice(3);
+        if (sid === 'ses_slow1' || sid === 'ses_slow2') slowPages.push(url.pathname);
         let html = FIXTURE_HTML(false, false);
         if (sid !== 'ses_test') {
           html = html
@@ -731,6 +750,7 @@ function serveFixture() {
         }
       }
       if (url.pathname === '/s/ses_test/asks') {
+        askRequests.push(Date.now());
         // 内容没变时与线上一致回 204，避免 3 秒轮询反复替换卡片。
         if (!asksPayload) {
           res.writeHead(204, { 'cache-control': 'no-store' });
@@ -770,6 +790,13 @@ function serveFixture() {
           asksPayload = { h: 'ask-2', hidden: false, html: cards };
         } else {
           asksPayload = null;
+        }
+        if (url.searchParams.get('empty') === '1') {
+          emitSse({ type: 'form.replied', data: { id: 'form_fixture', sessionID: 'ses_test' } });
+        } else if (url.searchParams.get('on') === '1') {
+          emitSse({ type: 'form.created', data: { sessionID: 'ses_test', form: { id: 'form_fixture', sessionID: 'ses_test' } } });
+        } else {
+          emitSse({ type: 'form.replied', data: { id: 'form_fixture', sessionID: 'ses_test' } });
         }
         return ok('application/json; charset=utf-8', JSON.stringify({ on: !!asksPayload }));
       }
@@ -1010,6 +1037,24 @@ function serveFixture() {
         if (url.searchParams.has('clear')) liveRequests = [];
         return ok('application/json; charset=utf-8', JSON.stringify({ count: liveRequests.length }));
       }
+      if (url.pathname === '/debug/sse') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: sseClients.size }));
+      }
+      if (url.pathname === '/debug/askcalls') {
+        if (url.searchParams.has('clear')) askRequests = [];
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: askRequests.length }));
+      }
+      if (url.pathname === '/debug/pages') {
+        if (url.searchParams.has('clear')) slowPages = [];
+        return ok('application/json; charset=utf-8', JSON.stringify({ pages: slowPages }));
+      }
+      if (url.pathname === '/debug/emit') {
+        const type = url.searchParams.get('type') || 'session.step.ended';
+        let data = {};
+        try { data = JSON.parse(url.searchParams.get('data') || '{}'); } catch (_) {}
+        emitSse({ type, data });
+        return ok('application/json; charset=utf-8', JSON.stringify({ ok: true, count: sseClients.size }));
+      }
       if (url.pathname === '/__release-notes') {
         const v = url.searchParams.get('version') || '9.9.9';
         return ok('application/json; charset=utf-8', JSON.stringify({
@@ -1240,6 +1285,35 @@ async function startChrome() {
   return { child, ws, send, evalv, events, port, targetId: target.id, close: () => { ws.close(); child.kill(); } };
 }
 
+async function attachTarget(target) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  let seq = 0;
+  const pending = new Map();
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    }
+  };
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evalv = async (expression) => {
+    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
+    return res.result && res.result.value;
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+  return { ws, send, evalv, targetId: target.id };
+}
+
 (async () => {
   const server = await serveFixture();
   const pagePort = server.address().port;
@@ -1295,6 +1369,41 @@ async function startChrome() {
       }
       return false;
     };
+    const waitOn = async (tab, expression, timeout = 5000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        try {
+          if (await tab.evalv(expression)) return true;
+        } catch (_) { /* 导航尚未落地，重试 */ }
+        await sleep(50);
+      }
+      return false;
+    };
+    const waitTabReady = async (tab, timeout = 10000) => {
+      const started = Date.now();
+      let ready = false;
+      while (Date.now() - started < timeout) {
+        try {
+          if (await tab.evalv(`document.documentElement.dataset.ocsReady === '1'`)) {
+            ready = true;
+            break;
+          }
+        } catch (_) { /* 导航尚未落地，重试 */ }
+        await sleep(100);
+      }
+      if (!ready) throw new Error('新标签页 wasm 未就绪');
+    };
+    const api = async (p) => (await fetch(base + p)).json();
+    const waitNode = async (fn, timeout = 5000) => {
+      const started = Date.now();
+      while (Date.now() - started < timeout) {
+        if (await fn()) return true;
+        await sleep(100);
+      }
+      return false;
+    };
+    const emit = (type, data) => fetch(base + '/debug/emit?type=' + encodeURIComponent(type)
+      + '&data=' + encodeURIComponent(JSON.stringify(data || {})));
 
     await send('Page.enable');
     await send('Runtime.enable');
@@ -3727,6 +3836,111 @@ async function startChrome() {
     ck('新会话模型提供方', (okBody.model || {}).providerID, 'anthropic');
     ck('新会话模型 ID', (okBody.model || {}).id, 'claude-x');
     ck('新会话模型变体', (okBody.model || {}).variant, 'high');
+
+    /* 11f. 标签预取按需触发且同一时间只取一页 */
+    await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_slow1\t慢一\nses_slow2\t慢二')})`);
+    await api('/debug/pages?clear=1');
+    await open(base + '/');
+    await sleep(2200);
+    ck('空闲时不自动预取其它标签', (await api('/debug/pages')).pages, []);
+    await evalv(`(() => {
+      const fire = (id) => document.querySelector('.tab[data-id="' + id + '"] .tabmain')
+        .dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      fire('ses_slow1');
+      setTimeout(() => fire('ses_slow2'), 80);
+      return true;
+    })()`);
+    await sleep(250);
+    ck('悬停时先只取当前这一页', (await api('/debug/pages')).pages, ['/s/ses_slow1']);
+    ckTrue('排队的页面等前一页取完再取',
+      await waitNode(async () => (await api('/debug/pages')).pages.includes('/s/ses_slow2'), 3000));
+    const prefetchHits = (await api('/debug/pages')).pages;
+    ck('两页各只预取一次', prefetchHits.sort(), ['/s/ses_slow1', '/s/ses_slow2']);
+
+    /* 11g. 列表页隐藏期间收到变化，回到前台立即刷新左栏 */
+    await open(base + '/list?quiet=1');
+    ckTrue('列表页事件流已连上', await waitFor(`fetch('/debug/sse').then((r) => r.json()).then((j) => j.count === 1)`, 3000));
+    const blank = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
+    await fetch(`http://127.0.0.1:${cdpPort}/json/activate/${blank.id}`);
+    ckTrue('列表页转入后台', await waitFor(`document.visibilityState === 'hidden'`, 3000));
+    await emit('session.updated', { sessionID: 'ses_live' });
+    await sleep(900);
+    ck('隐藏期间不刷新列表', await api('/debug/partials').then((j) => j.length), 0);
+    await send('Page.bringToFront');
+    ckTrue('列表页回到前台', await waitFor(`document.visibilityState === 'visible'`, 3000));
+    ckTrue('回到前台补一次列表刷新', await waitFor(`fetch('/debug/partials').then((r) => r.json()).then((j) => j.length >= 1)`, 3000));
+    ck('隐藏缓冲后片段替换左栏', await evalv(`document.querySelector('aside.home-side').dataset.probe || ''`), '1');
+    await fetch(`http://127.0.0.1:${cdpPort}/json/close/${blank.id}`);
+
+    /* 11h. 多标签共享一条事件流：隐藏页不写 DOM，回前台对账，主标签关闭后接管 */
+    await send('Page.navigate', { url: 'about:blank' });
+    ckTrue('旧页面事件流已关闭', await waitNode(async () => (await api('/debug/sse')).count === 0, 3000));
+    const bTarget = await (await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })).json();
+    const tabB = await attachTarget(bTarget);
+    await tabB.send('Page.navigate', { url: base + '/?quiet=1&wake=1' });
+    await waitTabReady(tabB);
+    ckTrue('主标签建起唯一事件流', await waitNode(async () => (await api('/debug/sse')).count === 1, 3000));
+    await open(base + '/?quiet=1');
+    await sleep(600);
+    ck('两个标签只保留一条事件流', (await api('/debug/sse')).count, 1);
+    await fetch(`http://127.0.0.1:${cdpPort}/json/activate/${chrome.targetId}`);
+    await send('Page.bringToFront');
+    ckTrue('原标签页在前台', await waitFor(`document.visibilityState === 'visible'`, 3000));
+    ckTrue('主标签转入后台', await waitOn(tabB, `document.visibilityState === 'hidden'`, 3000));
+    await emit('session.text.started', { sessionID: 'ses_test', assistantMessageID: 'msg_hub', ordinal: 0 });
+    await emit('session.text.delta', { sessionID: 'ses_test', assistantMessageID: 'msg_hub', ordinal: 0, delta: '转发' });
+    ckTrue('可见从标签收到主标签转发的增量',
+      await waitFor(`(document.querySelector('#msg_hub .content') || {}).textContent === '转发'`, 3000));
+    await sleep(300);
+    ck('隐藏主标签不写流式 DOM', await tabB.evalv(`!!document.querySelector('#msg_hub')`), false);
+    ck('隐藏主标签保留共享连接', (await api('/debug/sse')).count, 1);
+
+    await fetch(base + '/debug/wake?on=1');
+    await fetch(base + '/debug/asks?on=1&n=2&i=1&text=' + encodeURIComponent('隐藏后'));
+    ckTrue('可见从标签收到问询事件后更新卡片',
+      await waitFor(`document.getElementById('asksBarText').textContent === '待回答 2 项'`, 3000));
+    await sleep(300);
+    ck('隐藏主标签不直接改问询卡片',
+      await tabB.evalv(`document.getElementById('asksBarText').textContent`), '待回答 1 项');
+    await fetch(`http://127.0.0.1:${cdpPort}/json/activate/${bTarget.id}`);
+    await tabB.send('Page.bringToFront');
+    ckTrue('主标签回到前台', await waitOn(tabB, `document.visibilityState === 'visible'`, 3000));
+    ckTrue('回前台后问询卡片对账', await waitOn(tabB,
+      `document.getElementById('asksBarText').textContent === '待回答 2 项'`, 3000));
+    ckTrue('回前台后补拉隐藏期间的消息', await waitOn(tabB,
+      `!!document.querySelector('#msgList #msg_wake')`, 3000));
+
+    // 关闭主标签：从标签接管事件流，后续事件照常收到。
+    await fetch(`http://127.0.0.1:${cdpPort}/json/activate/${chrome.targetId}`);
+    await send('Page.bringToFront');
+    ckTrue('关闭前原标签页回到前台', await waitFor(`document.visibilityState === 'visible'`, 3000));
+    await fetch(`http://127.0.0.1:${cdpPort}/json/close/${bTarget.id}`);
+    try { tabB.ws.close(); } catch (_) {}
+    await sleep(500);
+    ckTrue('主标签关闭后从标签接管唯一事件流',
+      await waitNode(async () => (await api('/debug/sse')).count === 1, 8000));
+    await emit('session.text.started', { sessionID: 'ses_test', assistantMessageID: 'msg_after', ordinal: 0 });
+    await emit('session.text.delta', { sessionID: 'ses_test', assistantMessageID: 'msg_after', ordinal: 0, delta: '接管' });
+    ckTrue('接管后的事件流照常推送到页面',
+      await waitFor(`(document.querySelector('#msg_after .content') || {}).textContent === '接管'`, 5000));
+
+    /* 11i. SSE 正常时降低 /live 与 /asks 轮询，断线后恢复 */
+    await open(base + '/?quiet=1');
+    ckTrue('轮询用例的事件流已连上', await waitFor(`fetch('/debug/sse').then((r) => r.json()).then((j) => j.count === 1)`, 3000));
+    await fetch(base + '/debug/live?clear=1');
+    await fetch(base + '/debug/askcalls?clear=1');
+    await sleep(6500);
+    const healthyPoll = { live: (await api('/debug/live')).count, asks: (await api('/debug/askcalls')).count };
+    ckTrue('SSE 正常时 /live 降频', healthyPoll.live <= 1, healthyPoll.live);
+    ckTrue('SSE 正常时 /asks 降频', healthyPoll.asks <= 1, healthyPoll.asks);
+    await open(base + '/?quiet=1&sse=dead');
+    await sleep(500);
+    await fetch(base + '/debug/live?clear=1');
+    await fetch(base + '/debug/askcalls?clear=1');
+    await sleep(6500);
+    const deadPoll = { live: (await api('/debug/live')).count, asks: (await api('/debug/askcalls')).count };
+    ckTrue('SSE 断线后 /live 恢复 2.5 秒轮询', deadPoll.live >= 2, deadPoll.live);
+    ckTrue('SSE 断线后 /asks 恢复 3 秒轮询', deadPoll.asks >= 2, deadPoll.asks);
 
     /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
