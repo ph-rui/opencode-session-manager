@@ -26,6 +26,15 @@ const CHROME = process.env.CHROME_BIN || path.join(
   os.homedir(), '.cache/ms-playwright/chromium-1134/chrome-linux/chrome');
 const SID = 'ses_mobile01';
 const SID_ASK = 'ses_mobileask01';
+const activeChromes = new Set();
+
+function stopChrome(child) {
+  if (!child) return;
+  if (process.platform !== 'win32') {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch (_) { /* 已退出 */ }
+  }
+  try { child.kill('SIGKILL'); } catch (_) { /* 已退出 */ }
+}
 
 let pass = 0;
 let fail = 0;
@@ -239,39 +248,55 @@ async function startChrome(profileDir, windowSize) {
     '--user-data-dir=' + profileDir,
     '--window-size=' + windowSize,
     'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const portFile = path.join(profileDir, 'DevToolsActivePort');
-  let port = 0;
-  for (let i = 0; i < 150; i++) {
-    if (fs.existsSync(portFile)) {
-      port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
-      if (port) break;
+  ], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+  try {
+    const portFile = path.join(profileDir, 'DevToolsActivePort');
+    let port = 0;
+    for (let i = 0; i < 150; i++) {
+      if (fs.existsSync(portFile)) {
+        port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
+        if (port) break;
+      }
+      await sleep(100);
     }
-    await sleep(100);
+    if (!port) throw new Error('Chrome 未启动: ' + CHROME);
+    const t = await (await fetch('http://127.0.0.1:' + port + '/json/new?about:blank', { method: 'PUT' })).json();
+    const ws = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((a, b) => { ws.onopen = a; ws.onerror = b; });
+    let closed = false;
+    const cdp = {
+      ws, send: null,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        activeChromes.delete(cdp);
+        try { ws.close(); } catch (_) { /* 已关闭 */ }
+        stopChrome(child);
+      },
+    };
+    activeChromes.add(cdp);
+    let id = 0;
+    const pend = new Map();
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id && pend.has(m.id)) {
+        const p = pend.get(m.id);
+        pend.delete(m.id);
+        m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result);
+      }
+    };
+    cdp.send = (method, params = {}) => new Promise((resolve, reject) => {
+      const n = ++id;
+      pend.set(n, { resolve, reject });
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    return cdp;
+  } catch (e) {
+    stopChrome(child);
+    throw e;
   }
-  if (!port) { child.kill(); throw new Error('Chrome 未启动: ' + CHROME); }
-  const t = await (await fetch('http://127.0.0.1:' + port + '/json/new?about:blank', { method: 'PUT' })).json();
-  const ws = new WebSocket(t.webSocketDebuggerUrl);
-  await new Promise((a, b) => { ws.onopen = a; ws.onerror = b; });
-  const cdp = { ws, send: null, close: () => ws.close() };
-  let id = 0;
-  const pend = new Map();
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id && pend.has(m.id)) {
-      const p = pend.get(m.id);
-      pend.delete(m.id);
-      m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result);
-    }
-  };
-  cdp.send = (method, params = {}) => new Promise((resolve, reject) => {
-    const n = ++id;
-    pend.set(n, { resolve, reject });
-    ws.send(JSON.stringify({ id: n, method, params }));
-  });
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-  return cdp;
 }
 
 function makeEval(cdp) {
@@ -634,6 +659,10 @@ const BASE = `({
     ckTrue('桌面标题行也显示问询徽标', askD.headHidden === false && askD.headText === '⚑ 1', JSON.stringify(askD));
     cdpD.close();
   } finally {
+    for (const cdp of [...activeChromes]) {
+      try { cdp.close(); } catch (_) { /* 已关闭 */ }
+    }
+    await sleep(100);
     proc.child.kill();
     upstream.close();
     fs.rmSync(tmp, { recursive: true, force: true });
