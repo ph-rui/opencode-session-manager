@@ -121,7 +121,19 @@
       }
       if (/\/prompt$/.test(u)) return json({ data: { id: 'msg_new' } });
       var m = u.match(/^\/api\/session\/([^/?]+)\/message/);
-      if (m) return json({ data: window.SERVER[decodeURIComponent(m[1])] || [], cursor: {} });
+      if (m) {
+        var sid = decodeURIComponent(m[1]);
+        if (window.UNDO_PAGED && sid === 'ses_a') {
+          var uu = new URL(u, 'http://x');
+          var cur = uu.searchParams.get('cursor');
+          if (cur && uu.searchParams.get('order')) return bad({ error: 'Cursor cannot be combined with order' });
+          if (cur === 'c_undo') {
+            return json({ data: [{ id: 'msg_u_paged', type: 'user', time: { created: 50 }, text: '更早的用户消息' }], cursor: {} });
+          }
+          return json({ data: [{ id: 'msg_a_only', type: 'assistant', time: { created: 500 }, content: [] }], cursor: { next: 'c_undo' } });
+        }
+        return json({ data: window.SERVER[sid] || [], cursor: {} });
+      }
       if (u.indexOf('/api/session/active') === 0) return json({ data: {} });
       if (u.indexOf('/api/agent') === 0) return json({ data: AGENTS });
       if (u.indexOf('/api/model') === 0) return json({ data: MODELS });
@@ -460,6 +472,25 @@
         bodyOf(rs).messageID === 'msg_u2', bodyOf(rs));
       T('/undo:带上 files=true(会还原该轮文件改动)', bodyOf(rs).files === true);
       T('/undo:不当作普通消息', !hadCall(/\/prompt$/));
+
+      window.UNDO_PAGED = true;
+      store.messages.clear();
+      store.messages.set('msg_a_only', { id: 'msg_a_only', type: 'assistant', time: { created: 500 }, content: [] });
+      window.calls.length = 0;
+      idle();
+      setCaret('/undo');
+      await send();
+      var rsLong = lastCall(/\/revert\/stage$/);
+      T('/undo 长回合:分页找到更早的用户消息',
+        bodyOf(rsLong) && bodyOf(rsLong).messageID === 'msg_u_paged', bodyOf(rsLong));
+      var msgCalls = window.calls.filter(function (c) { return /\/message\?/.test(c.url); });
+      T('/undo 长回合:首屏按倒序取 100 条',
+        msgCalls.length >= 1 && /limit=100/.test(msgCalls[0].url) && /order=desc/.test(msgCalls[0].url) && !/cursor=/.test(msgCalls[0].url),
+        msgCalls.map(function (c) { return c.url; }));
+      T('/undo 长回合:后续页只带游标不带 order',
+        msgCalls.length >= 2 && /cursor=c_undo/.test(msgCalls[1].url) && !/order=/.test(msgCalls[1].url),
+        msgCalls.map(function (c) { return c.url; }));
+      window.UNDO_PAGED = false;
 
       window.calls.length = 0;
       idle();

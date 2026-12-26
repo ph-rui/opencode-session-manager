@@ -10068,6 +10068,9 @@ async function runCompact(sid) {
   }
 }
 
+const UNDO_PAGE_LIMIT = 100;
+const UNDO_MAX_PAGES = 20;
+
 function lastUserMessageID() {
   let best = null;
   for (const m of store.messages.values()) {
@@ -10077,6 +10080,27 @@ function lastUserMessageID() {
   return best ? best.id : '';
 }
 
+/* 贴底窗口只留最新一页；一页全是助手消息时要沿游标往前翻，才能找到最后一条用户消息。 */
+async function findLastUserMessageID(sid) {
+  let cursor = '';
+  for (let page = 0; page < UNDO_MAX_PAGES; page++) {
+    const q = new URLSearchParams({ limit: String(UNDO_PAGE_LIMIT) });
+    if (cursor) q.set('cursor', cursor);
+    else q.set('order', 'desc');
+    const j = await api('/api/session/' + enc(sid) + '/message?' + q.toString());
+    const list = j && Array.isArray(j.data) ? j.data : [];
+    let best = null;
+    for (const m of list) {
+      if (!m || m.type !== 'user' || !m.id) continue;
+      if (!best || ((m.time && m.time.created) || 0) >= ((best.time && best.time.created) || 0)) best = m;
+    }
+    if (best) return best.id;
+    cursor = (j && j.cursor && j.cursor.next) || '';
+    if (!cursor) return '';
+  }
+  return '';
+}
+
 async function runUndo(sid) {
   if (isRunning(sid) || store.running) {
     flash('会话正在运行,先中断或等它结束再撤销', 'warn');
@@ -10084,8 +10108,12 @@ async function runUndo(sid) {
   }
   let mid = lastUserMessageID();
   if (!mid) {
-    await loadMessages({ older: false });
-    mid = lastUserMessageID();
+    try {
+      mid = await findLastUserMessageID(sid);
+    } catch (e) {
+      flash('读取消息失败:' + e.message, 'bad');
+      return;
+    }
   }
   if (!mid) {
     flash('没有可撤销的用户消息', 'warn');

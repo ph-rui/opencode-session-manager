@@ -226,7 +226,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, forkDelay: 0, statsTools: null, import409: 0, importIds: [], activePayload: null, failActive: false, failForm: false, failPerm: false, failMessage: false, failInbox: false, promptBodies: [], promptRewriteId: '', listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], undoLong: false, messageQueries: [], fullList: false, force409: false, forkDelay: 0, statsTools: null, import409: 0, importIds: [], activePayload: null, failActive: false, failForm: false, failPerm: false, failMessage: false, failInbox: false, promptBodies: [], promptRewriteId: '', listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
       { file: '/proj/.wt/a/src/a.txt', status: 'modified', additions: 2, deletions: 1 },
       { file: '/proj/.wt/a/new.txt', status: 'added', additions: 5, deletions: 0 },
     ], inbox: [
@@ -470,7 +470,21 @@ function startUpstream() {
           }
         }
         if (u.pathname === '/api/session/ses_a1/message') {
+          state.messageQueries.push(u.search);
           if (state.failMessage) { send(500, { error: 'message boom' }); return; }
+          if (state.undoLong) {
+            if (p.get('cursor') === 'u_old') {
+              send(200, { data: [{ id: 'msg_u_long', type: 'user', time: { created: now - 500000 }, text: '更早的用户消息' }] });
+            } else if (p.get('order') === 'desc' && !p.get('cursor')) {
+              send(200, {
+                data: [{ id: 'msg_a_latest', type: 'assistant', time: { created: now - 400000 }, content: [] }],
+                cursor: { next: 'u_old' },
+              });
+            } else {
+              send(400, { error: 'Cursor cannot be combined with order' });
+            }
+            return;
+          }
           const body = p.get('cursor') === 'older'
             ? { data: [MSG_OLD] }
             : { data: [MSG_ASSISTANT, MSG_USER], cursor: { next: 'older' } };
@@ -506,7 +520,9 @@ function startUpstream() {
           const order = p.get('order') || 'desc';
           list.sort((a, b) => (order === 'asc' ? a.time.updated - b.time.updated : b.time.updated - a.time.updated));
           let next = null;
-          if (p.get('cursor') === 'p2') {
+          if (state.fullList) {
+            list = list.slice(0, Number(p.get('limit') || list.length));
+          } else if (p.get('cursor') === 'p2') {
             list = list.slice(2);
           } else if (!p.get('cursor') && list.length > 2) {
             next = 'p2';
@@ -735,6 +751,7 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('空结果提示', empty.raw.includes('没有匹配的会话'));
 
     /* 9. 会话页 */
+    upstream.state.fullList = true;
     const session = await request(port, 'GET', '/s/ses_a1');
     ck('会话页 200', session.status, 200);
     ckTrue('会话页含标题', session.raw.includes('Alpha 会话'));
@@ -860,6 +877,15 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('会话页是左列表右聊天两栏', session.raw.includes('class="chat-shell side-open"') && session.raw.includes('class="side"'));
     ckTrue('左栏表头是标题更新Tokens', session.raw.includes('class="side-table"') && session.raw.includes('>标题</th>') && session.raw.includes('>Tokens</th>'));
     ckTrue('左栏当前会话高亮', /<tr class="current"[^>]*data-id="ses_a1"/.test(session.raw) && session.raw.includes('class="tmain"'));
+    const sideHtml = (session.raw.match(/<aside class="side" id="listpane">[\s\S]*?<\/aside>/) || [''])[0];
+    const sideIds = [...sideHtml.matchAll(/<tr[^>]*data-id="([^"]+)"/g)].map((m) => m[1]);
+    ckTrue('会话页左栏默认不含已归档', !sideIds.includes('ses_ar') && !sideHtml.includes('已归档会话'));
+    ck('会话页左栏置顶会话排在前面', sideIds, ['ses_b1', 'ses_a1', 'ses_sc']);
+    const sessionArchived = await request(port, 'GET', '/s/ses_a1?archived=1');
+    const sideArchived = (sessionArchived.raw.match(/<aside class="side" id="listpane">[\s\S]*?<\/aside>/) || [''])[0];
+    ckTrue('会话页含已归档时列出已归档会话', sideArchived.includes('data-id="ses_ar"') && sideArchived.includes('已归档会话'));
+    ckTrue('会话页含已归档时不传上游 archived', !upstream.state.lastListQuery.includes('archived='));
+    upstream.state.fullList = false;
     ckTrue('会话页左栏行标题包在省略容器内', session.raw.includes('<div class="tmain"><span class="ttitle">Alpha 会话</span>'));
     ckTrue('会话页筛选提交回会话页', session.raw.includes('class="topbar-form"') && session.raw.includes('action="/s/ses_a1"'));
     ckTrue('会话页不再有左栏筛选', !session.raw.includes('class="side-filters"'));
@@ -1036,6 +1062,20 @@ async function waitReady(port, proc, timeoutMs) {
     const undoBody = JSON.parse(upstream.state.lastRequest.body);
     ck('撤销用最后一条用户消息', undoBody.messageID, 'msg_u');
     ck('撤销同时还原文件', undoBody.files, true);
+
+    upstream.state.undoLong = true;
+    upstream.state.messageQueries = [];
+    const undoLong = await act('/s/ses_a1/undo');
+    ck('长回合撤销 303', undoLong.status, 303);
+    ck('长回合撤销用分页找到的用户消息', JSON.parse(upstream.state.lastRequest.body).messageID, 'msg_u_long');
+    const undoQueries = upstream.state.messageQueries;
+    ckTrue('长回合撤销首屏按倒序取 100 条',
+      undoQueries.length > 0 && undoQueries[0].includes('limit=100') && undoQueries[0].includes('order=desc') && !undoQueries[0].includes('cursor='),
+      undoQueries);
+    ckTrue('长回合撤销后续页只带游标',
+      undoQueries.length > 1 && undoQueries[1].includes('cursor=u_old') && !undoQueries[1].includes('order='),
+      undoQueries);
+    upstream.state.undoLong = false;
 
     const redo = await act('/s/ses_a1/redo');
     ck('重做 303', redo.status, 303);

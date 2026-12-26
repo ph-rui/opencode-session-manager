@@ -377,8 +377,11 @@ pub async fn handle(state: &AppState, id: &str, query: &str, headers: &HeaderMap
             },
         );
     }
-    // 与 JS 版一致：左栏默认不列已归档会话，当前会话始终保留。
-    list_rows.retain(|row| row.current || !row.archived);
+    // 与列表页一致：默认不列已归档会话，当前会话始终保留；勾选「显示已归档」时放行。
+    if !list_params.archived {
+        list_rows.retain(|row| row.current || !row.archived);
+    }
+    list_rows.sort_by_key(|row| !row.pinned);
     let models = model_options(models_value.as_ref().ok());
     let model_missing = !row.model.is_empty() && !models.iter().any(|m| m.key == row.model);
     let mut agents: Vec<AgentOption> = agent_options(agents_value.as_ref().ok())

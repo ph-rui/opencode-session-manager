@@ -23,6 +23,9 @@ const BODY_LIMIT: usize = 64 * 1024;
 const FLASH_MAX: usize = 300;
 const TITLE_MAX: usize = 200;
 const DIR_MAX: usize = 4096;
+/// 撤销要沿消息游标找最后一条用户消息；每页 100 条，最多检查 2000 条。
+const UNDO_PAGE_LIMIT: usize = 100;
+const UNDO_MAX_PAGES: usize = 20;
 /// 分叉在上游会复制整段会话历史，大会话可能耗时数十秒到数分钟。
 const FORK_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -425,17 +428,7 @@ fn archive_body(data: &Value, archived: bool, now: u64) -> Value {
     }
 }
 
-async fn last_user_message(state: &AppState, id: &str) -> Result<String, String> {
-    let value = client::get_json(
-        state,
-        &format!("/api/session/{id}/message"),
-        &[("limit", "50")],
-    )
-    .await
-    .map_err(|e| format!("读取消息失败：{e}"))?;
-    let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
-        return Err("没有可撤销的用户消息".to_string());
-    };
+fn newest_user_message(list: &[Value]) -> Option<&str> {
     let mut best: Option<(u64, &str)> = None;
     for message in list {
         if message.get("type").and_then(|v| v.as_str()) != Some("user") {
@@ -453,8 +446,47 @@ async fn last_user_message(state: &AppState, id: &str) -> Result<String, String>
             best = Some((created, message_id));
         }
     }
-    best.map(|(_, id)| id.to_string())
-        .ok_or_else(|| "没有可撤销的用户消息".to_string())
+    best.map(|(_, id)| id)
+}
+
+async fn last_user_message(state: &AppState, id: &str) -> Result<String, String> {
+    let path = format!("/api/session/{id}/message");
+    let limit_text = UNDO_PAGE_LIMIT.to_string();
+    let mut cursor: Option<String> = None;
+    for page in 0..UNDO_MAX_PAGES {
+        let mut params: Vec<(&str, &str)> = vec![("limit", limit_text.as_str())];
+        match cursor.as_deref() {
+            // 带 cursor 时不能再带 order（服务端会 400）。
+            Some(value) => params.push(("cursor", value)),
+            None => params.push(("order", "desc")),
+        }
+        let value = client::get_json(state, &path, &params)
+            .await
+            .map_err(|e| format!("读取消息失败：{e}"))?;
+        let Some(list) = value.get("data").and_then(|v| v.as_array()) else {
+            return Err("没有可撤销的用户消息".to_string());
+        };
+        if let Some(message_id) = newest_user_message(list) {
+            return Ok(message_id.to_string());
+        }
+        let next = value
+            .get("cursor")
+            .and_then(|c| c.get("next"))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string());
+        let Some(next) = next else {
+            return Err("没有可撤销的用户消息".to_string());
+        };
+        if page + 1 == UNDO_MAX_PAGES {
+            return Err(format!(
+                "未找到可撤销的用户消息（已检查最近 {} 条）",
+                UNDO_PAGE_LIMIT * UNDO_MAX_PAGES
+            ));
+        }
+        cursor = Some(next);
+    }
+    Err("没有可撤销的用户消息".to_string())
 }
 
 pub(crate) fn valid_agent_id(value: &str) -> bool {
@@ -606,6 +638,20 @@ mod tests {
         for value in ["", "msg_", "ses_abc", "msg_a b", "msg_a/b", "msg_a\nb"] {
             assert!(!valid_message_id(value), "{value:?}");
         }
+    }
+
+    #[test]
+    fn picks_newest_user_message() {
+        let list = vec![
+            json!({"id": "msg_u1", "type": "user", "time": {"created": 10}}),
+            json!({"id": "msg_a", "type": "assistant", "time": {"created": 20}}),
+            json!({"id": "msg_u2", "type": "user", "time": {"created": 15}}),
+        ];
+        assert_eq!(newest_user_message(&list), Some("msg_u2"));
+        assert_eq!(
+            newest_user_message(&[json!({"id": "msg_a", "type": "assistant"})]),
+            None
+        );
     }
 
     #[test]
