@@ -131,6 +131,9 @@ function finish(code) {
   server.close();
   setTimeout(() => process.exit(code), 100);
 }
+process.on('SIGINT', () => finish(130));
+process.on('SIGTERM', () => finish(143));
+process.on('SIGHUP', () => finish(129));
 
 function report() {
   const lines = collected
@@ -166,6 +169,9 @@ function runCase(i) {
       timer = null;
     }
     if (proc) {
+      if (process.platform !== 'win32') {
+        try { process.kill(-proc.pid, 'SIGKILL'); } catch (_) {}
+      }
       try {
         proc.kill('SIGKILL');
       } catch (_) {}
@@ -196,6 +202,7 @@ function runCase(i) {
 
   proc = spawn('firefox', ['--headless', '--no-remote', '--new-instance', '--profile', profile, url], {
     stdio: 'ignore',
+    detached: process.platform !== 'win32',
   });
   child = proc;
   proc.on('exit', () => {

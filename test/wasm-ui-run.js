@@ -1428,6 +1428,16 @@ function serveFixture() {
   });
 }
 
+let startingChrome = null;
+
+function stopChrome(child) {
+  if (!child) return;
+  if (process.platform !== 'win32') {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch (_) {}
+  }
+  try { child.kill('SIGKILL'); } catch (_) {}
+}
+
 async function startChrome() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-wasm-ui-'));
   const child = spawn(CHROME, [
@@ -1436,48 +1446,74 @@ async function startChrome() {
     '--user-data-dir=' + profile,
     '--window-size=1440,900',
     'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+  startingChrome = { child, profile };
 
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  let port = 0;
-  for (let i = 0; i < 150; i++) {
-    if (fs.existsSync(portFile)) {
-      port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
-      if (port) break;
+  try {
+    const portFile = path.join(profile, 'DevToolsActivePort');
+    let port = 0;
+    for (let i = 0; i < 150; i++) {
+      if (fs.existsSync(portFile)) {
+        port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
+        if (port) break;
+      }
+      await sleep(100);
     }
-    await sleep(100);
+    if (!port) throw new Error('Chrome 未启动: ' + CHROME);
+
+    const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+
+    let seq = 0;
+    const pending = new Map();
+    const events = [];
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        events.push(msg);
+      }
+    };
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evalv = async (expression) => {
+      const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result && res.result.value;
+    };
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      try { ws.close(); } catch (_) {}
+      stopChrome(child);
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          child.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      try { fs.rmSync(profile, { recursive: true, force: true }); } catch (_) {}
+    };
+    startingChrome = null;
+    return { child, ws, send, evalv, events, port, targetId: target.id, close };
+  } catch (e) {
+    startingChrome = null;
+    stopChrome(child);
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch (_) {}
+    throw e;
   }
-  if (!port) { child.kill(); throw new Error('Chrome 未启动: ' + CHROME); }
-
-  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-
-  let seq = 0;
-  const pending = new Map();
-  const events = [];
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      events.push(msg);
-    }
-  };
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++seq;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-  const evalv = async (expression) => {
-    const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
-    return res.result && res.result.value;
-  };
-  return { child, ws, send, evalv, events, port, targetId: target.id, close: () => { ws.close(); child.kill(); } };
 }
 
 async function attachTarget(target) {
@@ -1515,6 +1551,28 @@ async function attachTarget(target) {
   const base = `http://127.0.0.1:${pagePort}`;
 
   let chrome;
+  let exiting = false;
+  const onSignal = (code) => {
+    if (exiting) return;
+    exiting = true;
+    try { server.close(); } catch (_) {}
+    if (!chrome) {
+      if (startingChrome) {
+        stopChrome(startingChrome.child);
+        const profile = startingChrome.profile;
+        setTimeout(() => {
+          try { fs.rmSync(profile, { recursive: true, force: true }); } catch (_) {}
+          process.exit(code);
+        }, 150);
+        return;
+      }
+      process.exit(code);
+    }
+    chrome.close().finally(() => process.exit(code));
+  };
+  process.on('SIGINT', () => onSignal(130));
+  process.on('SIGTERM', () => onSignal(143));
+  process.on('SIGHUP', () => onSignal(129));
   try {
     chrome = await startChrome();
     const { send, evalv, events } = chrome;
@@ -4535,7 +4593,7 @@ async function attachTarget(target) {
           && String((e.params.entry || {}).text || '').includes('500'))));
     ck('页面无脚本异常', errors, []);
   } finally {
-    if (chrome) chrome.close();
+    if (chrome) await chrome.close();
     server.close();
   }
 

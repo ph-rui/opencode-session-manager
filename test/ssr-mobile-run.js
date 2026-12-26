@@ -27,6 +27,7 @@ const CHROME = process.env.CHROME_BIN || path.join(
 const SID = 'ses_mobile01';
 const SID_ASK = 'ses_mobileask01';
 const activeChromes = new Set();
+let startingChrome = null;
 
 function stopChrome(child) {
   if (!child) return;
@@ -249,6 +250,7 @@ async function startChrome(profileDir, windowSize) {
     '--window-size=' + windowSize,
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+  startingChrome = child;
   try {
     const portFile = path.join(profileDir, 'DevToolsActivePort');
     let port = 0;
@@ -275,6 +277,7 @@ async function startChrome(profileDir, windowSize) {
       },
     };
     activeChromes.add(cdp);
+    startingChrome = null;
     let id = 0;
     const pend = new Map();
     ws.onmessage = (e) => {
@@ -294,6 +297,7 @@ async function startChrome(profileDir, windowSize) {
     await cdp.send('Runtime.enable');
     return cdp;
   } catch (e) {
+    startingChrome = null;
     stopChrome(child);
     throw e;
   }
@@ -339,12 +343,42 @@ const BASE = `({
     process.exit(2);
   }
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-mobile-'));
+  let tmp = null;
+  let upstream = null;
+  let proc = null;
+  let chrome = null;
+  let cleaned = false;
+  let exiting = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    for (const cdp of [...activeChromes]) {
+      try { cdp.close(); } catch (_) { /* 已关闭 */ }
+    }
+    try { stopChrome(startingChrome); } catch (_) {}
+    startingChrome = null;
+    try { if (proc) proc.child.kill('SIGKILL'); } catch (_) {}
+    try { if (upstream) upstream.close(); } catch (_) {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+    try { if (chrome) fs.rmSync(chrome, { recursive: true, force: true }); } catch (_) {}
+  };
+  const onSignal = (code) => {
+    if (exiting) return;
+    exiting = true;
+    cleanup();
+    setTimeout(() => process.exit(code), 150);
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => onSignal(130));
+  process.on('SIGTERM', () => onSignal(143));
+  process.on('SIGHUP', () => onSignal(129));
+
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-mobile-'));
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(tmp, 'service.json'), JSON.stringify({ password: 'test-pw' }));
 
-  const upstream = await startUpstream();
+  upstream = await startUpstream();
   const upstreamPort = upstream.address().port;
   const shim = path.join(binDir, 'opencode');
   fs.writeFileSync(
@@ -359,7 +393,7 @@ const BASE = `({
   fs.chmodSync(shim, 0o755);
 
   const port = await freePort();
-  const proc = startProxy({
+  proc = startProxy({
     OCS_PORT: String(port),
     OCS_HOST: '127.0.0.1',
     OCS_ALLOW: '127.0.0.0/8',
@@ -368,7 +402,7 @@ const BASE = `({
     PATH: binDir + path.delimiter + process.env.PATH,
   });
   const base = 'http://127.0.0.1:' + port;
-  const chrome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-mobile-chrome-'));
+  chrome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-mobile-chrome-'));
 
   try {
     await waitReady(port, proc, 15000);
@@ -659,14 +693,8 @@ const BASE = `({
     ckTrue('桌面标题行也显示问询徽标', askD.headHidden === false && askD.headText === '⚑ 1', JSON.stringify(askD));
     cdpD.close();
   } finally {
-    for (const cdp of [...activeChromes]) {
-      try { cdp.close(); } catch (_) { /* 已关闭 */ }
-    }
     await sleep(100);
-    proc.child.kill();
-    upstream.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
-    fs.rmSync(chrome, { recursive: true, force: true });
+    cleanup();
   }
 
   console.log('结果: ' + pass + ' 通过, ' + fail + ' 失败');

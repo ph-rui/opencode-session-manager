@@ -17,7 +17,14 @@ AUTH=()
 
 DIR="/tmp/oc-cap-a-$$"
 DIR2="/tmp/oc-cap-b-$$"
-mkdir -p "$DIR" "$DIR2"
+WORK="$DIR/work"
+mkdir -p "$DIR" "$DIR2" "$WORK"
+RAW="$WORK/raw.json"
+SAN="$WORK/san.json"
+WRAPPED="$WORK/wrapped.json"
+IMPJSON="$WORK/imp.json"
+SAMEID="$WORK/sameid.json"
+NOPRJ="$WORK/noprj.json"
 
 pass=0
 fail=0
@@ -34,6 +41,9 @@ cleanup() {
   rm -rf "$DIR" "$DIR2"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 echo "=== 新建会话(POST /api/session) ==="
 
@@ -77,45 +87,45 @@ ck "$(curl -s "${AUTH[@]}" "$PROXY/api/session/$SID" | jqget "d['data'].get('met
 echo
 echo "=== 导出(GET /api/experimental/session/:id/export) ==="
 
-curl -s "${AUTH[@]}" "$PROXY/api/experimental/session/$SID/export?sanitize=false" > /tmp/oc-cap-raw-$$.json
-curl -s "${AUTH[@]}" "$PROXY/api/experimental/session/$SID/export?sanitize=true" > /tmp/oc-cap-san-$$.json
+curl -s "${AUTH[@]}" "$PROXY/api/experimental/session/$SID/export?sanitize=false" > "$RAW"
+curl -s "${AUTH[@]}" "$PROXY/api/experimental/session/$SID/export?sanitize=true" > "$SAN"
 
-ck "$(jqget "isinstance(d['data'].get('messages'),list)" < /tmp/oc-cap-raw-$$.json)" True "导出含 messages 数组"
-ck "$(jqget "d['data']['info']['title']" < /tmp/oc-cap-raw-$$.json)" "D 组新建探测" "sanitize=false 保留标题"
-ck "$(jqget "'redacted' in d['data']['info']['title']" < /tmp/oc-cap-san-$$.json)" True "sanitize=true 标题已脱敏"
+ck "$(jqget "isinstance(d['data'].get('messages'),list)" < "$RAW")" True "导出含 messages 数组"
+ck "$(jqget "d['data']['info']['title']" < "$RAW")" "D 组新建探测" "sanitize=false 保留标题"
+ck "$(jqget "'redacted' in d['data']['info']['title']" < "$SAN")" True "sanitize=true 标题已脱敏"
 ck "$(code "$PROXY/api/experimental/session/ses_nope/export?sanitize=true")" 404 "导出不存在的会话 → 404"
 
 echo
 echo "=== 导入(POST /api/experimental/session/import) ==="
 
 # 客户端应把导出文件解包成 {info, messages},并换一个新 ID(服务端对同 ID 返回 409)
-python3 - "$SID" "$DIR2" "$$" <<'EOF'
-import json, random, sys, string
-sid, dir2, pid = sys.argv[1], sys.argv[2], sys.argv[3]
-raw = json.load(open('/tmp/oc-cap-raw-%s.json' % pid))
+python3 - "$SID" "$DIR2" "$WORK" <<'EOF'
+import json, random, sys, string, os
+sid, dir2, work = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = json.load(open(os.path.join(work, 'raw.json')))
 data = raw['data']
 alpha = string.ascii_lowercase + string.digits
 newid = 'ses_' + ''.join(random.choice(alpha) for _ in range(24))
 # 1) 原样(未解包)提交 → 服务端要求顶层 info
-json.dump(raw, open('/tmp/oc-cap-imp-wrapped-%s.json' % pid, 'w'))
+json.dump(raw, open(os.path.join(work, 'wrapped.json'), 'w'))
 # 2) 解包 + 换 ID + 指定目标目录
 info = dict(data['info']); info['id'] = newid
 json.dump({'info': info, 'messages': data['messages'], 'location': {'directory': dir2}},
-          open('/tmp/oc-cap-imp-%s.json' % pid, 'w'))
+          open(os.path.join(work, 'imp.json'), 'w'))
 # 3) 同 ID 再导一次(应 409)
 json.dump({'info': dict(data['info']), 'messages': data['messages'], 'location': {'directory': dir2}},
-          open('/tmp/oc-cap-imp-sameid-%s.json' % pid, 'w'))
+          open(os.path.join(work, 'sameid.json'), 'w'))
 # 4) 缺 projectID(应 400)
 info2 = dict(data['info']); info2['id'] = newid + 'x'; info2.pop('projectID', None)
-json.dump({'info': info2, 'messages': data['messages']}, open('/tmp/oc-cap-imp-noprj-%s.json' % pid, 'w'))
+json.dump({'info': info2, 'messages': data['messages']}, open(os.path.join(work, 'noprj.json'), 'w'))
 print(newid)
 EOF
 
-ck "$(code -X POST -H 'content-type: application/json' -d @/tmp/oc-cap-imp-wrapped-$$.json \
+ck "$(code -X POST -H 'content-type: application/json' -d @"$WRAPPED" \
   "$PROXY/api/experimental/session/import")" 400 \
   "提交未解包的导出文件(顶层缺 info)→ 400(前端必须解包 .data)"
 
-IMP=$(curl -s "${AUTH[@]}" -X POST -H 'content-type: application/json' -d @/tmp/oc-cap-imp-$$.json \
+IMP=$(curl -s "${AUTH[@]}" -X POST -H 'content-type: application/json' -d @"$IMPJSON" \
   "$PROXY/api/experimental/session/import")
 ISID=$(echo "$IMP" | jqget "d['data']['id']")
 ck "$(echo "$IMP" | jqget "bool(d.get('data') and d['data'].get('id'))")" True "导入返回新会话"
@@ -123,18 +133,15 @@ ck "$(echo "$IMP" | jqget "d['data']['location']['directory']")" "$DIR2" "导入
 ck "$(echo "$IMP" | jqget "d['data']['title']")" "D 组新建探测" "导入保留标题"
 ck "$(echo "$IMP" | jqget "d['data']['id'] != '$SID'")" True "导入使用新 ID"
 
-ck "$(code -X POST -H 'content-type: application/json' -d @/tmp/oc-cap-imp-sameid-$$.json \
+ck "$(code -X POST -H 'content-type: application/json' -d @"$SAMEID" \
   "$PROXY/api/experimental/session/import")" 409 "同 ID 重复导入 → 409(前端据此换 ID 重试)"
 
-ck "$(code -X POST -H 'content-type: application/json' -d @/tmp/oc-cap-imp-noprj-$$.json \
+ck "$(code -X POST -H 'content-type: application/json' -d @"$NOPRJ" \
   "$PROXY/api/experimental/session/import")" 400 "缺 info.projectID → 400"
 
 # 导入后的会话应出现在列表里,并带 messages
 ck "$(curl -s "${AUTH[@]}" "$PROXY/api/session/$ISID/message?limit=10" | jqget "isinstance(d.get('data'),list)")" True \
   "导入的会话可读取消息"
-
-rm -f /tmp/oc-cap-raw-$$.json /tmp/oc-cap-san-$$.json /tmp/oc-cap-imp-$$.json \
-  /tmp/oc-cap-imp-wrapped-$$.json /tmp/oc-cap-imp-sameid-$$.json /tmp/oc-cap-imp-noprj-$$.json
 
 echo
 echo "结果: $pass 通过, $fail 失败"

@@ -96,7 +96,23 @@ function get(port, p, onChunk) {
 (async () => {
   console.log('=== SSE 摘图(端到端:真代理 + 假上游) ===\n');
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-sse-e2e-'));
+  let tmp = null;
+  let upstream = null;
+  let proxy = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (proxy) proxy.kill('SIGKILL'); } catch (_) {}
+    try { if (upstream) upstream.close(); } catch (_) {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanup(); process.exit(143); });
+  process.on('SIGHUP', () => { cleanup(); process.exit(129); });
+
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-sse-e2e-'));
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin);
   const cfg = path.join(tmp, 'cfg');
@@ -105,7 +121,7 @@ function get(port, p, onChunk) {
 
   /* 上游:发一串帧,帧之间留缝(为了证明「早到的先到」) */
   let upstreamPort = 0;
-  const upstream = http.createServer((req, res) => {
+  upstream = http.createServer((req, res) => {
     if (!/^\/api\/event/.test(req.url)) {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end('{"error":"nope"}');
@@ -136,7 +152,7 @@ function get(port, p, onChunk) {
   fs.chmodSync(fake, 0o755);
 
   const proxyPort = await freePort();
-  const proxy = spawn(NODE, [path.join(ROOT, 'server.js')], {
+  proxy = spawn(NODE, [path.join(ROOT, 'server.js')], {
     env: Object.assign({}, process.env, {
       PATH: bin + ':' + (process.env.PATH || ''),
       OCS_PORT: String(proxyPort),
@@ -151,13 +167,6 @@ function get(port, p, onChunk) {
   let proxyLog = '';
   proxy.stdout.on('data', (c) => { proxyLog += c; });
   proxy.stderr.on('data', (c) => { proxyLog += c; });
-
-  const cleanup = () => {
-    try { proxy.kill('SIGKILL'); } catch (_) {}
-    try { upstream.close(); } catch (_) {}
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
-  };
-  process.on('exit', cleanup);
 
   try {
     // 等代理起来

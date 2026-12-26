@@ -581,12 +581,28 @@ async function waitReady(port, proc, timeoutMs) {
     process.exit(1);
   }
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-list-'));
+  let tmp = null;
+  let upstream = null;
+  let proc = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (proc) proc.child.kill('SIGKILL'); } catch (_) {}
+    try { if (upstream) upstream.server.close(); } catch (_) {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanup(); process.exit(143); });
+  process.on('SIGHUP', () => { cleanup(); process.exit(129); });
+
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-list-'));
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(tmp, 'service.json'), JSON.stringify({ password: 'test-pw' }));
 
-  const upstream = await startUpstream();
+  upstream = await startUpstream();
   const upstreamPort = upstream.server.address().port;
   const shim = path.join(binDir, 'opencode');
   fs.writeFileSync(
@@ -601,7 +617,7 @@ async function waitReady(port, proc, timeoutMs) {
   fs.chmodSync(shim, 0o755);
 
   const port = await freePort();
-  const proc = startProxy({
+  proc = startProxy({
     OCS_PORT: String(port),
     OCS_HOST: '127.0.0.1',
     OCS_ALLOW: '127.0.0.0/8',
@@ -1942,9 +1958,7 @@ async function waitReady(port, proc, timeoutMs) {
     console.log('FAIL: 未捕获错误 — ' + (e && e.message ? e.message : e));
     console.log('代理日志:\n' + proc.log());
   } finally {
-    proc.child.kill('SIGKILL');
-    upstream.server.close();
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+    cleanup();
   }
 
   console.log('结果: ' + pass + ' 通过, ' + fail + ' 失败');

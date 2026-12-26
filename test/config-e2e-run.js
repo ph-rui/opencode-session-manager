@@ -78,7 +78,21 @@ function readJson(file) {
 }
 
 (async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-config-e2e-'));
+  let tmp = null;
+  let proxy = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try { if (proxy) proxy.kill('SIGKILL'); } catch (_) {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanup(); process.exit(143); });
+  process.on('SIGHUP', () => { cleanup(); process.exit(129); });
+
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-config-e2e-'));
   const cfg = path.join(tmp, 'cfg');
   const bin = path.join(tmp, 'bin');
   const upload = path.join(tmp, 'uploads');
@@ -112,7 +126,7 @@ function readJson(file) {
   // 默认跑 Node 版；OCS_SERVER_BIN 可指向另一份实现（例如 rust/target/release/ocs），
   // 同一批断言因此也能用来比对新旧实现。环境变量、端口、临时目录的约定完全相同。
   const serverCmd = process.env.OCS_SERVER_BIN || '';
-  const proxy = spawn(
+  proxy = spawn(
     serverCmd || NODE,
     serverCmd ? [] : [path.join(ROOT, 'server.js')],
     {
@@ -131,12 +145,6 @@ function readJson(file) {
   let log = '';
   proxy.stdout.on('data', (c) => { log += c; });
   proxy.stderr.on('data', (c) => { log += c; });
-
-  const cleanup = () => {
-    try { proxy.kill('SIGKILL'); } catch (_) {}
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
-  };
-  process.on('exit', cleanup);
 
   // 等代理起来(鉴权开着,所以带凭据探)
   let up = false;

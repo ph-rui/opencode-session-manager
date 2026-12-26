@@ -15,6 +15,13 @@ fi
 AUTH=()
 [ -n "${OCS_AUTH:-}" ] && AUTH=(-u "$OCS_AUTH")
 
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/oc-smoke-XXXXXX")"
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
 pass=0
 fail=0
 ck() { # got want label
@@ -985,11 +992,11 @@ else
   echo "FAIL: 静态资源缺 cache-control: no-cache"; fail=$((fail + 1))
 fi
 ETAG=$(printf '%s' "$H_STYLES" | grep -i '^etag:' | tr -d '\r' | cut -d' ' -f2)
-SIZE304=$(curl -s -o /dev/null -w '%{size_download}' "${AUTH[@]}" -H "If-None-Match: $ETAG" -D /tmp/oc-304.h "$PROXY/styles.css")
-if has "$(cat /tmp/oc-304.h)" '304 Not Modified' && [ "$SIZE304" = 0 ]; then
+SIZE304=$(curl -s -o /dev/null -w '%{size_download}' "${AUTH[@]}" -H "If-None-Match: $ETAG" -D "$WORK/304.h" "$PROXY/styles.css")
+if has "$(cat "$WORK/304.h")" '304 Not Modified' && [ "$SIZE304" = 0 ]; then
   echo "PASS: 内容没变时回 304 且不重发正文(省流量,但绝不给你旧内容)"; pass=$((pass + 1))
 else
-  echo "FAIL: 带 if-none-match 重发没拿到 304(拿到 $(head -1 /tmp/oc-304.h) / ${SIZE304} 字节)"; fail=$((fail + 1))
+  echo "FAIL: 带 if-none-match 重发没拿到 304(拿到 $(head -1 "$WORK/304.h") / ${SIZE304} 字节)"; fail=$((fail + 1))
 fi
 H_API=$(curl -s -D - -o /dev/null "${AUTH[@]}" "$PROXY/api/session?limit=1")
 if has "$H_API" 'cache-control: no-store'; then
@@ -997,7 +1004,6 @@ if has "$H_API" 'cache-control: no-store'; then
 else
   echo "FAIL: /api/ 响应没有 cache-control: no-store"; fail=$((fail + 1))
 fi
-rm -f /tmp/oc-304.h
 
 sse=$(timeout 3 curl -s -N "${AUTH[@]}" "$PROXY/api/event" | head -c 4000)
 if has "$sse" 'server.connected'; then

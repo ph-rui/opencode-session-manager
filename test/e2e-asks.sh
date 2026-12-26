@@ -28,6 +28,9 @@ cleanup() {
   rm -rf "$DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 SID=$(curl -s "${AUTH[@]}" -X POST -H 'content-type: application/json' \
   -d "{\"location\":{\"directory\":\"$DIR\"}}" "$PROXY/api/session" | jqget "d['data']['id']")

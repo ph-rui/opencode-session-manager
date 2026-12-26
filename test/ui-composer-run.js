@@ -80,14 +80,17 @@ const server = http.createServer((req, res) => {
 let child = null;
 let finished = false;
 let profileDir = null;
+function killFirefox() {
+  if (!child) return;
+  if (process.platform !== 'win32') {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch (_) {}
+  }
+  try { child.kill('SIGKILL'); } catch (_) {}
+}
 function finish(code) {
   if (finished) return;
   finished = true;
-  if (child) {
-    try {
-      child.kill('SIGKILL');
-    } catch (_) {}
-  }
+  killFirefox();
   server.close();
   setTimeout(() => {
     if (profileDir) {
@@ -98,6 +101,9 @@ function finish(code) {
     process.exit(code);
   }, 100);
 }
+process.on('SIGINT', () => finish(130));
+process.on('SIGTERM', () => finish(143));
+process.on('SIGHUP', () => finish(129));
 
 server.listen(0, '127.0.0.1', () => {
   const port = server.address().port;
@@ -106,6 +112,7 @@ server.listen(0, '127.0.0.1', () => {
   console.log('服务 ' + url);
   child = spawn('firefox', ['--headless', '--no-remote', '--new-instance', '--profile', profile, url], {
     stdio: 'ignore',
+    detached: process.platform !== 'win32',
   });
   child.on('exit', (code) => {
     setTimeout(() => {

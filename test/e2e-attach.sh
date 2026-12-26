@@ -34,11 +34,16 @@ urlenc() { python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv
 DIR="/tmp/oc-attach-e2e-$$"
 mkdir -p "$DIR"
 SID=""
+DEST=""
 cleanup() {
   [ -n "$SID" ] && curl -s -o /dev/null "${AUTH[@]}" -X DELETE "$PROXY/api/session/$SID"
+  [ -n "$DEST" ] && rm -f "$DEST"
   rm -rf "$DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 echo "== 0) 面板与附件暂存目录 =="
 H=$(curl -s "${AUTH[@]}" "$PROXY/__health")

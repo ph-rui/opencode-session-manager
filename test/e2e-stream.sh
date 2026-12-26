@@ -28,12 +28,21 @@ jqget() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
 code() { curl -s -o /dev/null -w '%{http_code}' "${AUTH[@]}" "$@"; }
 
 SID=""
+EVPID=""
 cleanup() {
+  if [ -n "$EVPID" ]; then
+    kill "$EVPID" 2>/dev/null || true
+    wait "$EVPID" 2>/dev/null || true
+    EVPID=""
+  fi
   [ -n "$SID" ] && curl -s -o /dev/null "${AUTH[@]}" -X POST "$PROXY/api/session/$SID/interrupt"
   [ -n "$SID" ] && curl -s -o /dev/null "${AUTH[@]}" -X DELETE "$PROXY/api/session/$SID"
   rm -rf "$DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 echo "=== 只读契约:事件流形状(不消耗模型) ==="
 
@@ -125,6 +134,7 @@ else:
   sleep 1
   kill "$EVPID" 2>/dev/null || true
   wait "$EVPID" 2>/dev/null || true
+  EVPID=""
 
   # 事件分析:把事实打平成 key=value,再由 bash 断言
   REPORT="$DIR/report.txt"

@@ -127,12 +127,30 @@ async function waitReady(port, proc, timeoutMs) {
     process.exit(1);
   }
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-'));
+  let tmp = null;
+  let upstream = null;
+  let proc = null;
+  let authProc = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (authProc) { try { authProc.child.kill('SIGKILL'); } catch (_) {} }
+    try { if (proc) proc.child.kill('SIGKILL'); } catch (_) {}
+    try { if (upstream) upstream.close(); } catch (_) {}
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+  };
+  process.on('exit', cleanup);
+  process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanup(); process.exit(143); });
+  process.on('SIGHUP', () => { cleanup(); process.exit(129); });
+
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocs-ssr-'));
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(tmp, 'service.json'), JSON.stringify({ password: 'test-pw' }));
 
-  const upstream = await startUpstream();
+  upstream = await startUpstream();
   const upstreamPort = upstream.address().port;
   const shim = path.join(binDir, 'opencode');
   fs.writeFileSync(
@@ -155,8 +173,7 @@ async function waitReady(port, proc, timeoutMs) {
     OCS_UPLOAD_DIR: path.join(tmp, 'uploads'),
     PATH: binDir + path.delimiter + process.env.PATH,
   };
-  let proc = startProxy(baseEnv);
-  let authProc = null;
+  proc = startProxy(baseEnv);
 
   try {
     await waitReady(port, proc, 10000);
@@ -314,10 +331,7 @@ async function waitReady(port, proc, timeoutMs) {
     console.log('FAIL: 未捕获错误 — ' + (e && e.message ? e.message : e));
     console.log('代理日志:\n' + proc.log());
   } finally {
-    if (authProc) authProc.child.kill('SIGKILL');
-    proc.child.kill('SIGKILL');
-    upstream.close();
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
+    cleanup();
   }
 
   console.log('结果: ' + pass + ' 通过, ' + fail + ' 失败');

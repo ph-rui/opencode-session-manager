@@ -40,6 +40,9 @@ cleanup() {
   rm -rf "$DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 msgs() { curl -s "${AUTH[@]}" "$PROXY/api/session/$SID/message?order=desc&limit=50"; }
 last_user_text() {
@@ -96,19 +99,19 @@ N0=$(msgs | jqget "len(d.get('data',[]))")
 
 echo
 echo "== 3) 未知命令:404,且不留任何消息 =="
-C=$(codebody /tmp/oc-e2e-cmd-err.json -X POST -H 'content-type: application/json' \
+C=$(codebody "$DIR/cmd-err.json" -X POST -H 'content-type: application/json' \
   -d '{"name":"definitely_not_a_command","text":"x"}' "$PROXY/api/session/$SID/command")
 ck "$C" "404" "未知命令回 404"
-ck "$(jqget "d.get('_tag')" < /tmp/oc-e2e-cmd-err.json)" "CommandNotFoundError" "错误类型是 CommandNotFoundError"
+ck "$(jqget "d.get('_tag')" < "$DIR/cmd-err.json")" "CommandNotFoundError" "错误类型是 CommandNotFoundError"
 ck "$(msgs | jqget "len(d.get('data',[]))")" "$N0" "未知命令不会落任何消息(前端不会看到莫名其妙的回合)"
 
 echo
 echo "== 4) 缺 text:400(所以前端发命令一律带上 text) =="
-C=$(codebody /tmp/oc-e2e-cmd-miss.json -X POST -H 'content-type: application/json' \
+C=$(codebody "$DIR/cmd-miss.json" -X POST -H 'content-type: application/json' \
   -d '{"name":"hello"}' "$PROXY/api/session/$SID/command")
 ck "$C" "400" "缺 text 回 400"
-ck "$(jqget "d.get('_tag')" < /tmp/oc-e2e-cmd-miss.json)" "InvalidRequestError" "错误类型是 InvalidRequestError"
-has /tmp/oc-e2e-cmd-miss.json 'text' "报错指明缺的是 text"
+ck "$(jqget "d.get('_tag')" < "$DIR/cmd-miss.json")" "InvalidRequestError" "错误类型是 InvalidRequestError"
+has "$DIR/cmd-miss.json" 'text' "报错指明缺的是 text"
 ck "$(msgs | jqget "len(d.get('data',[]))")" "$N0" "400 同样不会落消息"
 
 echo
@@ -127,10 +130,10 @@ ck "$(msgs | jqget "len(d.get('data',[]))")" "$((N0 + 1))" "只多出这一条�
 
 echo
 echo "== 6) 面板动作类命令对应的端点 =="
-CK=$(curl -s -o /tmp/oc-e2e-compact.json -w '%{http_code}' "${AUTH[@]}" -X POST -H 'content-type: application/json' \
+CK=$(curl -s -o "$DIR/compact.json" -w '%{http_code}' "${AUTH[@]}" -X POST -H 'content-type: application/json' \
   -d '{}' "$PROXY/api/session/$SID/compact")
 ck "$CK" "200" "POST /compact 可用(面板 /compact)"
-ck "$(jqget "d['data']['type']" < /tmp/oc-e2e-compact.json)" "compaction" "compact 返回一条 compaction 记录"
+ck "$(jqget "d['data']['type']" < "$DIR/compact.json")" "compaction" "compact 返回一条 compaction 记录"
 MID=$(msgs | jqget "next((m['id'] for m in d.get('data',[]) if m.get('type')=='user'), '')")
 if [ -n "$MID" ]; then echo "PASS: 取到用户消息 ID($MID)"; pass=$((pass + 1)); else echo "FAIL: 取不到用户消息 ID"; fail=$((fail + 1)); fi
 RC=$(code -X POST -H 'content-type: application/json' -d "{\"messageID\":\"$MID\",\"files\":true}" \
