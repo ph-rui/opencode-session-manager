@@ -576,25 +576,26 @@ install -m 755 target/release/ocs ~/.local/bin/ocs   # 默认单元的执行路�
 已对齐 `server.js` 的全部端点:静态托管、`/api/*` 透明代理、SSE 按行改写、Basic 鉴权、
 来源白名单、`/__health`、附件暂存、`/__config/diffs`、`/__fs/mkdir`、更新检查与更新说明。
 
-本机实测(同一 OpenCode 服务):空闲 RSS 5.2 MB(Node 版 108.7 MB);`smoke.sh` 412 通过、0 失败,
-`e2e-*` 各套件 0 失败,`config-e2e` 用 `OCS_SERVER_BIN` 指向 Rust 二进制后 50 项 0 失败;
-换成 Rust 作默认入口(`49450`)后同一批套件重跑,结果相同。
+本机实测(同一 OpenCode 服务):空闲 RSS 5.2 MB(Node 版 108.7 MB)。`smoke.sh` 412 项通过、0 失败,
+`e2e-*` 各套件 0 失败;`config-e2e` 默认跑 Node 版 50 项 0 失败,用 `OCS_SERVER_BIN` 指向 Rust 二进制后
+49 项 0 失败。`smoke.sh` 与 `e2e-*.sh` 断言的是 SPA 页面,在 Node 版(`49451`)上运行;Rust 默认入口
+(`49450`)提供 SSR 页面,由 `ssr-*.js`、`wasm-ui-run.js` 与 Rust/wasm 单测覆盖。
 模块映射、逐项测试结果与已知差异见 [`rust/README.md`](rust/README.md)。
 
 ## 测试
 
-前置:OpenCode 服务已运行,且本代理已启动。凭据从 `~/.config/opencode-session-manager/env` 读取(可用 `OCS_AUTH` 覆盖)。
+前置:OpenCode 服务已运行,且 Node 版代理已在 `49451` 启动(可通过 `OCS_PORT` 覆盖)。凭据从 `~/.config/opencode-session-manager/env` 读取(可用 `OCS_AUTH` 覆盖)。`smoke.sh` 与 `e2e-*.sh` 断言的是 SPA 页面;Rust 默认入口 `49450` 的 SSR 页面测试见 `rust/README.md`。
 
 ```bash
-bash test/smoke.sh            # 代理层:健康检查/静态托管/鉴权注入/SSE/密码不外泄/顶栏结构/工具卡片样式/问询·控制·能力扩展端点与控件
-bash test/e2e-asks.sh         # 问询端到端(纯 curl):创建表单→应答/取消→状态核对→负例
-bash test/e2e-controls.sh     # 会话控制端到端(纯 curl):agent/model 切换、中断、inbox 改投递/取消
-OCS_E2E_LLM=1 bash test/e2e-controls.sh   # 追加真实运行中的 queue/steer/interrupt 用例(会消耗一次很小的模型调用)
-bash test/e2e-capabilities.sh # 能力扩展端到端(纯 curl):新建→归档→导出→导入(含 409/400 负例)→清理
-bash test/e2e-stream.sh       # 流式端到端(纯 curl):事件流形状;默认只跑不消耗模型的部分
-OCS_E2E_LLM=1 OCS_E2E_MODEL=company/deepseek-v4-flash bash test/e2e-stream.sh   # 追加真实逐 token 流式断言
-bash test/e2e-attach.sh       # 文件附件端到端(纯 curl):上传写盘 → @ 补全数据源 → 附件落库形状 → 非法 uri 负例
-bash test/e2e-commands.sh     # 命令面板端到端(纯 curl):GET /api/command 契约 → 未知命令 404 → 缺 text 400 → 真命令展开成提示词 → compact/revert 端点
+OCS_PORT=49451 bash test/smoke.sh            # 代理层:健康检查/静态托管/鉴权注入/SSE/密码不外泄/顶栏结构/工具卡片样式/问询·控制·能力扩展端点与控件
+OCS_PORT=49451 bash test/e2e-asks.sh         # 问询端到端(纯 curl):创建表单→应答/取消→状态核对→负例
+OCS_PORT=49451 bash test/e2e-controls.sh     # 会话控制端到端(纯 curl):agent/model 切换、中断、inbox 改投递/取消
+OCS_PORT=49451 OCS_E2E_LLM=1 bash test/e2e-controls.sh   # 追加真实运行中的 queue/steer/interrupt 用例(会消耗一次很小的模型调用)
+OCS_PORT=49451 bash test/e2e-capabilities.sh # 能力扩展端到端(纯 curl):新建→归档→导出→导入(含 409/400 负例)→清理
+OCS_PORT=49451 bash test/e2e-stream.sh       # 流式端到端(纯 curl):事件流形状;默认只跑不消耗模型的部分
+OCS_PORT=49451 OCS_E2E_LLM=1 OCS_E2E_MODEL=company/deepseek-v4-flash bash test/e2e-stream.sh   # 追加真实逐 token 流式断言
+OCS_PORT=49451 bash test/e2e-attach.sh       # 文件附件端到端(纯 curl):上传写盘 → @ 补全数据源 → 附件落库形状 → 非法 uri 负例
+OCS_PORT=49451 bash test/e2e-commands.sh     # 命令面板端到端(纯 curl):GET /api/command 契约 → 未知命令 404 → 缺 text 400 → 真命令展开成提示词 → compact/revert 端点
 node test/ui-asks-run.js      # 问询前端逻辑(无头 Firefox;缺 firefox 时自动跳过)
 node test/ui-controls-run.js  # 会话控制前端逻辑(无头 Firefox;缺 firefox 时自动跳过)
 node test/ui-capabilities-run.js  # 能力扩展前端逻辑(无头 Firefox;缺 firefox 时自动跳过)

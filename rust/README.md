@@ -361,7 +361,7 @@ OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-page-run.js        # 44 / 
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-list-run.js        # 597 / 0
 OCS_SERVER_BIN=$PWD/target/debug/ocs node ../test/ssr-mobile-run.js      # 82 / 0(窄屏/触控)
 node ../test/wasm-ui-run.js                         # 791 / 0(无头 Chromium)
-OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 50 / 0
+OCS_SERVER_BIN=$PWD/target/release/ocs node ../test/config-e2e-run.js   # 49 / 0
 OCS_PORT=49451 bash ../test/smoke.sh                # 412 / 0
 OCS_PORT=49451 bash ../test/e2e-asks.sh             # 15 / 0
 OCS_PORT=49451 bash ../test/e2e-attach.sh           # 40 / 0
