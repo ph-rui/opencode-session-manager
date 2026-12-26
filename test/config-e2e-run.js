@@ -106,6 +106,9 @@ function readJson(file) {
   const jsonAuth = { authorization: authHeader, 'content-type': 'application/json' };
 
   const port = await freePort();
+  const origin = 'http://127.0.0.1:' + port;
+  let csrf = '';
+  let jsonWrite = null;
   // 默认跑 Node 版；OCS_SERVER_BIN 可指向另一份实现（例如 rust/target/release/ocs），
   // 同一批断言因此也能用来比对新旧实现。环境变量、端口、临时目录的约定完全相同。
   const serverCmd = process.env.OCS_SERVER_BIN || '';
@@ -170,9 +173,53 @@ function readJson(file) {
     ckTrue('/__health:diffMtime 是数字', typeof (r.json && r.json.diffMtime) === 'number' && r.json.diffMtime > 0);
     ck('/__health:不缓存', r.headers['cache-control'], 'no-store');
 
-    /* ③ PATCH 只改 view,其它键原样保留 */
+    /* 页面下发 CSRF 令牌：Node 版注入 body[data-csrf]，Rust 版在 settings 表单里 */
+    r = await request(port, 'GET', serverCmd ? '/settings' : '/', { headers: withAuth });
+    ck('页面可打开并下发 CSRF', r.status, 200);
+    const setCookies = r.headers['set-cookie'] || [];
+    const htmlToken = serverCmd
+      ? (/name="csrf" value="([0-9a-f]+)"/.exec(r.raw) || [])[1]
+      : (/data-csrf="([0-9a-f]+)"/.exec(r.raw) || [])[1];
+    ckTrue('页面 HTML 带 data-csrf/csrf 令牌', !!htmlToken);
+    ckTrue('响应下发 ocs_csrf HttpOnly cookie',
+      setCookies.some((line) => line.includes('ocs_csrf=' + htmlToken) && /HttpOnly/i.test(line)));
+    csrf = htmlToken || '';
+    jsonWrite = Object.assign({}, jsonAuth, {
+      origin,
+      cookie: 'ocs_csrf=' + csrf,
+      'x-ocs-csrf': csrf,
+    });
+    if (!serverCmd) {
+      r = await request(port, 'GET', '/%E0%A4%A', { headers: withAuth });
+      ck('静态路径非法 URL 编码是 400', r.status, 400);
+    }
+
+    /* 写端点先过同源 + CSRF */
     r = await request(port, 'PATCH', '/__config/diffs', {
       headers: jsonAuth, body: JSON.stringify({ view: 'unified' }),
+    });
+    ck('/__config/diffs:PATCH 缺 Origin/CSRF 是 403', r.status, 403);
+    ck('缺 Origin/CSRF 时没改文件', readJson(cli).diffs.view, 'split');
+    r = await request(port, 'PATCH', '/__config/diffs', {
+      headers: Object.assign({}, jsonAuth, { origin, cookie: 'ocs_csrf=' + csrf, 'x-ocs-csrf': 'bad' }),
+      body: JSON.stringify({ view: 'unified' }),
+    });
+    ck('/__config/diffs:PATCH 错误令牌是 403', r.status, 403);
+    r = await request(port, 'PATCH', '/__config/diffs', {
+      headers: Object.assign({}, jsonWrite, { origin: 'http://evil.example' }),
+      body: JSON.stringify({ view: 'unified' }),
+    });
+    ck('/__config/diffs:PATCH 跨站 Origin 是 403', r.status, 403);
+    r = await request(port, 'POST', '/__update', { headers: jsonAuth });
+    ck('/__update:缺同源/CSRF 是 403', r.status, 403);
+    r = await request(port, 'POST', '/__fs/mkdir', {
+      headers: jsonAuth, body: JSON.stringify({ path: path.join(tmp, 'should-not-exist') }),
+    });
+    ck('/__fs/mkdir:缺同源/CSRF 是 403', r.status, 403);
+
+    /* ③ PATCH 只改 view,其它键原样保留 */
+    r = await request(port, 'PATCH', '/__config/diffs', {
+      headers: jsonWrite, body: JSON.stringify({ view: 'unified' }),
     });
     ck('/__config/diffs:PATCH unified 是 200', r.status, 200);
     ck('/__config/diffs:PATCH 回新值', r.json && r.json.view, 'unified');
@@ -194,26 +241,26 @@ function readJson(file) {
 
     /* auto 也收 */
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'auto' }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'auto' }),
     });
     ck('PATCH auto 是 200', r.status, 200);
     ck('PATCH auto 落盘', readJson(cli).diffs.view, 'auto');
 
     /* ④ 非法输入 */
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'sideways' }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'sideways' }),
     });
     ck('非法 view 是 400', r.status, 400);
     ck('非法 view 没写坏文件', readJson(cli).diffs.view, 'auto');
 
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'split', extra: 1 }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'split', extra: 1 }),
     });
     ck('多余字段是 400', r.status, 400);
     ck('多余字段没写坏文件', readJson(cli).diffs.view, 'auto');
 
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: '{oops',
+      headers: jsonWrite, body: '{oops',
     });
     ck('坏 JSON 是 400', r.status, 400);
     ck('坏 JSON 没写坏文件', readJson(cli).diffs.view, 'auto');
@@ -229,7 +276,7 @@ function readJson(file) {
     ck('cli.json 缺失:view 是 null', r.json && r.json.view, null);
 
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'split' }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'split' }),
     });
     ck('cli.json 缺失:PATCH 能新建', r.status, 200);
     ck('新建文件里是 split', readJson(cli).diffs.view, 'split');
@@ -241,7 +288,7 @@ function readJson(file) {
     ck('坏 cli.json:GET 是 500', r.status, 500);
     ckTrue('坏 cli.json:带原因', !!(r.json && r.json.error));
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'unified' }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'unified' }),
     });
     ck('坏 cli.json:PATCH 是 500', r.status, 500);
     ck('坏 cli.json:原字节不动', fs.readFileSync(cli, 'utf8'), brokenRaw);
@@ -249,7 +296,7 @@ function readJson(file) {
     fs.writeFileSync(cli, '{"diffs":"not-an-object"}\n', { mode: 0o600 });
     const badShape = fs.readFileSync(cli, 'utf8');
     r = await request(port, 'PATCH', '/__config/diffs', {
-      headers: jsonAuth, body: JSON.stringify({ view: 'split' }),
+      headers: jsonWrite, body: JSON.stringify({ view: 'split' }),
     });
     ck('diffs 不是对象:PATCH 是 500', r.status, 500);
     ck('diffs 不是对象:原字节不动', fs.readFileSync(cli, 'utf8'), badShape);

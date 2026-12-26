@@ -5,11 +5,14 @@ use std::io;
 
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use bytes::BytesMut;
 use futures_util::StreamExt;
 use serde_json::Value;
 
 use crate::discover::auth_header;
 use crate::{sse, strip, util, AppState};
+
+const PROXY_BODY_MAX: usize = 128 * 1024 * 1024;
 
 const SKIP_REQUEST_HEADERS: [&str; 6] = [
     "host",
@@ -31,9 +34,35 @@ pub async fn handle(state: AppState, req: Request<Body>) -> Response<Body> {
     let payload: Option<Bytes> = if parts.method == Method::GET || parts.method == Method::HEAD {
         None
     } else {
-        match axum::body::to_bytes(body, usize::MAX).await {
-            Ok(b) if !b.is_empty() => Some(b),
-            _ => None,
+        let mut stream = body.into_data_stream();
+        let mut buf = BytesMut::new();
+        loop {
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    if buf.len().saturating_add(chunk.len()) > PROXY_BODY_MAX {
+                        return util::json_response(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            &serde_json::json!({ "error": "请求体过大" }),
+                        );
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                Some(Err(e)) => {
+                    return util::json_response(
+                        StatusCode::BAD_REQUEST,
+                        &serde_json::json!({
+                            "error": "读取请求体失败",
+                            "detail": e.to_string(),
+                        }),
+                    )
+                }
+                None => break,
+            }
+        }
+        if buf.is_empty() {
+            None
+        } else {
+            Some(buf.freeze())
         }
     };
     let url = parts
@@ -60,38 +89,38 @@ async fn proxy_once(
     payload: Option<Bytes>,
     attempt: u8,
 ) -> Response<Body> {
-    let snapshot = state.discovery.ensure(attempt > 0).await;
-    let Some(base) = snapshot.base.clone() else {
-        return util::json_response(
-            StatusCode::BAD_GATEWAY,
-            &serde_json::json!({
-                "error": "OpenCode 服务不可用",
-                "detail": snapshot.error,
-            }),
-        );
-    };
-    let target = format!("{base}{url}");
-
-    let mut headers = HeaderMap::new();
-    for (name, value) in request_headers.iter() {
-        if SKIP_REQUEST_HEADERS.contains(&name.as_str()) {
-            continue;
-        }
-        headers.append(name.clone(), value.clone());
-    }
-    let auth = auth_header(&snapshot.password);
-    if let Ok(v) = HeaderValue::from_str(&auth) {
-        headers.insert(header::AUTHORIZATION, v);
-    }
-    headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-
     let upstream = {
         let mut tries = attempt;
         loop {
+            let snapshot = state.discovery.ensure(tries > 0).await;
+            let Some(base) = snapshot.base.clone() else {
+                return util::json_response(
+                    StatusCode::BAD_GATEWAY,
+                    &serde_json::json!({
+                        "error": "OpenCode 服务不可用",
+                        "detail": snapshot.error,
+                    }),
+                );
+            };
+            let target = format!("{base}{url}");
+
+            let mut headers = HeaderMap::new();
+            for (name, value) in request_headers.iter() {
+                if SKIP_REQUEST_HEADERS.contains(&name.as_str()) {
+                    continue;
+                }
+                headers.append(name.clone(), value.clone());
+            }
+            let auth = auth_header(&snapshot.password);
+            if let Ok(v) = HeaderValue::from_str(&auth) {
+                headers.insert(header::AUTHORIZATION, v);
+            }
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+
             let request = state
                 .client
                 .request(method.clone(), &target)
-                .headers(headers.clone());
+                .headers(headers);
             let request = match &payload {
                 Some(b) => request.body(b.clone()),
                 None => request,
@@ -100,6 +129,8 @@ async fn proxy_once(
                 Ok(resp) => {
                     // 服务重启会更换密码；重读 service.json 后重试一次
                     if resp.status() == StatusCode::UNAUTHORIZED && tries < 1 {
+                        // 先把 401 响应体消费掉，避免占着上游连接。
+                        let _ = resp.bytes().await;
                         tries += 1;
                         state.discovery.ensure(true).await;
                         continue;

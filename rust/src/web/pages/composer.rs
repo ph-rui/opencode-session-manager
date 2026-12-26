@@ -72,6 +72,14 @@ pub async fn handle(
         );
     }
     let headers = req.headers().clone();
+    if !same_origin(&headers) {
+        return render::error(
+            StatusCode::FORBIDDEN,
+            "请求被拒绝",
+            "同源校验或 CSRF 令牌无效。请返回上一页重新提交。",
+            Some(&format!("/s/{session_id}")),
+        );
+    }
     let (mut input, pending) = match read_input(req).await {
         Ok(input) => input,
         Err(InputError::TooLarge) => {
@@ -92,7 +100,7 @@ pub async fn handle(
         }
     };
     let cookie = forms::cookie(&headers, "ocs_csrf");
-    if !same_origin(&headers) || !csrf::valid(cookie.as_deref(), &input.csrf) {
+    if !csrf::valid(cookie.as_deref(), &input.csrf) {
         return render::error(
             StatusCode::FORBIDDEN,
             "请求被拒绝",
@@ -193,22 +201,30 @@ async fn read_multipart(
 ) -> Result<(Input, Vec<PendingFile>), InputError> {
     let boundary = multer::parse_boundary(content_type)
         .map_err(|e| InputError::Bad(format!("multipart 头无效: {e}")))?;
+    let constraints = multer::Constraints::new().size_limit(
+        multer::SizeLimit::new()
+            .whole_stream((TOTAL_UPLOAD + BODY_LIMIT) as u64)
+            .per_field(BODY_LIMIT as u64)
+            .for_field("files", FILE_MAX as u64),
+    );
     let stream = req.into_body().into_data_stream();
-    let mut multipart = multer::Multipart::new(stream, boundary);
+    let mut multipart = multer::Multipart::with_constraints(stream, boundary, constraints);
     let mut input = Input::default();
     let mut pending: Vec<PendingFile> = Vec::new();
     let mut total = 0usize;
     loop {
         let next = multipart.next_field().await;
-        let Some(field) = next.map_err(|e| InputError::Bad(format!("解析 multipart 失败: {e}")))? else {
-            break;
+        let field = match next {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(e) => return Err(map_multipart_error(e, "解析 multipart 失败")),
         };
         let name = field.name().unwrap_or("").to_string();
         let file_name = field.file_name().map(str::to_string);
         let data = field
             .bytes()
             .await
-            .map_err(|e| InputError::Bad(format!("读取表单字段失败: {e}")))?;
+            .map_err(|e| map_multipart_error(e, "读取表单字段失败"))?;
         total += data.len();
         if total > TOTAL_UPLOAD + BODY_LIMIT {
             return Err(InputError::TooLarge);
@@ -251,6 +267,15 @@ async fn read_multipart(
         }
     }
     Ok((input, pending))
+}
+
+fn map_multipart_error(error: multer::Error, context: &str) -> InputError {
+    match error {
+        multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
+            InputError::TooLarge
+        }
+        other => InputError::Bad(format!("{context}: {other}")),
+    }
 }
 
 async fn save_file(state: &AppState, file: &PendingFile) -> Result<SavedFile, InputError> {

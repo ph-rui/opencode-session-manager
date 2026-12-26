@@ -154,11 +154,29 @@ pub async fn import(state: &AppState, req: Request<Body>) -> Response<Body> {
     if !content_type.starts_with("multipart/form-data") {
         return import_error("请用表单上传 JSON 文件。");
     }
+    if !same_origin(&headers) {
+        return render::error(
+            StatusCode::FORBIDDEN,
+            "请求被拒绝",
+            "同源校验或 CSRF 令牌无效。请返回上一页重新提交。",
+            Some("/new"),
+        );
+    }
     let boundary = match multer::parse_boundary(&content_type) {
         Ok(boundary) => boundary,
         Err(e) => return import_error(&format!("multipart 头无效：{e}")),
     };
-    let mut multipart = multer::Multipart::new(req.into_body().into_data_stream(), boundary);
+    let constraints = multer::Constraints::new().size_limit(
+        multer::SizeLimit::new()
+            .whole_stream((IMPORT_MAX + BODY_LIMIT) as u64)
+            .per_field(BODY_LIMIT as u64)
+            .for_field("file", IMPORT_MAX as u64),
+    );
+    let mut multipart = multer::Multipart::with_constraints(
+        req.into_body().into_data_stream(),
+        boundary,
+        constraints,
+    );
     let mut csrf_token = String::new();
     let mut directory = String::new();
     let mut file: Option<Vec<u8>> = None;
@@ -166,13 +184,13 @@ pub async fn import(state: &AppState, req: Request<Body>) -> Response<Body> {
         let field = match multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => break,
-            Err(e) => return import_error(&format!("解析上传失败：{e}")),
+            Err(e) => return import_multipart_error(e),
         };
         let name = field.name().unwrap_or("").to_string();
         let is_file = field.file_name().is_some();
         let data = match field.bytes().await {
             Ok(data) => data,
-            Err(e) => return import_error(&format!("读取上传字段失败：{e}")),
+            Err(e) => return import_multipart_error(e),
         };
         match name.as_str() {
             "csrf" => csrf_token = String::from_utf8_lossy(&data).into_owned(),
@@ -187,7 +205,7 @@ pub async fn import(state: &AppState, req: Request<Body>) -> Response<Body> {
         }
     }
     let cookie = forms::cookie(&headers, "ocs_csrf");
-    if !same_origin(&headers) || !csrf::valid(cookie.as_deref(), &csrf_token) {
+    if !csrf::valid(cookie.as_deref(), &csrf_token) {
         return render::error(
             StatusCode::FORBIDDEN,
             "请求被拒绝",
@@ -269,6 +287,15 @@ fn new_session_id() -> String {
         id.push(ALPHABET[byte as usize % ALPHABET.len()] as char);
     }
     id
+}
+
+fn import_multipart_error(error: multer::Error) -> Response<Body> {
+    match error {
+        multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
+            import_error("上传内容超过大小上限。")
+        }
+        other => import_error(&format!("读取上传字段失败：{other}")),
+    }
 }
 
 fn import_error(message: &str) -> Response<Body> {

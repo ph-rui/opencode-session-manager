@@ -151,12 +151,21 @@ async fn health_handler(state: &AppState) -> Response<Body> {
         if let Ok(v) = HeaderValue::from_str(&auth) {
             request = request.header(header::AUTHORIZATION, v);
         }
-        match request.send().await {
-            Ok(r) => {
-                ok = r.status().is_success();
-                detail = Some(format!("HTTP {}", r.status().as_u16()));
+        let probe = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let r = request.send().await?;
+            let status = r.status();
+            // 健康检查只看状态码，但要把响应体读掉，避免占住上游连接。
+            let _ = r.bytes().await;
+            Ok::<StatusCode, reqwest::Error>(status)
+        })
+        .await;
+        match probe {
+            Ok(Ok(status)) => {
+                ok = status.is_success();
+                detail = Some(format!("HTTP {}", status.as_u16()));
             }
-            Err(e) => detail = Some(e.to_string()),
+            Ok(Err(e)) => detail = Some(e.to_string()),
+            Err(_) => detail = Some("请求超时".to_string()),
         }
     } else {
         detail = Some(

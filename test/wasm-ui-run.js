@@ -444,6 +444,8 @@ function serveFixture() {
   let listFail = false;
   // 更新流程夹具：记录 POST /__update 次数，结果由 /debug/update 切换。
   let updatePosts = 0;
+  let updateCsrf = '';
+  let mkdirCsrf = '';
   let updateResult = { ok: true, newVersion: '9.9.9' };
   let ctrlRequests = [];
   // 回到前台补拉的夹具：wakeReady 打开后 /live 才回新消息。
@@ -1023,7 +1025,11 @@ function serveFixture() {
       }
       if (req.method === 'POST' && url.pathname === '/__update') {
         updatePosts += 1;
+        updateCsrf = String(req.headers['x-ocs-csrf'] || '');
         return ok('application/json; charset=utf-8', JSON.stringify(updateResult));
+      }
+      if (url.pathname === '/debug/csrf') {
+        return ok('application/json; charset=utf-8', JSON.stringify({ update: updateCsrf, mkdir: mkdirCsrf }));
       }
       if (url.pathname === '/debug/update') {
         if (url.searchParams.get('ok') === '0') {
@@ -1115,6 +1121,7 @@ function serveFixture() {
         return ok('application/json; charset=utf-8', JSON.stringify({ location: { directory: dir }, data }));
       }
       if (url.pathname === '/__fs/mkdir' && req.method === 'POST') {
+        mkdirCsrf = String(req.headers['x-ocs-csrf'] || '');
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
@@ -2263,6 +2270,7 @@ async function attachTarget(target) {
     ckTrue('更新成功后条上带版本号',
       await waitFor(`document.getElementById('updateText').textContent.includes('已更新到 v9.9.9')`, 5000));
     ck('更新请求只发一次', await evalv(`fetch('/debug/update-requests').then((r) => r.json())`), 1);
+    ck('原地更新带 CSRF 头', await evalv(`fetch('/debug/csrf').then((r) => r.json()).then((j) => j.update)`), 'test-csrf');
     ckTrue("What's new 弹窗打开", await waitFor(`document.getElementById('dlgWhatsNew').open`, 5000));
     ck('弹窗标题带版本号', await evalv(`document.getElementById('wnTitle').textContent`), "What's new in v9.9.9");
     ckTrue('弹窗正文来自服务端渲染', await evalv(`document.getElementById('wnBody').textContent.includes('测试更新说明')`));
@@ -3799,6 +3807,7 @@ async function attachTarget(target) {
     ckTrue('新建文件夹后进入新目录', await waitFor(`document.getElementById('browsePath').value === '/tmp/proj/made'`, 5000));
     const mkdirBody = await evalv(`fetch('/debug/dlg').then((r) => r.json()).then((j) => j.mkdir[0])`);
     ck('新建文件夹提交绝对路径', mkdirBody && JSON.parse(mkdirBody).path, '/tmp/proj/made');
+    ck('新建文件夹带 CSRF 头', await evalv(`fetch('/debug/csrf').then((r) => r.json()).then((j) => j.mkdir)`), 'list-csrf');
     await evalv(`document.getElementById('browsePick').click()`);
     await sleep(150);
     ck('选择此目录回填新建', await evalv(`document.getElementById('newDir').value`), '/tmp/proj/made');

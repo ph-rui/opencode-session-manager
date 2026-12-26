@@ -198,6 +198,18 @@ function dirBase(p) {
   return parts[parts.length - 1] || p;
 }
 
+function pageCsrf() {
+  const el = document.querySelector('#ocsSession[data-csrf], .home-shell[data-csrf], body[data-csrf]');
+  return (el && el.getAttribute('data-csrf')) || '';
+}
+
+function localHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  const token = pageCsrf();
+  if (token) headers['x-ocs-csrf'] = token;
+  return headers;
+}
+
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const txt = await r.text();
@@ -1892,7 +1904,7 @@ function submitBrowseNewFolder() {
   setBusy(btn, true, '创建中…');
   return api('/__fs/mkdir', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: localHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ path: target }),
   })
     .then(() => {
@@ -5285,7 +5297,7 @@ function diffViewSet(v) {
   diffPrefWriting++;
   return api('/__config/diffs', {
     method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
+    headers: localHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ view: next }),
   }).then((j) => {
     if (seq !== diffPrefSeq) return;
@@ -11866,7 +11878,7 @@ async function runOpencodeUpdate() {
   updateBarSet('正在更新…(下载新二进制,视网速可能几分钟)', true);
   let j = null;
   try {
-    j = await api('/__update', { method: 'POST' });
+    j = await api('/__update', { method: 'POST', headers: localHeaders({}) });
   } catch (e) {
     updateBarSet('更新失败:' + String(e.message || e).slice(0, 160), false);
     updateRunning = false;

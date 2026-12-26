@@ -167,6 +167,8 @@ async fn put(state: &AppState, pairs: &[(String, String)]) -> Result<String, Str
 
 pub fn valid_name(value: &str) -> bool {
     !value.is_empty()
+        && value != "."
+        && value != ".."
         && value.chars().count() <= NAME_MAX
         && value
             .chars()
@@ -241,7 +243,7 @@ mod tests {
         for value in ["playwright", "a.b", "a_b-c", "ns:server"] {
             assert!(valid_name(value), "{value}");
         }
-        for value in ["", "a b", "a/b", "a;b", "a\nb"] {
+        for value in ["", ".", "..", "a b", "a/b", "a;b", "a\nb"] {
             assert!(!valid_name(value), "{value:?}");
         }
     }

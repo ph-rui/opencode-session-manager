@@ -71,6 +71,20 @@ pub fn csrf_cookie(token: &str) -> String {
     format!("ocs_csrf={token}; Path=/; SameSite=Lax; HttpOnly; Max-Age=31536000")
 }
 
+/// JSON 端点使用的 CSRF 请求头。浏览器同源请求可由页面从 `data-csrf` 读出并带上；
+/// 跨站脚本拿不到 HttpOnly cookie 与同源页面里的令牌。
+pub fn csrf_header(headers: &HeaderMap) -> &str {
+    headers
+        .get("x-ocs-csrf")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+}
+
+pub fn csrf_ok(headers: &HeaderMap) -> bool {
+    let cookie = forms::cookie(headers, "ocs_csrf");
+    csrf::valid(cookie.as_deref(), csrf_header(headers))
+}
+
 /// 同源校验：优先看 `Sec-Fetch-Site`，缺失时比较 `Origin` 与 `Host`。
 ///
 /// 两者都缺失时返回 false —— 无 Origin 的跨站表单提交必须被拒绝。
@@ -300,6 +314,19 @@ mod tests {
             HeaderValue::from_static("http://127.0.0.1:49452"),
         );
         assert!(!same_origin(&h));
+    }
+
+    #[test]
+    fn csrf_ok_requires_matching_cookie_and_header() {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_static("ocs_csrf=abc"));
+        h.insert("x-ocs-csrf", HeaderValue::from_static("abc"));
+        assert!(csrf_ok(&h));
+        h.insert("x-ocs-csrf", HeaderValue::from_static("def"));
+        assert!(!csrf_ok(&h));
+        h.remove(header::COOKIE);
+        h.insert("x-ocs-csrf", HeaderValue::from_static("abc"));
+        assert!(!csrf_ok(&h));
     }
 
     #[test]

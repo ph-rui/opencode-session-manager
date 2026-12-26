@@ -146,5 +146,25 @@ ck('OCS_ALLOW=10.0.0.0/8 放行 10.9.9.9', probe('10.0.0.0/8', REQ('10.9.9.9')),
 ck('OCS_ALLOW=10.0.0.0/8 挡住 127.0.0.1(自定义会顶掉默认)', probe('10.0.0.0/8', REQ('127.0.0.1')), false);
 ck('OCS_ALLOW 允许留空格', probe(' 192.0.2.0/24 , ::1 ', REQ('192.0.2.5')), true);
 
+/* ---- Accept-Encoding:q 权重与 q=0 ---- */
+const AE = (v) => M.acceptedEncoding({ headers: { 'accept-encoding': v } });
+ck('AE br 优先', AE('gzip, deflate, br'), 'br');
+ck('AE 只收 gzip', AE('gzip;q=0.9'), 'gzip');
+ck('AE identity 不压缩', AE('identity'), '');
+ck('AE 空串不压缩', AE(''), '');
+ck('AE br;q=0 回退 gzip', AE('br;q=0, gzip'), 'gzip');
+ck('AE 全部 q=0 不压缩', AE('br;q=0, gzip;q=0'), '');
+ck('AE 权重高者优先', AE('br;q=0.5, gzip;q=1'), 'gzip');
+ck('AE br 与 gzip 同权取 br', AE('br;q=0.8, gzip;q=0.8'), 'br');
+ck('AE 通配符可用', AE('*'), 'br');
+
+/* ---- sameOrigin:本地写端点的同源判定 ---- */
+ck('sameOrigin 匹配 Host/Origin', M.sameOrigin({ headers: { host: '127.0.0.1:49450', origin: 'http://127.0.0.1:49450' } }), true);
+ck('sameOrigin 缺 Origin 拒绝', M.sameOrigin({ headers: { host: '127.0.0.1:49450' } }), false);
+ck('sameOrigin 跨站 Origin 拒绝', M.sameOrigin({ headers: { host: '127.0.0.1:49450', origin: 'http://evil.example' } }), false);
+ck('sameOrigin Sec-Fetch-Site same-origin', M.sameOrigin({ headers: { 'sec-fetch-site': 'same-origin' } }), true);
+ck('sameOrigin Sec-Fetch-Site none', M.sameOrigin({ headers: { 'sec-fetch-site': 'none' } }), true);
+ck('sameOrigin Sec-Fetch-Site cross-site 拒绝', M.sameOrigin({ headers: { 'sec-fetch-site': 'cross-site' } }), false);
+
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');
 process.exit(fail ? 1 : 0);

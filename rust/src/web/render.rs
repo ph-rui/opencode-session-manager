@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use askama::Template;
 use axum::body::Body;
+use bytes::BytesMut;
+use futures_util::stream::{self, StreamExt};
 use axum::http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
     CONTENT_TYPE, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, REFERRER_POLICY,
@@ -27,6 +29,7 @@ struct AssetCache {
 /// 过期后带 `If-None-Match` 回来，内容没变只回 304。
 /// 升级后旧资源最多再存活 5 分钟，HTML 始终是新的。
 const ASSET_MAX_AGE: &str = "public, max-age=300";
+const HTML_COMPRESS_MAX: usize = 16 * 1024 * 1024;
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -203,9 +206,37 @@ pub async fn compress_html(resp: Response<Body>, accept_encoding: Option<&str>) 
         return resp;
     }
     let (mut parts, body) = resp.into_parts();
-    let Ok(raw) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
-        return fallback(StatusCode::INTERNAL_SERVER_ERROR);
-    };
+    if parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|len| len > HTML_COMPRESS_MAX)
+        .unwrap_or(false)
+    {
+        return Response::from_parts(parts, body);
+    }
+    let mut stream = body.into_data_stream();
+    let mut raw = BytesMut::new();
+    loop {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                if raw.len().saturating_add(chunk.len()) > HTML_COMPRESS_MAX {
+                    let mut pieces: Vec<Result<axum::body::Bytes, axum::Error>> = Vec::new();
+                    if !raw.is_empty() {
+                        pieces.push(Ok(raw.freeze()));
+                    }
+                    pieces.push(Ok(chunk));
+                    let body = Body::from_stream(stream::iter(pieces).chain(stream));
+                    return Response::from_parts(parts, body);
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            Some(Err(_)) => return fallback(StatusCode::INTERNAL_SERVER_ERROR),
+            None => break,
+        }
+    }
+    let raw = raw.freeze();
     let encoded = compress::encode(&raw, encoding);
     if encoded.len() >= raw.len() {
         return Response::from_parts(parts, Body::from(raw));
@@ -315,6 +346,17 @@ mod tests {
 
         let plain = compress_html(page(StatusCode::OK, "hi".to_string()), None).await;
         assert!(plain.headers().get(CONTENT_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn oversized_html_skips_compression_instead_of_500() {
+        let big = vec![b'a'; HTML_COMPRESS_MAX + 1];
+        let resp = page(StatusCode::OK, String::from_utf8(big.clone()).unwrap());
+        let out = compress_html(resp, Some("gzip, br")).await;
+        assert_eq!(out.status(), StatusCode::OK);
+        assert!(out.headers().get(CONTENT_ENCODING).is_none());
+        let body = axum::body::to_bytes(out.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.len(), big.len());
     }
 
     #[test]

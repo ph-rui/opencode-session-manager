@@ -2,24 +2,51 @@
 
 use std::io::Write;
 
-/// 按 Accept-Encoding 挑一种编码：br 优先，gzip 兜底，都不支持就原样。
+/// 按 Accept-Encoding 挑一种编码：解析 q 权重，忽略 q=0；同等权重下 br 优先。
 pub fn accepted_encoding(accept_encoding: &str) -> Option<&'static str> {
-    let mut br = false;
-    let mut gzip = false;
+    if accept_encoding.trim().is_empty() {
+        return None;
+    }
+    let mut br: Option<f32> = None;
+    let mut gzip: Option<f32> = None;
+    let mut wildcard: Option<f32> = None;
     for part in accept_encoding.split(',') {
-        let token = part.split(';').next().unwrap_or("").trim();
-        if token.eq_ignore_ascii_case("br") {
-            br = true;
-        } else if token.eq_ignore_ascii_case("gzip") {
-            gzip = true;
+        let mut segments = part.split(';');
+        let token = segments.next().unwrap_or("").trim().to_ascii_lowercase();
+        if token.is_empty() {
+            continue;
+        }
+        let mut quality = 1.0_f32;
+        for param in segments {
+            let Some((key, value)) = param.trim().split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("q") {
+                quality = value
+                    .trim()
+                    .parse::<f32>()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+            }
+        }
+        let slot = match token.as_str() {
+            "br" => Some(&mut br),
+            "gzip" => Some(&mut gzip),
+            "*" => Some(&mut wildcard),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            *slot = Some(slot.map_or(quality, |old| old.max(quality)));
         }
     }
-    if br {
-        Some("br")
-    } else if gzip {
-        Some("gzip")
-    } else {
+    let br_q = br.or(wildcard).unwrap_or(0.0);
+    let gzip_q = gzip.or(wildcard).unwrap_or(0.0);
+    if br_q <= 0.0 && gzip_q <= 0.0 {
         None
+    } else if br_q >= gzip_q {
+        Some("br")
+    } else {
+        Some("gzip")
     }
 }
 
@@ -58,6 +85,11 @@ mod tests {
         assert_eq!(accepted_encoding("gzip;q=0.9"), Some("gzip"));
         assert_eq!(accepted_encoding("identity"), None);
         assert_eq!(accepted_encoding(""), None);
+        assert_eq!(accepted_encoding("gzip;q=0"), None);
+        assert_eq!(accepted_encoding("br;q=0, gzip;q=0"), None);
+        assert_eq!(accepted_encoding("br;q=0, gzip"), Some("gzip"));
+        assert_eq!(accepted_encoding("br;q=0.5, gzip;q=1"), Some("gzip"));
+        assert_eq!(accepted_encoding("br;q=0.8, gzip;q=0.8"), Some("br"));
         // 只在参数里出现不算
         assert_eq!(accepted_encoding("x-br"), None);
     }

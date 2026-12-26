@@ -304,6 +304,7 @@ fn clip(text: &str) -> String {
 }
 
 pub async fn update_handler(state: &AppState, req: Request<Body>) -> Response<Body> {
+    let headers = req.headers().clone();
     let mut resp = if req.method() != Method::POST {
         let mut r = util::json_response(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -312,6 +313,16 @@ pub async fn update_handler(state: &AppState, req: Request<Body>) -> Response<Bo
         r.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("POST"));
         r
+    } else if !crate::web::same_origin(&headers) {
+        util::json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "error": "同源校验失败" }),
+        )
+    } else if !crate::web::csrf_ok(&headers) {
+        util::json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "error": "CSRF 令牌无效" }),
+        )
     } else if state.update.in_flight.swap(true, Ordering::SeqCst) {
         util::json_response(
             StatusCode::CONFLICT,

@@ -32,6 +32,19 @@ pub async fn handle(req: Request<Body>) -> Response<Body> {
 }
 
 async fn mkdir(req: Request<Body>) -> Response<Body> {
+    let headers = req.headers().clone();
+    if !crate::web::same_origin(&headers) {
+        return util::json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "ok": false, "error": "同源校验失败" }),
+        );
+    }
+    if !crate::web::csrf_ok(&headers) {
+        return util::json_response(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({ "ok": false, "error": "CSRF 令牌无效" }),
+        );
+    }
     let body = match axum::body::to_bytes(req.into_body(), BODY_MAX + 1).await {
         Ok(b) => b,
         Err(_) => {

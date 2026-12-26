@@ -126,13 +126,86 @@ function sendJson(res, status, obj) {
   res.end(body);
 }
 
-function readRequestBody(req) {
+function readRequestBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    let size = 0;
+    let done = false;
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (limit && size > limit) {
+        done = true;
+        const err = new Error('请求体过大');
+        err.code = 'E_PAYLOAD_TOO_LARGE';
+        reject(err);
+        req.resume();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (e) => {
+      if (done) return;
+      done = true;
+      reject(e);
+    });
   });
+}
+
+/* 本地 JSON 写端点(/__update、/__fs/mkdir、PATCH /__config/diffs)的同源校验与 CSRF。
+ * 浏览器同源页面从 body[data-csrf] 取令牌放进 x-ocs-csrf，cookie 由服务端 HttpOnly 下发；
+ * 跨站页面既拿不到令牌也无法伪造同源请求。 */
+function readCookie(req, name) {
+  const raw = String((req.headers && req.headers.cookie) || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+
+function csrfToken(req) {
+  const existing = readCookie(req, 'ocs_csrf');
+  if (/^[0-9a-f]{64}$/.test(existing)) return { token: existing, setCookie: '' };
+  const token = crypto.randomBytes(32).toString('hex');
+  return {
+    token,
+    setCookie: `ocs_csrf=${token}; Path=/; SameSite=Lax; HttpOnly; Max-Age=31536000`,
+  };
+}
+
+function csrfValid(cookie, token) {
+  if (!cookie || !token) return false;
+  const a = Buffer.from(String(cookie));
+  const b = Buffer.from(String(token));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function sameOrigin(req) {
+  const site = req.headers && req.headers['sec-fetch-site'];
+  if (site != null) return site === 'same-origin' || site === 'none';
+  const host = req.headers && req.headers.host;
+  const origin = req.headers && req.headers.origin;
+  if (!host || !origin) return false;
+  const raw = String(origin).trim();
+  const sep = raw.indexOf('://');
+  const rest = sep >= 0 ? raw.slice(sep + 3) : raw;
+  const originHost = rest.split('/')[0];
+  return !!originHost && originHost.toLowerCase() === String(host).toLowerCase();
+}
+
+function localRequestError(req) {
+  if (!sameOrigin(req)) return '同源校验失败';
+  const cookie = readCookie(req, 'ocs_csrf');
+  const token = String((req.headers && req.headers['x-ocs-csrf']) || '');
+  if (!csrfValid(cookie, token)) return 'CSRF 令牌无效';
+  return '';
 }
 
 /* --------------------- TUI diff 偏好(cli.json,§8.60) ---------------------
@@ -211,6 +284,8 @@ async function configDiffs(req, res) {
     res.setHeader('allow', 'GET, PATCH');
     return sendJson(res, 405, { error: '只支持 GET / PATCH' });
   }
+  const denied = localRequestError(req);
+  if (denied) return sendJson(res, 403, { error: denied });
   let buf;
   try {
     buf = await readRequestBody(req);
@@ -382,9 +457,30 @@ const BROTLI_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } };
 
 function acceptedEncoding(req) {
   const ae = String((req.headers && req.headers['accept-encoding']) || '').toLowerCase();
-  if (/(^|[,\s])br(\s*;|,|$)/.test(ae)) return 'br';
-  if (/(^|[,\s])gzip(\s*;|,|$)/.test(ae)) return 'gzip';
-  return '';
+  if (!ae.trim()) return '';
+  let br = null;
+  let gzip = null;
+  let wildcard = null;
+  for (const part of ae.split(',')) {
+    const segs = part.split(';');
+    const token = segs.shift().trim();
+    if (!token) continue;
+    let q = 1;
+    for (const seg of segs) {
+      const eq = seg.indexOf('=');
+      if (eq < 0) continue;
+      if (seg.slice(0, eq).trim() !== 'q') continue;
+      const parsed = Number.parseFloat(seg.slice(eq + 1).trim());
+      q = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0;
+    }
+    if (token === 'br') br = br == null ? q : Math.max(br, q);
+    else if (token === 'gzip') gzip = gzip == null ? q : Math.max(gzip, q);
+    else if (token === '*') wildcard = wildcard == null ? q : Math.max(wildcard, q);
+  }
+  const brQ = br == null ? (wildcard == null ? 0 : wildcard) : br;
+  const gzipQ = gzip == null ? (wildcard == null ? 0 : wildcard) : gzip;
+  if (brQ <= 0 && gzipQ <= 0) return '';
+  return brQ >= gzipQ ? 'br' : 'gzip';
 }
 
 function encodeBody(buf, enc) {
@@ -517,7 +613,10 @@ function isEventStream(method, contentType) {
 
 /* ------------------------------- 代理 ------------------------------- */
 
-async function proxy(req, res, attempt) {
+const PROXY_BODY_MAX = 128 * 1024 * 1024;
+const HTML_COMPRESS_MAX = 16 * 1024 * 1024;
+
+async function proxy(req, res, attempt, bodyBuf, ac) {
   attempt = attempt || 0;
   await ensureDiscovered(attempt > 0);
 
@@ -540,14 +639,29 @@ async function proxy(req, res, attempt) {
   headers['authorization'] = authHeader();
   headers['accept-encoding'] = 'identity';
 
-  let body;
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    const buf = await readRequestBody(req);
-    body = buf.length ? buf : undefined;
+  if (ac === undefined) {
+    ac = new AbortController();
+    // 一次代理尝试链只挂一个 close 监听，重试时复用同一个控制器。
+    res.on('close', () => ac.abort());
   }
 
-  const ac = new AbortController();
-  res.on('close', () => ac.abort());
+  let body;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (bodyBuf === undefined) {
+      try {
+        bodyBuf = await readRequestBody(req, PROXY_BODY_MAX);
+      } catch (e) {
+        if (e && e.code === 'E_PAYLOAD_TOO_LARGE') {
+          return sendJson(res, 413, { error: '请求体过大' });
+        }
+        return sendJson(res, 400, {
+          error: '读取请求体失败',
+          detail: String((e && e.message) || e),
+        });
+      }
+    }
+    body = bodyBuf.length ? bodyBuf : undefined;
+  }
 
   let upstream;
   try {
@@ -559,7 +673,7 @@ async function proxy(req, res, attempt) {
       signal: ac.signal,
     });
   } catch (e) {
-    if (attempt < 1) return proxy(req, res, attempt + 1);
+    if (attempt < 1) return proxy(req, res, attempt + 1, bodyBuf, ac);
     if (ac.signal.aborted) return; // 客户端已断开
     return sendJson(res, 502, {
       error: '无法连接 OpenCode 服务',
@@ -569,7 +683,8 @@ async function proxy(req, res, attempt) {
 
   // 服务重启会更换密码;重读 service.json 后重试一次
   if (upstream.status === 401 && attempt < 1) {
-    return proxy(req, res, attempt + 1);
+    try { await upstream.body?.cancel(); } catch (_) {}
+    return proxy(req, res, attempt + 1, bodyBuf, ac);
   }
 
   const outHeaders = {};
@@ -672,13 +787,26 @@ const MIME = {
 function serveStatic(req, res) {
   let p = req.url.split('?')[0];
   if (p === '/') p = '/index.html';
-  const rel = path.normalize(decodeURIComponent(p)).replace(/^(\.\.(\/|\\|$))+/, '');
+  let decoded;
+  try {
+    decoded = decodeURIComponent(p);
+  } catch (_) {
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('bad request');
+    return;
+  }
+  const rel = path.normalize(decoded).replace(/^(\.\.(\/|\\|$))+/, '');
   const file = path.join(PUBLIC_DIR, rel);
-  if (!file.startsWith(PUBLIC_DIR)) {
+  if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403);
     res.end('forbidden');
     return;
   }
+  const isHtml = path.extname(file).toLowerCase() === '.html';
+  const csrf = isHtml ? csrfToken(req) : null;
+  const htmlEtagPart = csrf
+    ? '-' + crypto.createHash('sha256').update(csrf.token).digest('hex').slice(0, 12)
+    : '';
   // 这里【必须】发校验头。index.html / app.js / styles.css 是三份要配套的文件,
   // 浏览器手里若留着旧的一份,就会出现「新 HTML + 旧 CSS」这种半新半旧的页面 ——
   // 实测过一次:旧 styles.css 里 #progress 还是「贴下沿的 2px 条」(position:absolute
@@ -691,12 +819,15 @@ function serveStatic(req, res) {
       res.end('not found');
       return;
     }
-    const etag = '"' + st.size.toString(16) + '-' + Math.floor(st.mtimeMs).toString(16) + '"';
+    const etag = '"' + st.size.toString(16) + '-' + Math.floor(st.mtimeMs).toString(16) + htmlEtagPart + '"';
     const lastMod = st.mtime.toUTCString();
+    const vary = isHtml ? 'accept-encoding, cookie' : 'accept-encoding';
     if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304, {
-        etag, 'cache-control': 'no-cache', 'last-modified': lastMod, vary: 'accept-encoding',
-      });
+      const h304 = {
+        etag, 'cache-control': 'no-cache', 'last-modified': lastMod, vary,
+      };
+      if (csrf && csrf.setCookie) h304['set-cookie'] = csrf.setCookie;
+      res.writeHead(304, h304);
       res.end();
       return;
     }
@@ -706,17 +837,26 @@ function serveStatic(req, res) {
         res.end('not found');
         return;
       }
+      let payload = data;
+      if (isHtml && csrf) {
+        const html = data
+          .toString('utf8')
+          .replace(/<body(?=[\s>])/i, '<body data-csrf="' + csrf.token + '"');
+        payload = Buffer.from(html, 'utf8');
+      }
       const enc = acceptedEncoding(req);
+      const skipCompress = isHtml && payload.length > HTML_COMPRESS_MAX;
       const headers = {
         'content-type': MIME[path.extname(file)] || 'application/octet-stream',
         etag,
         'last-modified': lastMod,
         'cache-control': 'no-cache',
         // 同一份文件按编码各存一份:中间缓存/浏览器协商时才不会把 br 的 body 给 gzip 的客户端
-        vary: 'accept-encoding',
+        vary,
       };
-      const body = enc ? encodeStatic(file, etag, data, enc) : data;
-      if (enc) headers['content-encoding'] = enc;
+      if (csrf && csrf.setCookie) headers['set-cookie'] = csrf.setCookie;
+      const body = enc && !skipCompress ? encodeStatic(file, etag, payload, enc) : payload;
+      if (enc && !skipCompress) headers['content-encoding'] = enc;
       headers['content-length'] = String(body.length);
       res.writeHead(200, headers);
       res.end(body);
@@ -768,14 +908,20 @@ async function health(res) {
   let ok = false;
   let detail = null;
   if (state.base && state.password) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
       const r = await fetch(state.base + '/api/session?limit=1', {
         headers: { authorization: authHeader() },
+        signal: ctrl.signal,
       });
       ok = r.ok;
       detail = 'HTTP ' + r.status;
+      try { await r.arrayBuffer(); } catch (_) {}
     } catch (e) {
-      detail = String((e && e.message) || e);
+      detail = ctrl.signal.aborted ? '请求超时' : String((e && e.message) || e);
+    } finally {
+      clearTimeout(timer);
     }
   } else {
     detail = state.error || '未发现服务或缺失密码';
@@ -910,6 +1056,8 @@ const clipUpdateOut = (s) => {
 
 async function doUpdateHandler(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: '只支持 POST' });
+  const denied = localRequestError(req);
+  if (denied) return sendJson(res, 403, { error: denied });
   if (updateInFlight) return sendJson(res, 409, { error: '已有更新在进行中' });
   updateInFlight = true;
   try {
@@ -1008,6 +1156,8 @@ async function fsMkdir(req, res) {
     res.setHeader('allow', 'POST');
     return sendJson(res, 405, { ok: false, error: '只支持 POST' });
   }
+  const denied = localRequestError(req);
+  if (denied) return sendJson(res, 403, { ok: false, error: denied });
   let body = null;
   try {
     const raw = await readRequestBody(req);
@@ -1164,4 +1314,6 @@ module.exports = {
   stripSseLine,
   createSseStripper,
   isEventStream,
+  acceptedEncoding,
+  sameOrigin,
 };

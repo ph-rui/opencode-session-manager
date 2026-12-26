@@ -20,6 +20,8 @@ if [ -z "${OCS_AUTH:-}" ] && [ -f "$ENVFILE" ]; then
 fi
 AUTH=()
 [ -n "${OCS_AUTH:-}" ] && AUTH=(-u "$OCS_AUTH")
+CSRF_TOKEN="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+CSRF=(-H "Origin: $PROXY" -H "Cookie: ocs_csrf=$CSRF_TOKEN" -H "x-ocs-csrf: $CSRF_TOKEN")
 
 pass=0
 fail=0
@@ -143,14 +145,19 @@ has "$IX" "id=\"filePick\"" "有隐藏的文件选择框"
 echo
 echo "== 6) 目录选择器的新建文件夹端点(§8.106) =="
 MKD="$DIR/newdir"
-ck "$(code -X POST -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "200" \
+ck "$(code -X POST -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "403" \
+  "缺少同源/CSRF 时拒绝"
+ck "$(code -X POST -H "Origin: $PROXY" -H "Cookie: ocs_csrf=$CSRF_TOKEN" -H 'x-ocs-csrf: bad' \
+  -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "403" \
+  "CSRF 令牌不匹配时拒绝"
+ck "$(code -X POST "${CSRF[@]}" -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "200" \
   "__fs/mkdir 建出一层目录"
 if [ -d "$MKD" ]; then echo "PASS: 目录确实落盘"; pass=$((pass + 1)); else echo "FAIL: 目录没建出来"; fail=$((fail + 1)); fi
-ck "$(code -X POST -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "409" \
+ck "$(code -X POST "${CSRF[@]}" -H 'content-type: application/json' -d "{\"path\":\"$MKD\"}" "$PROXY/__fs/mkdir")" "409" \
   "重名回 409(不覆盖)"
-ck "$(code -X POST -H 'content-type: application/json' -d '{"path":"relative/x"}' "$PROXY/__fs/mkdir")" "400" \
+ck "$(code -X POST "${CSRF[@]}" -H 'content-type: application/json' -d '{"path":"relative/x"}' "$PROXY/__fs/mkdir")" "400" \
   "相对路径回 400"
-ck "$(code -X POST -H 'content-type: application/json' -d "{\"path\":\"$DIR/no-such-parent/x\"}" "$PROXY/__fs/mkdir")" "404" \
+ck "$(code -X POST "${CSRF[@]}" -H 'content-type: application/json' -d "{\"path\":\"$DIR/no-such-parent/x\"}" "$PROXY/__fs/mkdir")" "404" \
   "父目录不存在回 404(不递归建)"
 ck "$(code "$PROXY/__fs/mkdir")" "405" "GET 回 405(只收 POST)"
 

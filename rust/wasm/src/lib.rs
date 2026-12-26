@@ -2301,7 +2301,7 @@ fn place_menu(menu: &HtmlElement, x: f64, y: f64) {
     let _ = menu.style().set_property("top", &format!("{top}px"));
 }
 
-fn page_csrf(doc: &Document) -> String {
+pub(crate) fn page_csrf(doc: &Document) -> String {
     if let Some(token) = doc
         .get_element_by_id("ocsSession")
         .and_then(|el| el.get_attribute("data-csrf"))
@@ -5394,7 +5394,7 @@ fn run_update_in_place(win: Window, doc: Document) {
     let w = win.clone();
     let d = doc.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let Some((_status, body)) = fetch_post_json(&w, "/__update").await else {
+        let Some((_status, body)) = fetch_post_json(&w, "/__update", &page_csrf(&d)).await else {
             update_bar_set(&d, false, "更新失败:与面板连接中断");
             return;
         };
@@ -10289,10 +10289,15 @@ fn paint_interrupt_hint(doc: &Document, armed: bool) {
 }
 
 /// POST 并读回正文：中断接口要判断 `interrupted`，不能只看状态码。
-async fn fetch_post_json(win: &Window, url: &str) -> Option<(u16, String)> {
+async fn fetch_post_json(win: &Window, url: &str, csrf: &str) -> Option<(u16, String)> {
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_mode(web_sys::RequestMode::SameOrigin);
+    if !csrf.is_empty() {
+        let headers = web_sys::Headers::new().ok()?;
+        headers.set("x-ocs-csrf", csrf).ok()?;
+        init.set_headers(&headers);
+    }
     let req = web_sys::Request::new_with_str_and_init(url, &init).ok()?;
     let value = wasm_bindgen_futures::JsFuture::from(win.fetch_with_request(&req))
         .await
@@ -10414,7 +10419,7 @@ fn setup_interrupt_keys(
             let base = format!("/api/session/{session}");
             let url = format!("{base}/interrupt?resume=true");
             wasm_bindgen_futures::spawn_local(async move {
-                let Some((status, body)) = fetch_post_json(&win, &url).await else {
+                let Some((status, body)) = fetch_post_json(&win, &url, "").await else {
                     show_toast(&win, &doc, "中断失败：网络错误", "bad");
                     return;
                 };

@@ -778,7 +778,7 @@ fn submit_new(win: &Window, doc: &Document) {
                     return;
                 };
                 let body = json!({ "projectID": project, "name": wt_name });
-                let (status, value) = match post_json(&w, "/api/worktree", &body).await {
+                let (status, value) = match post_json(&w, "/api/worktree", &body, "").await {
                     Ok(v) => v,
                     Err(e) => {
                         show_err(&d, "newErr", &format!("worktree 创建失败:{e}"));
@@ -832,7 +832,7 @@ fn submit_new(win: &Window, doc: &Document) {
             }
             body["model"] = model_ref;
         }
-        let (status, value) = match post_json(&w, "/api/session", &body).await {
+        let (status, value) = match post_json(&w, "/api/session", &body, "").await {
             Ok(v) => v,
             Err(e) => {
                 show_err(&d, "newErr", &format!("创建失败:{e}"));
@@ -933,7 +933,7 @@ fn submit_import(win: &Window, doc: &Document) {
                 body["location"] = json!({ "directory": dir });
             }
             let (status, value) =
-                match post_json(&w, "/api/experimental/session/import", &body).await {
+                match post_json(&w, "/api/experimental/session/import", &body, "").await {
                     Ok(v) => v,
                     Err(e) => {
                         last = e;
@@ -1372,7 +1372,8 @@ fn submit_mkdir(win: &Window, doc: &Document) {
     let d = doc.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let body = json!({ "path": path });
-        let (status, value) = match post_json(&w, "/__fs/mkdir", &body).await {
+        let csrf = crate::page_csrf(&d);
+        let (status, value) = match post_json(&w, "/__fs/mkdir", &body, &csrf).await {
             Ok(v) => v,
             Err(e) => {
                 show_err(&d, "browseErr", &format!("新建文件夹失败:{e}"));
@@ -1392,7 +1393,7 @@ fn submit_mkdir(win: &Window, doc: &Document) {
 }
 
 async fn fetch_json(win: &Window, url: &str) -> Result<(u16, Value), String> {
-    let (status, text) = fetch_text(win, "GET", url, None).await?;
+    let (status, text) = fetch_text(win, "GET", url, None, None).await?;
     if text.trim().is_empty() {
         return Ok((status, Value::Null));
     }
@@ -1428,9 +1429,15 @@ async fn fetch_settled_json(win: &Window, url: &str) -> Result<(u16, Value), Str
     }
 }
 
-async fn post_json(win: &Window, url: &str, body: &Value) -> Result<(u16, Value), String> {
+async fn post_json(
+    win: &Window,
+    url: &str,
+    body: &Value,
+    csrf: &str,
+) -> Result<(u16, Value), String> {
     let text = serde_json::to_string(body).map_err(|e| e.to_string())?;
-    let (status, text) = fetch_text(win, "POST", url, Some(&text)).await?;
+    let csrf = if csrf.is_empty() { None } else { Some(csrf) };
+    let (status, text) = fetch_text(win, "POST", url, Some(&text), csrf).await?;
     if text.trim().is_empty() {
         return Ok((status, Value::Null));
     }
@@ -1444,16 +1451,24 @@ async fn fetch_text(
     method: &str,
     url: &str,
     body: Option<&str>,
+    csrf: Option<&str>,
 ) -> Result<(u16, String), String> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_mode(RequestMode::SameOrigin);
-    if let Some(body) = body {
-        init.set_body(&JsValue::from_str(body));
+    if body.is_some() || csrf.is_some() {
         let headers = Headers::new().map_err(|_| "请求头创建失败".to_string())?;
-        headers
-            .set("content-type", "application/json")
-            .map_err(|_| "请求头创建失败".to_string())?;
+        if let Some(body) = body {
+            init.set_body(&JsValue::from_str(body));
+            headers
+                .set("content-type", "application/json")
+                .map_err(|_| "请求头创建失败".to_string())?;
+        }
+        if let Some(csrf) = csrf {
+            headers
+                .set("x-ocs-csrf", csrf)
+                .map_err(|_| "请求头创建失败".to_string())?;
+        }
         init.set_headers(&headers);
     }
     let request =
