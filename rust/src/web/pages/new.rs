@@ -40,8 +40,8 @@ pub async fn handle(state: &AppState, req: Request<Body>) -> Response<Body> {
 
 async fn page(state: &AppState, headers: &HeaderMap, query: &str) -> Response<Body> {
     let (models_value, agents_value) = tokio::join!(
-        client::get_json(state, "/api/model", &[]),
-        client::get_json(state, "/api/agent", &[]),
+        client::get_json_stable(state, "/api/model", &[]),
+        client::get_json_stable(state, "/api/agent", &[]),
     );
     let token = crate::web::csrf_token(headers);
     let pairs = forms::parse_urlencoded(query.as_bytes());

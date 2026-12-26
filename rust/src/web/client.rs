@@ -183,6 +183,29 @@ where
     }
 }
 
+/// 取一份没有「当前项」可等的列表，连续两次内容一致且非空就停，超时退回最后一次。
+///
+/// 供新建会话页使用：它不指定目录，但上游刚重启时 `/api/model`、`/api/agent`
+/// 同样可能先返回空表或半张表，单次取样会留下缺 provider 的下拉框。
+pub async fn get_json_stable(
+    state: &AppState,
+    path: &str,
+    query: &[(&str, &str)],
+) -> Result<Value, UpstreamError> {
+    get_json_settled(state, path, query, |value| {
+        let non_empty = value
+            .get("data")
+            .and_then(|v| v.as_array())
+            .is_some_and(|list| !list.is_empty());
+        if non_empty {
+            Sample::Missing
+        } else {
+            Sample::Empty
+        }
+    })
+    .await
+}
+
 /// 写操作：POST / PATCH / DELETE。401 时与 GET 一样重读密码重试一次。
 pub async fn send_json(
     state: &AppState,

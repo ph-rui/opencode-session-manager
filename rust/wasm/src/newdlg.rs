@@ -550,8 +550,8 @@ fn load_meta(win: &Window, doc: &Document) {
     wasm_bindgen_futures::spawn_local(async move {
         let agent_url = format!("/api/agent?location%5Bdirectory%5D={}", encode(&dir));
         let model_url = format!("/api/model?location%5Bdirectory%5D={}", encode(&dir));
-        let agents = fetch_json(&w, &agent_url).await;
-        let models = fetch_json(&w, &model_url).await;
+        let agents = fetch_settled_json(&w, &agent_url).await;
+        let models = fetch_settled_json(&w, &model_url).await;
         let stale =
             UI.with(|ui| ui.borrow().meta_seq != seq) || value_of(&d, "newDir").trim() != dir;
         if stale {
@@ -1399,6 +1399,33 @@ async fn fetch_json(win: &Window, url: &str) -> Result<(u16, Value), String> {
     serde_json::from_str(&text)
         .map(|value| (status, value))
         .map_err(|e| format!("响应不是 JSON：{e}"))
+}
+
+/// 冷目录首次访问时，上游 `/api/model`、`/api/agent` 会先返回空表，再按 provider
+/// 分批补齐。连续两次取到相同的非空表再交给下拉框，超时则退回最后一次结果。
+async fn fetch_settled_json(win: &Window, url: &str) -> Result<(u16, Value), String> {
+    const WAIT_MS: i32 = 250;
+    const MAX_MS: f64 = 1500.0;
+    let started = js_sys::Date::now();
+    let mut previous: Option<Value> = None;
+    loop {
+        let (status, value) = fetch_json(win, url).await?;
+        if !(200..300).contains(&status) {
+            return Ok((status, value));
+        }
+        let non_empty = value
+            .get("data")
+            .and_then(|v| v.as_array())
+            .is_some_and(|list| !list.is_empty());
+        if non_empty && previous.as_ref() == Some(&value) {
+            return Ok((status, value));
+        }
+        if js_sys::Date::now() - started >= MAX_MS {
+            return Ok((status, value));
+        }
+        previous = Some(value);
+        crate::sleep_ms(win, WAIT_MS).await;
+    }
 }
 
 async fn post_json(win: &Window, url: &str, body: &Value) -> Result<(u16, Value), String> {

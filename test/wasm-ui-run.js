@@ -469,6 +469,13 @@ function serveFixture() {
   // 带 ?ok= 的列表页载入次数：删除后的 303 应恰好落到一次成功提示。
   let okLoads = 0;
   let dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
+  const DLG_MODELS = [
+    { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', enabled: true, variants: [{ id: 'low' }, { id: 'high' }] },
+    { providerID: 'openai', modelID: 'gpt-x', name: 'GPT X', enabled: true },
+    { providerID: 'openai', modelID: 'embed', name: 'Embed', enabled: true, type: 'embedding' },
+    { providerID: 'openai', modelID: 'off', name: 'Off', enabled: false },
+  ];
+  let dlgModelStages = [];
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
   let sentHtml = '';
@@ -1078,14 +1085,8 @@ function serveFixture() {
         }));
       }
       if (url.pathname === '/api/model') {
-        return ok('application/json; charset=utf-8', JSON.stringify({
-          data: [
-            { providerID: 'anthropic', modelID: 'claude-x', name: 'Claude X', enabled: true, variants: [{ id: 'low' }, { id: 'high' }] },
-            { providerID: 'openai', modelID: 'gpt-x', name: 'GPT X', enabled: true },
-            { providerID: 'openai', modelID: 'embed', name: 'Embed', enabled: true, type: 'embedding' },
-            { providerID: 'openai', modelID: 'off', name: 'Off', enabled: false },
-          ],
-        }));
+        const data = dlgModelStages.length ? dlgModelStages.shift() : DLG_MODELS;
+        return ok('application/json; charset=utf-8', JSON.stringify({ data }));
       }
       if (url.pathname === '/api/fs/find') {
         const query = url.searchParams.get('query') || '';
@@ -1160,8 +1161,12 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/dlg') {
         if (url.searchParams.has('fail')) dlgFailCreate = url.searchParams.get('fail') === '1';
+        if (url.searchParams.has('cold')) {
+          dlgModelStages = [DLG_MODELS.slice(0, 1), DLG_MODELS.slice(0, 2), DLG_MODELS.slice(0, 3)];
+        }
         if (url.searchParams.has('reset')) {
           dlgFailCreate = false;
+          dlgModelStages = [];
           dlgBodies = { session: [], worktree: [], mkdir: [], import: [], fs: [] };
         }
         return ok('application/json; charset=utf-8', JSON.stringify({ fail: dlgFailCreate, ...dlgBodies }));
@@ -3836,6 +3841,17 @@ async function attachTarget(target) {
     ck('新会话模型提供方', (okBody.model || {}).providerID, 'anthropic');
     ck('新会话模型 ID', (okBody.model || {}).id, 'claude-x');
     ck('新会话模型变体', (okBody.model || {}).variant, 'high');
+
+    /* 冷目录分批返回模型表时，弹窗等待连续两次结果一致再落下拉，不能停在半张表 */
+    await openDlgPage('/dlg');
+    await evalv(`fetch('/debug/dlg?cold=1').then(() => true)`);
+    await evalv(`document.getElementById('btnNewOpen').click()`);
+    ckTrue('冷目录分批返回时模型表补齐', await waitFor(`(() => {
+      const opts = [...document.querySelectorAll('#newModel option')].map((o) => o.value);
+      const groups = [...document.querySelectorAll('#newModel optgroup')].map((o) => o.label);
+      return opts.includes('anthropic/claude-x') && opts.includes('openai/gpt-x') &&
+        groups.includes('anthropic') && groups.includes('openai');
+    })()`, 5000));
 
     /* 11f. 标签预取按需触发且同一时间只取一页 */
     await evalv(`localStorage.setItem('ocs.tabs', ${JSON.stringify('ses_test\t夹具\nses_slow1\t慢一\nses_slow2\t慢二')})`);

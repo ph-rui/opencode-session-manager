@@ -1584,6 +1584,12 @@ async function waitReady(port, proc, timeoutMs) {
     });
     ck('Diff 视图缺 CSRF 403', noDiffCsrf.status, 403);
 
+    upstream.state.coldModel = 1;
+    const beforeNewModels = modelCalls();
+    const coldNewPage = await request(port, 'GET', '/new');
+    ck('新建页冷模型表 200', coldNewPage.status, 200);
+    ckTrue('新建页模型表先空后齐时仍完整', coldNewPage.raw.includes('value="anthropic/claude-x"') && coldNewPage.raw.includes('value="build"'));
+    ckTrue('新建页模型表空后重取', modelCalls() - beforeNewModels >= 2);
     const newPage = await request(port, 'GET', '/new');
     ck('新建页 200', newPage.status, 200);
     ckTrue('新建页有模型与智能体', newPage.raw.includes('value="anthropic/claude-x"') && newPage.raw.includes('value="build"'));
