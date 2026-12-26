@@ -442,12 +442,16 @@ function serveFixture() {
   let sseDead = false;
   // 列表原位刷新失败夹具：partial 请求回 502 + JSON error，验证内联「加载失败 + 重试」。
   let listFail = false;
+  let partialDelay = 0;
   // 更新流程夹具：记录 POST /__update 次数，结果由 /debug/update 切换。
   let updatePosts = 0;
   let updateCsrf = '';
   let mkdirCsrf = '';
   let updateResult = { ok: true, newVersion: '9.9.9' };
   let ctrlRequests = [];
+  let ctrlDelay = 0;
+  // 0 正常响应，1 全部失败，2 首次请求失败。
+  let ctrlFailMode = 0;
   // 回到前台补拉的夹具：wakeReady 打开后 /live 才回新消息。
   let wakeReady = false;
   // 长会话贴底裁剪夹具：trimReady 打开后 /live 才回新消息与更旧消息游标。
@@ -456,6 +460,22 @@ function serveFixture() {
   let liveRequests = [];
   // /asks 请求时刻：断言 SSE 正常与断线时的轮询频率。
   let askRequests = [];
+  let asksDelay = 0;
+  // 导出延迟：验证连点防重与切页后旧响应不落到新页。
+  let exportDelay = 0;
+  // 服务端命令延迟：验证切页后旧响应不落到新页。
+  let cmdDelay = 0;
+  // 队列操作延迟与请求记录：验证连点防重。
+  let inboxDelay = 0;
+  let inboxRequests = [];
+  // 中断延迟与请求次数：验证连点防重。
+  let interruptDelay = 0;
+  let interruptCount = 0;
+  // 新建文件夹延迟与请求次数：验证连点防重与陈旧目录响应。
+  let mkdirDelay = 0;
+  let mkdirRequests = [];
+  // 目录浏览按目录名延迟：验证切目录后旧列表响应被丢弃。
+  let fsDelayMap = {};
   // 当前打开的 /api/event 连接：断言多标签只保留一条连接，并可按需推送事件。
   const sseClients = new Set();
   // 慢速会话页的请求记录：断言标签预取只在悬停时按需发起且单并发。
@@ -480,8 +500,14 @@ function serveFixture() {
   let dlgModelStages = [];
   // 发送夹具：延迟回包，方便观察「按下即清空 + 待发送气泡」的中间态。
   let sendCount = 0;
-  let sentHtml = '';
   let lastSendBody = '';
+  let lastSendMsgId = '';
+  let sendIds = [];
+  let sendDelay = 400;
+  let sendLiveHold = false;
+  let sendRewriteId = false;
+  let heldSends = [];
+  let readySends = [];
   // 待应答卡片的轮询夹具：为 null 时回 204（内容没变），设了内容就整段替换。
   let asksPayload = null;
   const emitSse = (ev) => {
@@ -624,6 +650,8 @@ function serveFixture() {
           lastSendBody = text;
           const match = /name="text"\r?\n\r?\n([\s\S]*?)\r?\n--/.exec(text);
           const sent = match ? match[1].trim() : '发送内容';
+          const idMatch = /name="msg_id"\r?\n\r?\n([^\r\n]*)/.exec(text);
+          const clientId = idMatch ? idMatch[1].trim() : '';
           sendCount += 1;
           if (sent.includes('fail-me')) {
             return setTimeout(() => {
@@ -631,17 +659,61 @@ function serveFixture() {
               res.end();
             }, 300);
           }
+          const mid = sendRewriteId
+            ? 'msg_rewritten_' + sendCount
+            : (clientId || 'msg_sent_' + sendCount);
+          lastSendMsgId = mid;
+          sendIds.push({ client: clientId, mid });
           const escape = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-          sentHtml = '<article class="msg user" id="msg_sent" data-h="sent"><div class="turn-head"><span class="marker">❯</span><span class="who">你</span></div><div class="content">' + escape(sent) + '</div></article>';
+          const html = '<article class="msg user" id="' + esc(mid) + '" data-h="sent"><div class="turn-head"><span class="marker">❯</span><span class="who">你</span></div><div class="content">' + escape(sent) + '</div></article>';
+          const item = { id: mid, client: clientId, html, text: sent };
+          if (sendLiveHold) heldSends.push(item);
+          else readySends.push(item);
           setTimeout(() => {
-            res.writeHead(303, { location: '/?ok=' + encodeURIComponent('已发送'), 'cache-control': 'no-store' });
+            res.writeHead(303, {
+              location: '/?ok=' + encodeURIComponent('已发送') + '&mid=' + encodeURIComponent(mid),
+              'cache-control': 'no-store',
+            });
             res.end();
-          }, 400);
+          }, sendDelay);
         });
         return;
       }
       if (url.pathname === '/debug/sends' && req.method === 'GET') {
-        return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount, body: lastSendBody }));
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: sendCount, body: lastSendBody, msgId: lastSendMsgId, ids: sendIds }));
+      }
+      if (url.pathname === '/debug/send' && req.method === 'GET') {
+        if (url.searchParams.has('clear')) {
+          sendCount = 0;
+          lastSendBody = '';
+          lastSendMsgId = '';
+          sendIds = [];
+          heldSends = [];
+          readySends = [];
+        }
+        if (url.searchParams.has('delay')) sendDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('hold')) sendLiveHold = url.searchParams.get('hold') === '1';
+        if (url.searchParams.has('rewrite')) sendRewriteId = url.searchParams.get('rewrite') === '1';
+        if (url.searchParams.has('release')) {
+          const raw = url.searchParams.get('release');
+          if (raw === 'all') {
+            readySends.push(...heldSends);
+            heldSends = [];
+          } else {
+            const idx = Number(raw) || 0;
+            const picked = heldSends.splice(idx, 1)[0];
+            if (picked) readySends.push(picked);
+          }
+        }
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          count: sendCount,
+          msgId: lastSendMsgId,
+          ids: sendIds,
+          hold: sendLiveHold,
+          rewrite: sendRewriteId,
+          held: heldSends.map((x) => x.id),
+          ready: readySends.map((x) => x.id),
+        }));
       }
       if (req.method === 'POST' && /^\/s\/ses_[^/]+\/delete$/.test(url.pathname)) {
         let body = '';
@@ -696,10 +768,30 @@ function serveFixture() {
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
-          ctrlRequests.push({ path: url.pathname, body, type: req.headers['content-type'] || '' });
-          ok('text/html; charset=utf-8', '<p>ok</p>');
+          ctrlRequests.push({ path: url.pathname, body, type: req.headers['content-type'] || '', at: Date.now() });
+          const fail = ctrlFailMode === 1 || (ctrlFailMode === 2 && (ctrlFailMode = 0, true));
+          const httpFail = ctrlFailMode === 3;
+          const reply = () => {
+            if (httpFail) {
+              res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+              return res.end('boom');
+            }
+            if (fail) {
+              res.writeHead(303, {
+                location: url.pathname + '?err=' + encodeURIComponent('切换失败：模拟原因'),
+                'cache-control': 'no-store',
+              });
+              return res.end();
+            }
+            ok('text/html; charset=utf-8', '<p>ok</p>');
+          };
+          if (ctrlDelay > 0) setTimeout(reply, ctrlDelay);
+          else reply();
         });
         return;
+      }
+      if (req.method === 'GET' && (url.pathname === '/model' || url.pathname === '/agent')) {
+        return ok('text/html; charset=utf-8', '<p>ok</p>');
       }
       if (url.pathname === '/s/ses_dead') {
         // 上游已删除的会话：服务端对脚本请求仍回 404，页面自己弹提示并摘标签。
@@ -729,6 +821,10 @@ function serveFixture() {
       }
       if (url.pathname === '/api/session/ses_test/interrupt' && req.method === 'POST') {
         req.resume();
+        interruptCount += 1;
+        if (interruptDelay > 0) {
+          return setTimeout(() => ok('application/json', JSON.stringify({ interrupted: true })), interruptDelay);
+        }
         return ok('application/json', JSON.stringify({ interrupted: true }));
       }
       if (url.pathname.startsWith('/api/session/ses_test/inbox')) {
@@ -740,6 +836,7 @@ function serveFixture() {
           let body = '';
           req.on('data', (c) => (body += c));
           req.on('end', () => {
+            inboxRequests.push({ op: req.method, id });
             if (req.method === 'DELETE') {
               inboxItems = inboxItems.filter((it) => it.id !== id);
             } else {
@@ -752,20 +849,34 @@ function serveFixture() {
               }
             }
             inboxVersion = 'v' + (++inboxSeq);
-            res.writeHead(204, { 'cache-control': 'no-store' });
-            res.end();
+            const reply = () => {
+              res.writeHead(204, { 'cache-control': 'no-store' });
+              res.end();
+            };
+            if (inboxDelay > 0) setTimeout(reply, inboxDelay);
+            else reply();
           });
           return;
         }
       }
       if (url.pathname === '/s/ses_test/asks') {
         askRequests.push(Date.now());
-        // 内容没变时与线上一致回 204，避免 3 秒轮询反复替换卡片。
-        if (!asksPayload) {
-          res.writeHead(204, { 'cache-control': 'no-store' });
-          return res.end();
-        }
-        return ok('application/json; charset=utf-8', JSON.stringify(asksPayload));
+        const payload = asksPayload;
+        const delay = asksDelay;
+        const reply = () => {
+          // 内容没变时与线上一致回 204，避免 3 秒轮询反复替换卡片。
+          if (!payload) {
+            res.writeHead(204, { 'cache-control': 'no-store' });
+            return res.end();
+          }
+          return ok('application/json; charset=utf-8', JSON.stringify(payload));
+        };
+        if (delay > 0) return setTimeout(reply, delay);
+        return reply();
+      }
+      if (url.pathname === '/debug/asks-delay') {
+        asksDelay = Number(url.searchParams.get('ms') || 0) || 0;
+        return ok('application/json; charset=utf-8', JSON.stringify({ delay: asksDelay }));
       }
       if (url.pathname === '/debug/trim') {
         trimReady = url.searchParams.get('on') === '1';
@@ -814,18 +925,20 @@ function serveFixture() {
         const since = url.searchParams.get('since') || '';
         const ib = url.searchParams.get('ib') || '';
         const hashes = url.searchParams.get('hashes') || '';
-        // 发送成功后第一次轮询：把刚发的用户消息补进来，待发送气泡据此退场。
-        if (sentHtml && since === 'fixture-fp') {
+        // 发送成功后轮询：把已放行的用户消息补进来，待发送气泡据此退场。
+        if (since === 'fixture-fp' && readySends.length > 0) {
+          const items = readySends;
+          readySends = [];
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(JSON.stringify({
-            fp: 'sent-fp',
+            fp: 'fixture-fp',
             state_text: '空闲',
             state_class: '',
             running: false,
             retrying: false,
             updated: '刚刚',
             drop: [],
-            html: sentHtml,
+            html: items.map((x) => x.html).join(''),
             ib: inboxVersion,
             inbox: '',
           }));
@@ -943,13 +1056,37 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/controls' && req.method === 'GET') {
         if (url.searchParams.has('clear')) ctrlRequests.length = 0;
+        if (url.searchParams.has('delay')) ctrlDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('fail')) ctrlFailMode = Number(url.searchParams.get('fail')) || 0;
         return ok('application/json; charset=utf-8', JSON.stringify(ctrlRequests));
       }
       if (url.pathname === '/debug/cmd' && req.method === 'GET') {
+        if (url.searchParams.has('delay')) cmdDelay = Number(url.searchParams.get('delay')) || 0;
         return ok('application/json; charset=utf-8', JSON.stringify(cmdRequests));
       }
       if (url.pathname === '/debug/export' && req.method === 'GET') {
+        if (url.searchParams.has('delay')) exportDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('clear')) exportRequests.length = 0;
         return ok('application/json; charset=utf-8', JSON.stringify(exportRequests));
+      }
+      if (url.pathname === '/debug/inbox' && req.method === 'GET') {
+        if (url.searchParams.has('delay')) inboxDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('clear')) inboxRequests.length = 0;
+        return ok('application/json; charset=utf-8', JSON.stringify({
+          delay: inboxDelay,
+          count: inboxRequests.length,
+          requests: inboxRequests,
+        }));
+      }
+      if (url.pathname === '/debug/interrupt' && req.method === 'GET') {
+        if (url.searchParams.has('delay')) interruptDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('clear')) interruptCount = 0;
+        return ok('application/json; charset=utf-8', JSON.stringify({ delay: interruptDelay, count: interruptCount }));
+      }
+      if (url.pathname === '/debug/mkdir' && req.method === 'GET') {
+        if (url.searchParams.has('delay')) mkdirDelay = Number(url.searchParams.get('delay')) || 0;
+        if (url.searchParams.has('clear')) mkdirRequests = [];
+        return ok('application/json; charset=utf-8', JSON.stringify({ delay: mkdirDelay, count: mkdirRequests.length }));
       }
       if (url.pathname === '/debug/transcript' && req.method === 'GET') {
         return ok('application/json; charset=utf-8', JSON.stringify(transcriptRequests));
@@ -972,7 +1109,9 @@ function serveFixture() {
       }
       if (url.pathname === '/s/ses_test/export.md') {
         exportRequests.push({ format: 'md', query: url.search });
-        return ok('text/markdown; charset=utf-8', '# 会话导出\n\n正文');
+        const reply = () => ok('text/markdown; charset=utf-8', '# 会话导出\n\n正文');
+        if (exportDelay > 0) return setTimeout(reply, exportDelay);
+        return reply();
       }
       if (url.pathname === '/s/ses_1/export.md') {
         transcriptRequests.push({ path: url.pathname, query: url.search });
@@ -980,7 +1119,9 @@ function serveFixture() {
       }
       if (url.pathname === '/s/ses_test/export.json') {
         exportRequests.push({ format: 'json', query: url.search });
-        return ok('application/json; charset=utf-8', JSON.stringify({ data: { info: { id: 'ses_test' }, messages: [] } }));
+        const reply = () => ok('application/json; charset=utf-8', JSON.stringify({ data: { info: { id: 'ses_test' }, messages: [] } }));
+        if (exportDelay > 0) return setTimeout(reply, exportDelay);
+        return reply();
       }
       if (url.pathname === '/api/command' && req.method === 'GET') {
         // 慢 300ms：验证面板等待工程命令时仍能输入，且先显示内置命令。
@@ -997,11 +1138,15 @@ function serveFixture() {
         req.on('data', (c) => (body += c));
         req.on('end', () => {
           cmdRequests.push({ path: url.pathname, type: req.headers['content-type'] || '', body });
-          res.writeHead(303, {
-            location: '/s/ses_test?ok=' + encodeURIComponent('已执行 /review'),
-            'cache-control': 'no-store',
-          });
-          res.end();
+          const reply = () => {
+            res.writeHead(303, {
+              location: '/s/ses_test?ok=' + encodeURIComponent('已执行 /review'),
+              'cache-control': 'no-store',
+            });
+            res.end();
+          };
+          if (cmdDelay > 0) setTimeout(reply, cmdDelay);
+          else reply();
         });
         return;
       }
@@ -1055,7 +1200,7 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/askcalls') {
         if (url.searchParams.has('clear')) askRequests = [];
-        return ok('application/json; charset=utf-8', JSON.stringify({ count: askRequests.length }));
+        return ok('application/json; charset=utf-8', JSON.stringify({ count: askRequests.length, times: askRequests }));
       }
       if (url.pathname === '/debug/pages') {
         if (url.searchParams.has('clear')) slowPages = [];
@@ -1118,7 +1263,16 @@ function serveFixture() {
           path,
           type: path.endsWith('/') ? 'directory' : 'file',
         }));
-        return ok('application/json; charset=utf-8', JSON.stringify({ location: { directory: dir }, data }));
+        const delay = Number(fsDelayMap[dir] || 0);
+        const reply = () => ok('application/json; charset=utf-8', JSON.stringify({ location: { directory: dir }, data }));
+        if (delay > 0) return setTimeout(reply, delay);
+        return reply();
+      }
+      if (url.pathname === '/debug/fsdelay') {
+        if (url.searchParams.has('clear')) fsDelayMap = {};
+        const dir = url.searchParams.get('dir');
+        if (dir) fsDelayMap[dir] = Number(url.searchParams.get('ms') || 0) || 0;
+        return ok('application/json; charset=utf-8', JSON.stringify({ map: fsDelayMap }));
       }
       if (url.pathname === '/__fs/mkdir' && req.method === 'POST') {
         mkdirCsrf = String(req.headers['x-ocs-csrf'] || '');
@@ -1126,7 +1280,10 @@ function serveFixture() {
         req.on('data', (c) => (body += c));
         req.on('end', () => {
           dlgBodies.mkdir.push(body);
-          ok('application/json; charset=utf-8', JSON.stringify({ ok: true }));
+          mkdirRequests.push(body);
+          const reply = () => ok('application/json; charset=utf-8', JSON.stringify({ ok: true }));
+          if (mkdirDelay > 0) setTimeout(reply, mkdirDelay);
+          else reply();
         });
         return;
       }
@@ -1180,6 +1337,7 @@ function serveFixture() {
       }
       if (url.pathname === '/dlg') {
         listLive = false;
+        fsDelayMap = {};
         return ok('text/html; charset=utf-8', FIXTURE_DLG);
       }
       if (url.pathname === '/s/ses_created' || url.pathname === '/s/ses_imported') {
@@ -1190,27 +1348,35 @@ function serveFixture() {
       }
       if (url.pathname === '/debug/listFail') {
         listFail = url.searchParams.get('on') === '1';
-        return ok('application/json; charset=utf-8', JSON.stringify({ listFail }));
+        if (url.searchParams.has('delay')) partialDelay = Number(url.searchParams.get('delay')) || 0;
+        return ok('application/json; charset=utf-8', JSON.stringify({ listFail, delay: partialDelay }));
       }
       if (url.pathname === '/list' && url.searchParams.get('partial') === '1') {
-        if (listFail) {
-          res.writeHead(502, {
-            'content-type': 'application/json; charset=utf-8',
-            'content-security-policy': CSP,
-            'cache-control': 'no-store',
-          });
-          return res.end(JSON.stringify({ error: '读取会话失败：上游不可用（模拟）' }));
-        }
-        partialRequests.push({ q: url.searchParams.get('q') || '', search: url.search });
-        return ok('application/json; charset=utf-8', JSON.stringify({
-          side: PARTIAL_SIDE,
-          count: '共 1 个会话',
-          dirs: '<option value="">全部</option><option value="/tmp/proj" selected>/tmp/proj</option>',
-          refresh: '/list?q=' + encodeURIComponent(url.searchParams.get('q') || ''),
-        }));
+        const fail = listFail;
+        const delay = partialDelay;
+        partialRequests.push({ q: url.searchParams.get('q') || '', search: url.search, fail });
+        const reply = () => {
+          if (fail) {
+            res.writeHead(502, {
+              'content-type': 'application/json; charset=utf-8',
+              'content-security-policy': CSP,
+              'cache-control': 'no-store',
+            });
+            return res.end(JSON.stringify({ error: '读取会话失败：上游不可用（模拟）' }));
+          }
+          ok('application/json; charset=utf-8', JSON.stringify({
+            side: PARTIAL_SIDE,
+            count: '共 1 个会话',
+            dirs: '<option value="">全部</option><option value="/tmp/proj" selected>/tmp/proj</option>',
+            refresh: '/list?q=' + encodeURIComponent(url.searchParams.get('q') || ''),
+          }));
+        };
+        if (delay > 0) return setTimeout(reply, delay);
+        return reply();
       }
       if (url.pathname === '/list') {
         partialRequests = [];
+        partialDelay = 0;
         updatePosts = 0;
         listLive = url.searchParams.get('live') === '1';
         sseDead = url.searchParams.get('sse') === 'dead';
@@ -1223,8 +1389,25 @@ function serveFixture() {
           resetInbox();
           cmdRequests = [];
           sendCount = 0;
-          sentHtml = '';
           lastSendBody = '';
+          lastSendMsgId = '';
+          sendIds = [];
+          sendDelay = 400;
+          sendLiveHold = false;
+          sendRewriteId = false;
+          heldSends = [];
+          readySends = [];
+          ctrlDelay = 0;
+          ctrlFailMode = 0;
+          exportDelay = 0;
+          cmdDelay = 0;
+          inboxDelay = 0;
+          inboxRequests = [];
+          interruptDelay = 0;
+          interruptCount = 0;
+          mkdirDelay = 0;
+          mkdirRequests = [];
+          asksDelay = 0;
           deleteRequests = [];
           okLoads = 0;
           listLive = false;
@@ -1636,7 +1819,11 @@ async function attachTarget(target) {
     ck('气泡先显示正文', await evalv(`document.querySelector('article.msg.user.pending-send .content').textContent`), '即时发送');
     ck('发送中按钮不可点', await evalv(`document.querySelector('.send-btn').disabled`), true);
     ck('发送中按钮文案', await evalv(`document.querySelector('.send-btn').textContent.trim()`), '发送中…');
-    ckTrue('真实消息随后到达', await waitFor(`!!document.querySelector('#msg_sent')`, 5000));
+    ckTrue('发送请求已到达夹具', await waitNode(async () => (await api('/debug/sends')).count === 1, 3000));
+    const firstSend = await api('/debug/sends');
+    const firstClientId = firstSend.ids[0] && firstSend.ids[0].client;
+    ckTrue('发送表单带客户端消息标识', /^msg_ocs_\d+_\d+$/.test(firstClientId || '') && firstSend.body.includes('name="msg_id"') && firstSend.body.includes(firstClientId));
+    ckTrue('真实消息随后到达', await waitFor(`!!document.querySelector('#${firstSend.ids[0].mid}')`, 5000));
     // 轮询可能先补上真实消息；发送回包的处理还没跑完时要等按钮恢复，
     // 否则会读到还没弹出的提示和「发送中…」。
     await waitFor(`!document.querySelector('.send-btn').disabled`, 5000);
@@ -3967,6 +4154,367 @@ async function attachTarget(target) {
     ckTrue('SSE 断线后 /live 恢复 2.5 秒轮询', deadPoll.live >= 2, deadPoll.live);
     ckTrue('SSE 断线后 /asks 恢复 3 秒轮询', deadPoll.asks >= 2, deadPoll.asks);
 
+    /* 11j. 发送：服务端改写消息 ID 与同文连发的精确退场 */
+    await open(base + '/?quiet=1');
+    await api('/debug/send?clear=1&delay=100&rewrite=1&hold=1');
+    await typeIn('改写ID', 4);
+    await pressEnter();
+    ckTrue('改写用例：待发送气泡出现', await waitFor(`!!document.querySelector('article.pending-send')`, 2000));
+    const pending1 = await evalv(`document.querySelector('article.pending-send').getAttribute('data-pending-id')`);
+    ckTrue('客户端消息标识格式正确', /^msg_ocs_\d+_\d+$/.test(pending1 || ''), pending1);
+    ckTrue('发送请求已到达夹具', await waitNode(async () => (await api('/debug/sends')).count === 1, 3000));
+    const send1 = await api('/debug/sends');
+    ck('夹具按改写规则返回消息 ID', send1.ids[0] && send1.ids[0].mid, 'msg_rewritten_1');
+    ckTrue('请求带本地消息标识', send1.body.includes('name="msg_id"') && send1.ids[0].client === pending1);
+    ckTrue('发送成功后提示', await waitFor(`document.getElementById('toast').textContent === '已发送'`, 3000));
+    ckTrue('发送按钮恢复', await waitFor(`!document.querySelector('.send-btn').disabled`, 3000));
+    ck('改写 ID 后气泡换成真实 ID',
+      await evalv(`(document.querySelector('article.pending-send') || {getAttribute: () => null}).getAttribute('data-pending-id')`),
+      'msg_rewritten_1');
+    await api('/debug/send?release=all');
+    await emit('session.step.ended', { sessionID: 'ses_test', assistantMessageID: 'msg_rewritten_1' });
+    ckTrue('改写的真实消息到达', await waitFor(`!!document.getElementById('msg_rewritten_1')`, 4000));
+    ckTrue('真实消息到达后气泡按改写 ID 退场',
+      await waitFor(`document.querySelectorAll('article.pending-send').length === 0`, 4000));
+
+    await open(base + '/?quiet=1');
+    await api('/debug/send?clear=1&delay=100&rewrite=0&hold=1');
+    await typeIn('同文', 2);
+    await pressEnter();
+    ckTrue('同文第一条待发送气泡出现',
+      await waitFor(`document.querySelectorAll('article.pending-send').length === 1`, 2000));
+    await waitFor(`!document.querySelector('.send-btn').disabled`, 3000);
+    const dup1 = await evalv(`document.querySelector('article.pending-send').getAttribute('data-pending-id')`);
+    await typeIn('同文', 2);
+    await pressEnter();
+    ckTrue('同文第二条待发送气泡出现',
+      await waitFor(`document.querySelectorAll('article.pending-send').length === 2`, 2000));
+    await waitFor(`!document.querySelector('.send-btn').disabled`, 3000);
+    const dupIds = await evalv(`[...document.querySelectorAll('article.pending-send')].map((e) => e.getAttribute('data-pending-id'))`);
+    ck('同文两条的本地标识不同', dupIds.length === 2 && dupIds[0] !== dupIds[1], true);
+    ck('第一条本地标识与夹具一致', dup1, dupIds[0]);
+    await api('/debug/send?release=0');
+    await emit('session.step.ended', { sessionID: 'ses_test', assistantMessageID: 'msg_x' });
+    ckTrue('同文第一条真实消息到达', await waitFor(`!!document.getElementById(${JSON.stringify(dupIds[0])})`, 4000));
+    ckTrue('只摘掉匹配的那一条气泡',
+      await waitFor(`document.querySelectorAll('article.pending-send').length === 1`, 4000));
+    ck('留存的待发送气泡是第二条',
+      await evalv(`document.querySelector('article.pending-send').getAttribute('data-pending-id')`),
+      dupIds[1]);
+    await api('/debug/send?release=all');
+    await emit('session.step.ended', { sessionID: 'ses_test', assistantMessageID: 'msg_y' });
+    ckTrue('同文第二条真实消息到达', await waitFor(`!!document.getElementById(${JSON.stringify(dupIds[1])})`, 4000));
+    ckTrue('第二条到达后气泡全部退场',
+      await waitFor(`document.querySelectorAll('article.pending-send').length === 0`, 4000));
+
+    /* 11k. 控制切换：串行队列、同 kind 去重、失败回滚与错误文案 */
+    const setCtrl = (id, value) => evalv(`(() => {
+      const s = document.getElementById(${JSON.stringify(id)});
+      s.value = ${JSON.stringify(value)};
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await open(base + '/?quiet=1');
+    await api('/debug/controls?clear=1&delay=300&fail=0');
+    await setCtrl('agentSel', 'plan');
+    await sleep(30);
+    await setCtrl('modelSel', 'a/m2');
+    await sleep(30);
+    await setCtrl('modelSel', 'a/m1');
+    ckTrue('控制队列完成后提示最后一次切换',
+      await waitFor(`document.getElementById('toast').textContent === '已切换到 M1'`, 4000));
+    const ctrls = await api('/debug/controls');
+    ck('控制队列只发两次', ctrls.length, 2);
+    ck('第一项是智能体切换', ctrls[0] && ctrls[0].path, '/agent');
+    ck('被覆盖的中间模型切换没有发出',
+      ctrls.some((x) => x.path === '/model' && new URLSearchParams(x.body).get('model') === 'a/m2'),
+      false);
+    ck('第二项保留最后一次模型选择',
+      ctrls[1] && (ctrls[1].path + '|' + new URLSearchParams(ctrls[1].body).get('model')),
+      '/model|a/m1');
+    ckTrue('两次切换串行发送', ctrls.length === 2 && ctrls[1].at - ctrls[0].at >= 270,
+      ctrls.length === 2 ? ctrls[1].at - ctrls[0].at : null);
+    ck('控制请求均为 urlencoded',
+      ctrls.every((x) => String(x.type || '').startsWith('application/x-www-form-urlencoded')), true);
+    ck('最终提示为 ok', await evalv(`document.getElementById('toast').className`), 'ok');
+    ck('页脚同步最终模型', await evalv(`document.querySelector('.pfoot-agent').textContent`), 'Plan · M1');
+
+    await open(base + '/?quiet=1');
+    await api('/debug/controls?clear=1&delay=120&fail=1');
+    await evalv(`window.__ctrlMark = 11`);
+    await setCtrl('modelSel', 'a/m2');
+    ckTrue('切换失败给出服务端原因',
+      await waitFor(`document.getElementById('toast').textContent === '切换失败：模拟原因'`, 3000));
+    ck('失败提示为 bad', await evalv(`document.getElementById('toast').className`), 'bad');
+    ck('失败后模型回滚到确认值', await evalv(`document.getElementById('modelSel').value`), 'a/m1');
+    ck('失败后变体回滚到确认值', await evalv(`document.getElementById('variantSel').value`), 'high');
+    ck('失败后页脚保持原值', await evalv(`document.querySelector('.pfoot-agent').textContent`), 'Build · M1 · high');
+    ck('失败不整页刷新', await evalv(`window.__ctrlMark`), 11);
+
+    await api('/debug/controls?clear=1&delay=0&fail=3');
+    await setCtrl('agentSel', 'plan');
+    ckTrue('HTTP 500 给出错误文案',
+      await waitFor(`document.getElementById('toast').textContent === '切换失败：HTTP 500'`, 3000));
+    ck('HTTP 500 提示为 bad', await evalv(`document.getElementById('toast').className`), 'bad');
+    ck('HTTP 500 回滚智能体', await evalv(`document.getElementById('agentSel').value`), 'build');
+
+    await open(base + '/?quiet=1');
+    await api('/debug/controls?clear=1&delay=250&fail=2');
+    await evalv(`(() => {
+      window.__ctrlToasts = [];
+      const t = document.getElementById('toast');
+      t.textContent = '';
+      t.className = '';
+      window.__ctrlRo = new MutationObserver(() => { window.__ctrlToasts.push(t.textContent); });
+      window.__ctrlRo.observe(t, { childList: true, characterData: true, subtree: true });
+    })()`);
+    await setCtrl('agentSel', 'plan');
+    await sleep(40);
+    await setCtrl('agentSel', 'build');
+    ckTrue('同 kind 后续请求成功给出提示',
+      await waitFor(`document.getElementById('toast').textContent === '已切换到智能体 Build'`, 4000));
+    ck('同 kind 覆盖后只发两次', (await api('/debug/controls')).length, 2);
+    ck('失败被同 kind 后续请求吸收，不提示失败',
+      await evalv(`window.__ctrlToasts.every((t) => !t.includes('切换失败'))`), true);
+    ck('同 kind 最终选择 Build', await evalv(`document.getElementById('agentSel').value`), 'build');
+    ckTrue('页脚同步为 Build',
+      (await evalv(`document.querySelector('.pfoot-agent').textContent`)).startsWith('Build'));
+    await evalv(`window.__ctrlRo.disconnect()`);
+
+    /* 11l. 导出 / 队列 / 中断 / 新建文件夹：连点防重与按钮恢复 */
+    await open(base + '/?quiet=1');
+    await api('/debug/export?clear=1&delay=300');
+    await typeIn('/export', 7);
+    await pressEnter();
+    ckTrue('连点导出用例：弹窗打开', await waitFor(`document.getElementById('dlgExport').open`, 2000));
+    await evalv(`(() => {
+      const b = document.getElementById('exportOk');
+      const fire = () => b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      fire(); fire();
+      window.__exportBusy = { disabled: b.disabled, text: b.textContent };
+    })()`);
+    ck('导出中按钮禁用', await evalv(`window.__exportBusy.disabled`), true);
+    ck('导出中按钮文案', await evalv(`window.__exportBusy.text`), '导出中…');
+    ckTrue('导出成功提示', await waitFor(`document.getElementById('toast').textContent.endsWith('.md')`, 3000));
+    ck('连点导出只请求一次', (await api('/debug/export')).length, 1);
+    ck('导出后按钮恢复', await evalv(`document.getElementById('exportOk').disabled`), false);
+    ck('导出后按钮文案恢复', await evalv(`document.getElementById('exportOk').textContent`), '导出');
+    ck('导出成功后关闭弹窗', await evalv(`document.getElementById('dlgExport').open`), false);
+
+    await open(base + '/?quiet=1');
+    await api('/debug/inbox?clear=1&delay=300');
+    await evalv(`(() => {
+      const b = document.querySelector('.inbox-item[data-inbox-id="msg_q1"] [data-inbox-op="cancel"]');
+      const fire = () => b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      fire(); fire();
+      window.__inboxBusy = b.disabled;
+    })()`);
+    ck('取消队列项在飞时按钮禁用', await evalv(`window.__inboxBusy`), true);
+    ckTrue('取消队列项成功提示',
+      await waitFor(`document.getElementById('toast').textContent === '已取消该条待发送消息'`, 3000));
+    ck('连点取消队列项只请求一次', (await api('/debug/inbox')).count, 1);
+    ckTrue('取消后队列剩一条', await waitFor(`document.querySelectorAll('.inbox-item').length === 1`, 3000));
+
+    await open(base + '/?quiet=1');
+    await api('/debug/interrupt?clear=1&delay=300');
+    await evalv(`(() => {
+      const b = document.querySelector('#interruptForm button');
+      const fire = () => b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      fire(); fire();
+    })()`);
+    ckTrue('连点中断成功提示',
+      await waitFor(`document.getElementById('toast').textContent.includes('已中断当前回合')`, 4000));
+    ck('连点中断只请求一次', (await api('/debug/interrupt')).count, 1);
+
+    await openDlgPage('/dlg');
+    await api('/debug/dlg?reset=1');
+    await api('/debug/mkdir?clear=1&delay=300');
+    await evalv(`document.getElementById('btnNewOpen').click()`);
+    await evalv(`document.getElementById('newBrowse').click()`);
+    ckTrue('新建文件夹用例：浏览列出目录',
+      await waitFor(`document.querySelectorAll('#browseList .browse-item').length >= 4`, 5000));
+    await evalv(`document.getElementById('browseNewFolder').click()`);
+    await evalv(`(() => {
+      document.getElementById('browseNewName').value = 'dupmk';
+      const b = document.getElementById('browseNewOk');
+      const fire = () => b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      fire(); fire();
+    })()`);
+    ckTrue('新建文件夹成功进入新目录',
+      await waitFor(`document.getElementById('browsePath').value === '/tmp/proj/dupmk'`, 5000));
+    ck('连点新建文件夹只提交一次', (await api('/debug/mkdir')).count, 1);
+    ck('新建文件夹提交绝对路径',
+      JSON.parse(await evalv(`fetch('/debug/dlg').then((r) => r.json()).then((j) => j.mkdir[0])`)).path,
+      '/tmp/proj/dupmk');
+
+    /* 11m. 目录浏览：迟到的列表 / 建目录响应按序丢弃 */
+    await openDlgPage('/dlg');
+    await api('/debug/fsdelay?clear=1');
+    await api('/debug/fsdelay?dir=' + encodeURIComponent('/tmp/proj/alpha') + '&ms=600');
+    await evalv(`document.getElementById('btnNewOpen').click()`);
+    await evalv(`document.getElementById('newBrowse').click()`);
+    ckTrue('目录浏览初始列表',
+      await waitFor(`document.querySelectorAll('#browseList .browse-item').length >= 4`, 5000));
+    await evalv(`(() => {
+      const row = [...document.querySelectorAll('#browseList .browse-item')].find((r) => r.textContent.includes('alpha'));
+      row.click();
+    })()`);
+    await sleep(40);
+    ck('进入 alpha 立即显示目标路径', await evalv(`document.getElementById('browsePath').value`), '/tmp/proj/alpha');
+    await evalv(`document.getElementById('browseUp').click()`);
+    ckTrue('延迟期间切回父目录',
+      await waitFor(`document.getElementById('browsePath').value === '/tmp/proj' && [...document.querySelectorAll('#browseList .browse-item')].some((r) => r.textContent.includes('beta10'))`, 3000));
+    await sleep(700);
+    ck('迟到的旧目录响应被丢弃', await evalv(`document.getElementById('browsePath').value`), '/tmp/proj');
+    ckTrue('旧响应未覆盖列表', await evalv(`(() => {
+      const names = [...document.querySelectorAll('#browseList .bi-name')].map((e) => e.textContent);
+      return names.includes('beta10') && !names.includes('child');
+    })()`));
+    await evalv(`(() => {
+      const row = [...document.querySelectorAll('#browseList .browse-item')].find((r) => r.textContent.includes('beta2'));
+      row.click();
+    })()`);
+    ckTrue('丢弃旧响应后可继续切目录',
+      await waitFor(`document.getElementById('browsePath').value === '/tmp/proj/beta2'`, 3000));
+
+    await openDlgPage('/dlg');
+    await api('/debug/mkdir?clear=1&delay=400');
+    await evalv(`document.getElementById('btnNewOpen').click()`);
+    await evalv(`document.getElementById('newBrowse').click()`);
+    ckTrue('建目录在飞用例：浏览初始列表',
+      await waitFor(`document.querySelectorAll('#browseList .browse-item').length >= 4`, 5000));
+    await evalv(`document.getElementById('browseNewFolder').click()`);
+    await evalv(`(() => {
+      document.getElementById('browseNewName').value = 'late';
+      document.getElementById('browseNewOk').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    })()`);
+    await sleep(50);
+    await evalv(`document.getElementById('browseUp').click()`);
+    ckTrue('建目录在飞时切到父目录',
+      await waitFor(`document.getElementById('browsePath').value === '/tmp'`, 3000));
+    await sleep(500);
+    ck('迟到的建目录回调不再跳回新目录', await evalv(`document.getElementById('browsePath').value`), '/tmp');
+    ck('建目录请求只提交一次', (await api('/debug/mkdir')).count, 1);
+
+    /* 11n. 延迟响应跨 SPA 切会话：旧回调不得改写新页面 */
+    await open(base + '/?quiet=1');
+    await api('/debug/send?clear=1&delay=1200&rewrite=0&hold=1');
+    await api('/debug/export?clear=1&delay=1200');
+    await api('/debug/inbox?clear=1&delay=1200');
+    await api('/debug/interrupt?clear=1&delay=1200');
+    await api('/debug/cmd?delay=1200');
+    await api('/debug/controls?clear=1&delay=1200&fail=0');
+    await typeIn('切走前发送', 5);
+    await pressEnter();
+    await typeIn('/export', 7);
+    await pressEnter();
+    ckTrue('跨会话用例：导出弹窗已打开',
+      await waitFor(`document.getElementById('dlgExport').open`, 2000));
+    await evalv(`document.getElementById('exportOk').click()`);
+    await evalv(`document.querySelector('.inbox-item[data-inbox-id="msg_q1"] [data-inbox-op="cancel"]').click()`);
+    await evalv(`document.querySelector('#interruptForm button').click()`);
+    await typeIn('/review 旧', '/review 旧'.length);
+    await pressEnter();
+    await setCtrl('agentSel', 'plan');
+    await evalv(`document.querySelector('.row-link[href="/s/ses_1"]').click()`);
+    ckTrue('切到目标会话完成',
+      await waitFor(`location.pathname === '/s/ses_1' && document.getElementById('ocsSession') && document.getElementById('ocsSession').dataset.id === 'ses_1'`, 6000));
+    await sleep(1000);
+    ck('旧请求不向新页面弹提示', await evalv(`document.getElementById('toast').textContent`), '');
+    ck('旧请求不改新页面地址', await evalv(`location.pathname`), '/s/ses_1');
+    ck('旧请求不改新页面输入框', await evalv(`document.getElementById('input').value`), '');
+    ck('旧发送请求不改新页面按钮', await evalv(`document.querySelector('.send-btn').disabled`), false);
+    const staleSends = await api('/debug/sends');
+    const staleExports = await api('/debug/export');
+    const staleInbox = await api('/debug/inbox');
+    const staleInterrupt = await api('/debug/interrupt');
+    const staleCmd = await api('/debug/cmd');
+    const staleCtrl = await api('/debug/controls');
+    ck('旧页面延迟请求均已发出', [
+      staleSends.count,
+      staleExports.length,
+      staleInbox.count,
+      staleInterrupt.count,
+      staleCmd.length,
+      staleCtrl.length,
+    ], [1, 1, 1, 1, 1, 1]);
+
+    /* 11o. 列表原位刷新：迟到的失败响应被新查询丢弃 */
+    await open(base + '/list');
+    await api('/debug/listFail?on=1&delay=900');
+    await evalv(`(() => {
+      const s = document.getElementById('search');
+      s.value = 'slow';
+      document.querySelector('.topbar-form').requestSubmit();
+    })()`);
+    ckTrue('慢查询已到达片段接口',
+      await waitNode(async () => (await api('/debug/partials')).some((p) => p.q === 'slow'), 3000));
+    await api('/debug/listFail?on=0&delay=120');
+    await evalv(`(() => {
+      const s = document.getElementById('search');
+      s.value = 'fast';
+      document.querySelector('.topbar-form').requestSubmit();
+    })()`);
+    ckTrue('快查询替换左栏',
+      await waitFor(`document.querySelector('aside.home-side').dataset.probe === '1'`, 3000));
+    await evalv(`(() => {
+      window.__listStateShown = 0;
+      const el = document.getElementById('listState');
+      if (el) {
+        window.__lsRo = new MutationObserver(() => { if (!el.hidden) window.__listStateShown += 1; });
+        window.__lsRo.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+      }
+    })()`);
+    await sleep(900);
+    ck('迟到的失败响应不显示状态行', await evalv(`window.__listStateShown`), 0);
+    ckTrue('状态行保持隐藏',
+      await evalv(`(() => { const el = document.getElementById('listState'); return !el || el.hidden; })()`));
+    ckTrue('地址保留快查询',
+      await evalv(`location.search.includes('q=fast') && !location.search.includes('slow')`));
+    ck('列表计数保持快查询结果', await evalv(`document.getElementById('count').textContent`), '共 1 个会话');
+    await evalv(`window.__lsRo && window.__lsRo.disconnect()`);
+
+    /* 11p. 问询轮询：wake 不打断在飞请求，完成后只补拉一轮 */
+    await open(base + '/?quiet=1');
+    await api('/debug/asks-delay?ms=500');
+    await api('/debug/askcalls?clear=1');
+    await emit('form.created', { sessionID: 'ses_test', form: { id: 'form_fixture', sessionID: 'ses_test' } });
+    ckTrue('问询首轮请求已发出',
+      await waitNode(async () => (await api('/debug/askcalls')).count === 1, 3000));
+    await api('/debug/asks?on=1&n=1&text=' + encodeURIComponent('回拉'));
+    await sleep(150);
+    ck('在飞期间 wake 不并发新请求', (await api('/debug/askcalls')).count, 1);
+    ckTrue('首轮完成后只补拉一轮',
+      await waitNode(async () => (await api('/debug/askcalls')).count === 2, 2500));
+    ckTrue('补拉结果写入卡片',
+      await waitFor(`(document.querySelector('.ask-field input.custom') || {}).value === '回拉'`, 4000));
+    const askCalls = await api('/debug/askcalls');
+    const askGap = askCalls.times && askCalls.times.length === 2 ? askCalls.times[1] - askCalls.times[0] : -1;
+    ckTrue('补拉轮次与首轮串行', askGap >= 400);
+    await sleep(700);
+    ck('补拉完成后不再空转发请求', (await api('/debug/askcalls')).count, 2);
+
+    /* 11q. 问询轮询：挂起重发后旧响应按 seq 丢弃 */
+    await open(base + '/?quiet=1');
+    await api('/debug/asks-delay?ms=900');
+    await api('/debug/askcalls?clear=1');
+    await api('/debug/asks?on=1&n=1&text=' + encodeURIComponent('旧内容'));
+    ckTrue('慢问询请求已到达',
+      await waitNode(async () => (await api('/debug/askcalls')).count === 1, 3000));
+    await evalv(`(() => {
+      window.__realNow = Date.now;
+      Date.now = () => window.__realNow() + 31000;
+    })()`);
+    await api('/debug/asks-delay?ms=0');
+    await api('/debug/asks?on=1&n=1&text=' + encodeURIComponent('新内容'));
+    ckTrue('问询挂起重发后新响应写入卡片',
+      await waitFor(`(document.querySelector('.ask-field input.custom') || {}).value === '新内容'`, 4000));
+    ck('挂起重发产生第二轮请求', (await api('/debug/askcalls')).count, 2);
+    await sleep(950);
+    ck('迟到的旧问询响应被丢弃',
+      await evalv(`(document.querySelector('.ask-field input.custom') || {}).value`), '新内容');
+    ck('旧响应到达后不再多发请求', (await api('/debug/askcalls')).count, 2);
+    await evalv(`Date.now = window.__realNow`);
+
     /* 12. 页面无异常 */
     const errors = events.filter((e) => e.method === 'Runtime.exceptionThrown'
       || (e.method === 'Log.entryAdded' && e.params.entry.level === 'error'
@@ -3981,6 +4529,9 @@ async function attachTarget(target) {
           && String((e.params.entry || {}).text || '').includes('404'))
         // 8c 故意让分叉接口报错，验证失败提示且不离开当前会话。
         && !(String((e.params.entry || {}).url || '').endsWith('/api/session/ses_1/fork')
+          && String((e.params.entry || {}).text || '').includes('500'))
+        // 11k 故意让智能体切换返回 500，验证回滚与错误文案。
+        && !(String((e.params.entry || {}).url || '').endsWith('/agent')
           && String((e.params.entry || {}).text || '').includes('500'))));
     ck('页面无脚本异常', errors, []);
   } finally {

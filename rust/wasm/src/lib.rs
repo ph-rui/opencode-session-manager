@@ -8,7 +8,7 @@ mod newdlg;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -103,6 +103,8 @@ thread_local! {
     static HIST_LOADED: Cell<bool> = Cell::new(false);
     /// 待发送气泡的 id 序号：同一毫秒连发两条也不能撞 id。
     static PENDING_SEQ: Cell<u32> = Cell::new(0);
+    /// 当前页面的智能体 / 模型切换队列；每次挂载重建，切走页面后旧回调按 epoch 丢弃。
+    static CONTROL_QUEUE: RefCell<Option<Rc<RefCell<ControlQueue>>>> = RefCell::new(None);
     static HIST_AT: Cell<i32> = Cell::new(-1);
     static HIST_DRAFT: RefCell<String> = RefCell::new(String::new());
     /// 用户手动拖过的输入框高度（内高口径）。自动长高只许比它更高，
@@ -116,8 +118,6 @@ thread_local! {
     static HIDDEN_SINCE: Cell<f64> = Cell::new(0.0);
     /// `visibilitychange` 只挂一次：同文档切标签会换 body，监听仍挂在 document 上。
     static VIS_WIRED: Cell<bool> = Cell::new(false);
-    /// 智能体的上一个有效值：下拉被置空时回填，Tab 循环也用它。
-    static AGENT_PREV: RefCell<String> = RefCell::new(String::new());
     /// 上一次 /__health 轮询是否还在飞：SSE onopen 与 15s 轮询可能撞车。
     static STATUS_POLLING: Cell<bool> = Cell::new(false);
     /// 待处理问询：键 `form:<id>` / `permission:<id>`，值是对应会话 ID。
@@ -175,7 +175,7 @@ impl CmdItem {
     }
 }
 
-fn epoch() -> u32 {
+pub(crate) fn epoch() -> u32 {
     EPOCH.with(|c| c.get())
 }
 
@@ -1046,6 +1046,7 @@ fn unmount(win: &Window) {
     LIVE_WAKE.with(|l| *l.borrow_mut() = None);
     LIST_WAKE.with(|l| *l.borrow_mut() = None);
     ASKS_WAKE.with(|l| *l.borrow_mut() = None);
+    CONTROL_QUEUE.with(|q| *q.borrow_mut() = None);
 }
 
 fn following() -> bool {
@@ -1755,15 +1756,21 @@ fn refresh_list_in_place(
     let form = form.clone();
     let shown = list_url(&win, &form, false);
     let url = list_url(&win, &form, true);
+    let gen = epoch();
     wasm_bindgen_futures::spawn_local(async move {
-        let Some((status, text)) = fetch_get(&win, &url).await else {
+        let fetched = fetch_get(&win, &url).await;
+        if epoch() != gen {
+            // 已经换到别的页面，旧结果不能再写回 DOM。
+            return;
+        }
+        if list_url(&win, &form, false) != shown {
+            // 响应回来前输入框又变了，丢弃这次结果（包括失败状态），等下一轮防抖。
+            return;
+        }
+        let Some((status, text)) = fetched else {
             show_list_state(&doc, "加载失败：网络请求失败");
             return;
         };
-        if list_url(&win, &form, false) != shown {
-            // 响应回来前输入框又变了，丢弃这次结果，等下一轮防抖。
-            return;
-        }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             if status != 200 {
                 // 非 JSON 响应（错误页等）：退回整页提交，由服务端渲染错误页。
@@ -3823,6 +3830,16 @@ fn paint_handle(handle: Option<&Element>, open: bool) {
 /// 顶栏的智能体 / 模型 / 变体：无脚本时靠「应用」提交，有脚本时改完即提交，
 /// 页脚与提示条同步更新，不整页刷新。
 fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
+    let confirmed = control_snapshot(doc);
+    CONTROL_QUEUE.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(RefCell::new(ControlQueue {
+            busy: false,
+            pending: Vec::new(),
+            confirmed,
+            epoch: epoch(),
+            session: current_session(doc),
+        })));
+    });
     let agent_form = doc
         .query_selector("form.agentctl")
         .ok()
@@ -3831,21 +3848,18 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
     let agent_sel = doc
         .get_element_by_id("agentSel")
         .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok());
-    let agent_previous = agent_sel.as_ref().map(|s| s.value()).unwrap_or_default();
-    AGENT_PREV.with(|p| *p.borrow_mut() = agent_previous);
     if let (Some(form), Some(select)) = (agent_form.clone(), agent_sel.clone()) {
         let win = win.clone();
         let doc = doc.clone();
         let target = select.clone();
         let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
             if target.value().is_empty() {
-                // 服务端不允许把智能体置空，和旧版一样回填并提示。
-                target.set_value(&AGENT_PREV.with(|p| p.borrow().clone()));
+                // 服务端不允许把智能体置空，回填最后一次确认成功的值。
+                target.set_value(&control_confirmed_agent());
                 show_toast(&win, &doc, "智能体不能置空，已保留当前设置", "warn");
                 return;
             }
             let label = selected_text(&target);
-            AGENT_PREV.with(|p| *p.borrow_mut() = target.value());
             apply_control(
                 &win,
                 &doc,
@@ -3868,15 +3882,12 @@ fn setup_controls(win: &Window, doc: &Document) -> Result<(), JsValue> {
         let win = win.clone();
         let doc = doc.clone();
         let target = select.clone();
-        let previous = Rc::new(RefCell::new(select.value()));
-        let prev = previous.clone();
         let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
             if target.value().is_empty() {
-                target.set_value(&prev.borrow());
+                target.set_value(&control_confirmed_model());
                 show_toast(&win, &doc, "模型不能置空，已保留当前设置", "warn");
                 return;
             }
-            *prev.borrow_mut() = target.value();
             rebuild_variants(&doc, &target);
             apply_control(&win, &doc, &form, model_message(&doc));
         });
@@ -3978,24 +3989,213 @@ fn model_message(doc: &Document) -> String {
     }
 }
 
-/// 提交智能体 / 模型表单，不等整页导航。
+#[derive(Clone, Default)]
+struct ControlSnapshot {
+    agent: String,
+    model: String,
+    variant: String,
+}
+
+#[derive(Clone)]
+struct ControlRequest {
+    action: String,
+    body: String,
+    message: String,
+    kind: &'static str,
+    snapshot: ControlSnapshot,
+}
+
+struct ControlQueue {
+    busy: bool,
+    pending: Vec<ControlRequest>,
+    confirmed: ControlSnapshot,
+    epoch: u32,
+    session: String,
+}
+
+fn control_snapshot(doc: &Document) -> ControlSnapshot {
+    let value = |id: &str| {
+        doc.get_element_by_id(id)
+            .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            .map(|sel| sel.value())
+            .unwrap_or_default()
+    };
+    ControlSnapshot {
+        agent: value("agentSel"),
+        model: value("modelSel"),
+        variant: value("variantSel"),
+    }
+}
+
+fn control_confirmed() -> ControlSnapshot {
+    CONTROL_QUEUE.with(|slot| {
+        let queue = slot.borrow().clone();
+        queue
+            .map(|queue| queue.borrow().confirmed.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn control_confirmed_agent() -> String {
+    control_confirmed().agent
+}
+
+fn control_confirmed_model() -> String {
+    control_confirmed().model
+}
+
+fn restore_control(doc: &Document, snapshot: &ControlSnapshot, kind: &str) {
+    match kind {
+        "agent" => {
+            if let Some(select) = doc
+                .get_element_by_id("agentSel")
+                .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            {
+                let _ = select.set_value(&snapshot.agent);
+            }
+        }
+        _ => {
+            if let Some(select) = doc
+                .get_element_by_id("modelSel")
+                .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            {
+                let _ = select.set_value(&snapshot.model);
+                rebuild_variants(doc, &select);
+            }
+            if let Some(select) = doc
+                .get_element_by_id("variantSel")
+                .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            {
+                let _ = select.set_value(&snapshot.variant);
+            }
+        }
+    }
+    paint_controls_footer(doc);
+}
+
+fn response_param(resp: &web_sys::Response, key: &str) -> Option<String> {
+    let href = resp.url();
+    let url = web_sys::Url::new(&href).ok()?;
+    url.search_params()
+        .get(key)
+        .filter(|value| !value.is_empty())
+}
+
+/// 提交智能体 / 模型表单，不等整页导航。请求按顺序串行发送，同一类控件的
+/// 连续改动只保留最后一次；失败时恢复该控件到最后一次确认成功的值。
 fn apply_control(win: &Window, doc: &Document, form: &HtmlFormElement, message: String) {
-    let win = win.clone();
-    let doc = doc.clone();
-    let form = form.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let action = form.get_attribute("action").unwrap_or_default();
-        let Some(resp) = fetch_post_form(&form, &action).await else {
-            let _ = win.location().reload();
-            return;
-        };
-        if !resp.ok() || resp.url().contains("err=") {
-            // 失败提示由服务端渲染在会话页上，重新载入让用户看到原因。
-            let _ = win.location().reload();
+    let Some(queue) = CONTROL_QUEUE.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    let action = form.get_attribute("action").unwrap_or_default();
+    if action.is_empty() {
+        return;
+    }
+    let Some(body) = form_urlencoded(form) else {
+        show_toast(win, doc, "切换失败：表单编码失败", "bad");
+        return;
+    };
+    let kind = if action.ends_with("/agent") {
+        "agent"
+    } else {
+        "model"
+    };
+    let request = ControlRequest {
+        action,
+        body,
+        message,
+        kind,
+        snapshot: control_snapshot(doc),
+    };
+    let start = {
+        let mut state = queue.borrow_mut();
+        state.pending.retain(|item| item.kind != kind);
+        state.pending.push(request);
+        if state.busy {
+            false
+        } else {
+            state.busy = true;
+            true
+        }
+    };
+    if start {
+        run_next_control(win, doc, &queue);
+    }
+}
+
+fn run_next_control(
+    win: &Window,
+    doc: &Document,
+    queue: &Rc<RefCell<ControlQueue>>,
+) {
+    let (request, gen, session) = {
+        let mut state = queue.borrow_mut();
+        if state.pending.is_empty() {
+            state.busy = false;
             return;
         }
-        paint_controls_footer(&doc);
-        show_toast(&win, &doc, &message, "ok");
+        let request = state.pending.remove(0);
+        (request, state.epoch, state.session.clone())
+    };
+    let win = win.clone();
+    let doc = doc.clone();
+    let queue = queue.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let resp = post_form_encoded(&request.action, &request.body).await;
+        if epoch() != gen || current_session(&doc) != session {
+            return;
+        }
+        let failure = match &resp {
+            None => Some("切换失败：网络错误".to_string()),
+            Some(resp) => match response_param(resp, "err") {
+                Some(err) => Some(err),
+                None if !resp.ok() => Some(format!("切换失败：HTTP {}", resp.status())),
+                None => None,
+            },
+        };
+        let same_kind_pending = queue
+            .borrow()
+            .pending
+            .iter()
+            .any(|item| item.kind == request.kind);
+        if let Some(err) = failure {
+            if !same_kind_pending {
+                let confirmed = queue.borrow().confirmed.clone();
+                restore_control(&doc, &confirmed, request.kind);
+                show_toast(&win, &doc, &err, "bad");
+            }
+        } else {
+            {
+                let mut state = queue.borrow_mut();
+                match request.kind {
+                    "agent" => state.confirmed.agent = request.snapshot.agent.clone(),
+                    _ => {
+                        state.confirmed.model = request.snapshot.model.clone();
+                        state.confirmed.variant = request.snapshot.variant.clone();
+                    }
+                }
+            }
+            if !same_kind_pending {
+                paint_controls_footer(&doc);
+                let ok = resp
+                    .as_ref()
+                    .and_then(|resp| response_param(resp, "ok"))
+                    .unwrap_or_else(|| request.message.clone());
+                show_toast(&win, &doc, &ok, "ok");
+            }
+        }
+        let more = {
+            let mut state = queue.borrow_mut();
+            if state.pending.is_empty() {
+                state.busy = false;
+                false
+            } else {
+                true
+            }
+        };
+        if more {
+            run_next_control(&win, &doc, &queue);
+        }
     });
 }
 
@@ -4048,12 +4248,11 @@ async fn post_form_data(
     value.dyn_into::<web_sys::Response>().ok()
 }
 
-/// 智能体 / 模型这类纯文本表单走 urlencoded。
+/// 把表单字段编码成 `application/x-www-form-urlencoded`。
 ///
 /// `fetch` 直接发 `FormData` 会编码成 multipart，而服务端的动作处理器只解
-/// urlencoded，CSRF 字段取不到就会 403（页面重载后下拉又弹回旧值）。这里把
-/// 表单字段逐项编码成 `application/x-www-form-urlencoded` 再发。
-async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys::Response> {
+/// urlencoded，CSRF 字段取不到就会 403（页面重载后下拉又弹回旧值）。
+fn form_urlencoded(form: &HtmlFormElement) -> Option<String> {
     let data = web_sys::FormData::new_with_form(form).ok()?;
     let entries = web_sys::FormData::entries(&data);
     let mut body = String::new();
@@ -4073,6 +4272,10 @@ async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys
         body.push('=');
         body.push_str(&encode_component(&value));
     }
+    Some(body)
+}
+
+async fn post_form_encoded(action: &str, body: &str) -> Option<web_sys::Response> {
     let headers = web_sys::Headers::new().ok()?;
     headers
         .set("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
@@ -4080,7 +4283,7 @@ async fn fetch_post_form(form: &HtmlFormElement, action: &str) -> Option<web_sys
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_headers(&headers);
-    init.set_body(&JsValue::from_str(&body));
+    init.set_body(&JsValue::from_str(body));
     init.set_mode(web_sys::RequestMode::SameOrigin);
     let win = web_sys::window()?;
     let req = web_sys::Request::new_with_str_and_init(action, &init).ok()?;
@@ -4805,6 +5008,16 @@ fn mentions_json(text: &str) -> Option<String> {
 }
 
 /// 把正文里仍存在的已确认引用写进隐藏字段 `mentions`，供服务端转成 files[]。
+/// 暂时把客户端消息标识挂进发送表单，随一次 FormData 快照提交。
+fn attach_msg_id(doc: &Document, form: &HtmlFormElement, id: &str) -> Option<Element> {
+    let el = doc.create_element("input").ok()?;
+    let _ = el.set_attribute("type", "hidden");
+    let _ = el.set_attribute("name", "msg_id");
+    let _ = el.set_attribute("value", id);
+    form.append_child(&el).ok()?;
+    Some(el)
+}
+
 fn attach_mentions(doc: &Document, form: &HtmlFormElement, text: &str) -> Option<Element> {
     let json = mentions_json(text)?;
     let el = doc.create_element("input").ok()?;
@@ -5756,9 +5969,12 @@ fn show_export_error(doc: &Document, text: &str) {
     }
 }
 
-fn submit_export(win: &Window, doc: &Document) {
+fn submit_export(win: &Window, doc: &Document, busy: &Rc<Cell<bool>>) {
     let session = current_session(doc);
     if session.is_empty() {
+        return;
+    }
+    if busy.replace(true) {
         return;
     }
     if let Some(err) = doc.get_element_by_id("exportErr") {
@@ -5774,6 +5990,7 @@ fn submit_export(win: &Window, doc: &Document) {
             .unwrap_or(true);
     if let Some(btn) = doc.get_element_by_id("exportOk") {
         let _ = btn.set_text_content(Some("导出中…"));
+        let _ = btn.set_attribute("disabled", "");
     }
     let title = doc
         .get_element_by_id("ocsSession")
@@ -5781,6 +5998,8 @@ fn submit_export(win: &Window, doc: &Document) {
         .unwrap_or_default();
     let win = win.clone();
     let doc = doc.clone();
+    let busy = busy.clone();
+    let gen = epoch();
     wasm_bindgen_futures::spawn_local(async move {
         let url = if json {
             format!(
@@ -5791,8 +6010,13 @@ fn submit_export(win: &Window, doc: &Document) {
             format!("/s/{session}/export.md")
         };
         let fetched = fetch_get(&win, &url).await;
+        if epoch() != gen || current_session(&doc) != session {
+            return;
+        }
+        busy.set(false);
         if let Some(btn) = doc.get_element_by_id("exportOk") {
             let _ = btn.set_text_content(Some("导出"));
+            let _ = btn.remove_attribute("disabled");
         }
         let Some((status, body)) = fetched else {
             show_export_error(&doc, "导出失败：网络错误");
@@ -5847,8 +6071,9 @@ fn setup_export(win: &Window, doc: &Document) -> Result<(), JsValue> {
     if let Some(btn) = doc.get_element_by_id("exportOk") {
         let win = win.clone();
         let doc = doc.clone();
+        let busy = Rc::new(Cell::new(false));
         let click = Closure::<dyn FnMut(MouseEvent)>::new(move |_ev: MouseEvent| {
-            submit_export(&win, &doc);
+            submit_export(&win, &doc, &busy);
         });
         bind_listener(&btn, "click", click)?;
     }
@@ -6946,12 +7171,18 @@ fn execute_server_command(win: &Window, doc: &Document, session: &str, name: &st
     }
 
     let action = format!("/s/{session}/command");
+    let gen = epoch();
     let win = win.clone();
     let doc = doc.clone();
     let session = session.to_string();
     let name = name.to_string();
     wasm_bindgen_futures::spawn_local(async move {
-        let Some(resp) = post_form_data(&win, &action, data).await else {
+        let resp = post_form_data(&win, &action, data).await;
+        if epoch() != gen || current_session(&doc) != session {
+            // 已切走页面或会话：旧请求的结果不能写进新页面。
+            return;
+        }
+        let Some(resp) = resp else {
             show_toast(&win, &doc, &format!("命令失败：/{name}"), "bad");
             return;
         };
@@ -7165,19 +7396,25 @@ fn setup_palette(win: &Window, doc: &Document, session: &str) -> Result<(), JsVa
     Ok(())
 }
 
-/// 待发送气泡：按下发送后先画出来，等真实消息到达再退场。
-fn append_pending(doc: &Document, text: &str, files: usize) -> Option<Element> {
-    let list = doc.get_element_by_id("msgList")?;
-    if let Ok(Some(empty)) = list.query_selector(".muted.empty") {
-        empty.remove();
-    }
-    let el = doc.create_element("article").ok()?;
+/// 生成客户端待发送消息标识：`msg_` + 毫秒时间 + 递增序号，符合上游 ID 字符集。
+fn next_pending_id() -> String {
     let seq = PENDING_SEQ.with(|n| {
         let next = n.get() + 1;
         n.set(next);
         next
     });
-    let _ = el.set_id(&format!("msg_pending_{seq}"));
+    format!("msg_ocs_{}_{seq}", js_sys::Date::now() as u64)
+}
+
+/// 待发送气泡：按下发送后先画出来，等真实消息到达再退场。
+fn append_pending(doc: &Document, pending_id: &str, text: &str, files: usize) -> Option<Element> {
+    let list = doc.get_element_by_id("msgList")?;
+    if let Ok(Some(empty)) = list.query_selector(".muted.empty") {
+        empty.remove();
+    }
+    let el = doc.create_element("article").ok()?;
+    let _ = el.set_id(&format!("pending_{}", pending_id.trim_start_matches("msg_")));
+    let _ = el.set_attribute("data-pending-id", pending_id);
     let _ = el.set_class_name("msg user pending-send");
     let _ = el.set_attribute("data-h", "pending");
     let mut html = String::from(
@@ -7290,11 +7527,16 @@ fn send_message(
     }
     let action = form.get_attribute("action").unwrap_or_default();
     // FormData 是快照：隐藏字段挂上取完就摘掉，失败回填时表单保持原样。
+    let pending_id = next_pending_id();
+    let msg_field = attach_msg_id(doc, form, &pending_id);
     let mention_field = attach_mentions(doc, form, &raw);
     let skill_fields = attach_skills(doc, form, &raw);
     let data = match web_sys::FormData::new_with_form(form) {
         Ok(data) => data,
         Err(_) => {
+            if let Some(el) = msg_field {
+                el.remove();
+            }
             if let Some(el) = mention_field {
                 el.remove();
             }
@@ -7304,6 +7546,9 @@ fn send_message(
             return;
         }
     };
+    if let Some(el) = msg_field {
+        el.remove();
+    }
     if let Some(el) = mention_field {
         el.remove();
     }
@@ -7311,18 +7556,23 @@ fn send_message(
         el.remove();
     }
     busy.set(true);
-    let pending = append_pending(doc, &raw, file_count);
+    let pending = append_pending(doc, &pending_id, &raw, file_count);
     clear_input(win, doc, session);
     jump_to_latest(doc);
     let button = form.query_selector(".send-btn").ok().flatten();
     paint_send_busy(button.as_ref(), true);
 
+    let gen = epoch();
     let win = win.clone();
     let doc = doc.clone();
     let session = session.to_string();
     let busy = busy.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let resp = post_form_data(&win, &action, data).await;
+        if epoch() != gen || current_session(&doc) != session {
+            // 已切走页面或会话：旧响应不能再改当前页面。
+            return;
+        }
         busy.set(false);
         paint_send_busy(button.as_ref(), false);
         let Some(resp) = resp else {
@@ -7338,6 +7588,10 @@ fn send_message(
         let ok = url
             .as_ref()
             .and_then(|u| u.search_params().get("ok"))
+            .filter(|text| !text.is_empty());
+        let mid = url
+            .as_ref()
+            .and_then(|u| u.search_params().get("mid"))
             .filter(|text| !text.is_empty());
         if !resp.ok() || err.is_some() {
             restore_send(&win, &doc, &session, &raw, pending.as_ref());
@@ -7364,7 +7618,20 @@ fn send_message(
                 remove_pending(&el);
             }
         } else if let Some(el) = pending {
-            schedule_pending_cleanup(&win, el);
+            // 服务端返回的实际消息 ID 与本地不同时，先更新到气泡上；
+            // 若真实消息已经先到并渲染进 DOM，就直接摘掉气泡。
+            let mut target = pending_id;
+            if let Some(mid) = mid {
+                if mid != target {
+                    let _ = el.set_attribute("data-pending-id", &mid);
+                    target = mid;
+                }
+            }
+            if doc.get_element_by_id(&target).is_some() {
+                remove_pending(&el);
+            } else {
+                schedule_pending_cleanup(&win, el);
+            }
         }
         show_toast(&win, &doc, ok.as_deref().unwrap_or("已发送"), "ok");
         trigger_live();
@@ -7888,7 +8155,8 @@ fn setup_live(
     // 每次请求一个代次：挂起后强制补拉时，旧请求晚到的结果不能再写回页面。
     let seq = Rc::new(Cell::new(0u32));
     // 闭包要能在自己跑完后再次调用自己，先留一个可回填的槽位。
-    let holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    // 只存弱引用：trigger 自己也捕获 holder，强引用会成环并钉住旧页面资源。
+    let holder: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let session_id = session.to_string();
 
     let trigger: Rc<dyn Fn()> = {
@@ -7935,7 +8203,8 @@ fn setup_live(
                     let trailing2 = trailing.clone();
                     let timer = Closure::<dyn FnMut()>::once_into_js(move || {
                         trailing2.set(false);
-                        if let Some(f) = holder2.borrow().clone() {
+                        let next = holder2.borrow().as_ref().and_then(|w| w.upgrade());
+                        if let Some(f) = next {
                             f();
                         }
                     });
@@ -8000,14 +8269,15 @@ fn setup_live(
                 }
                 busy.set(false);
                 if dirty.replace(false) {
-                    if let Some(f) = holder.borrow().clone() {
+                    let next = holder.borrow().as_ref().and_then(|w| w.upgrade());
+                    if let Some(f) = next {
                         f();
                     }
                 }
             });
         })
     };
-    *holder.borrow_mut() = Some(trigger.clone());
+    *holder.borrow_mut() = Some(Rc::downgrade(&trigger));
     // 命令执行成功后用它刷新进度与状态，不必整页重载。
     let for_live = trigger.clone();
     LIVE.with(|l| *l.borrow_mut() = Some(for_live));
@@ -9268,7 +9538,7 @@ fn apply_live(
         }
     }
 
-    // 这一轮真正到达的用户消息正文，用来摘掉对应的待发送气泡。
+    // 这一轮真正到达的用户消息 ID，用来精确摘掉对应的待发送气泡。
     let mut arrived: Vec<String> = Vec::new();
     // html 只含变化的条目。解析后逐条替换；整段重设 innerHTML 会把上百条消息
     // 全部重新布局，运行中每 2.5 秒来一次，动画和滚动都会卡。
@@ -9286,10 +9556,9 @@ fn apply_live(
         }
         for el in fresh {
             if el.class_list().contains("user") {
-                if let Ok(Some(content)) = el.query_selector(".content") {
-                    if let Some(text) = content.text_content() {
-                        arrived.push(text);
-                    }
+                let id = el.id();
+                if !id.is_empty() {
+                    arrived.push(id);
                 }
             }
             let id = el.id();
@@ -9322,27 +9591,17 @@ fn apply_live(
         }
     }
 
-    // 按正文摘掉对应的待发送气泡：同一时间只比这一轮新到的消息，连发两条时
-    // 先到的回包不会把后一条的气泡也带走，也不会拿旧消息误伤新气泡。
+    // 按消息 ID 精确摘掉待发送气泡：同一时间只匹配这一轮新到的真实消息，
+    // 同文连发时先到的一条不会带走别的气泡，也不会误伤只有附件的气泡。
     if !arrived.is_empty() {
         if let Ok(nodes) = list.query_selector_all("article.pending-send") {
             for i in (0..nodes.length()).rev() {
                 let Some(el) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
                     continue;
                 };
-                let text = el
-                    .query_selector(".content")
-                    .ok()
-                    .flatten()
-                    .and_then(|node| node.text_content());
-                match text {
-                    Some(text) => {
-                        if arrived.iter().any(|seen| *seen == text) {
-                            el.remove();
-                        }
-                    }
-                    // 只有附件的待发送气泡没有正文，真实消息一到就让它退场。
-                    None => el.remove(),
+                let pending_id = el.get_attribute("data-pending-id").unwrap_or_default();
+                if !pending_id.is_empty() && arrived.iter().any(|seen| *seen == pending_id) {
+                    el.remove();
                 }
             }
         }
@@ -9692,6 +9951,8 @@ fn trim_previews(keep: &std::collections::HashSet<String>) {
 const ASKS_MS: i32 = 3000;
 /// SSE 正常时 `/asks` 兜底轮询的间隔；断线或有问询事件时立即恢复。
 const ASKS_HEALTHY_MS: f64 = 10_000.0;
+/// 问询请求在飞超过这个时长就当作挂起，允许重新发起一轮。
+const ASKS_STUCK_MS: f64 = 30_000.0;
 
 fn ask_card_count(doc: &Document) -> usize {
     doc.query_selector_all("#asks .ask")
@@ -9987,12 +10248,24 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
         return Ok(());
     }
     let busy = Rc::new(Cell::new(false));
+    let dirty = Rc::new(Cell::new(false));
     let last = Rc::new(Cell::new(0.0f64));
+    // 当前在飞请求的开始时刻：与 last（最小间隔/健康度基准）分开，避免
+    // 回到前台把 last 清零后被误判为「挂起超过 ASKS_STUCK_MS」。
+    let started = Rc::new(Cell::new(0.0f64));
+    // 请求被挂起后重新发起时递增；旧请求晚到的结果直接丢弃。
+    let seq = Rc::new(Cell::new(0u32));
+    // 只存弱引用：tick 自己也捕获 holder，强引用会成环并钉住旧页面 DOM。
+    let holder: Rc<RefCell<Option<Weak<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let tick: Rc<dyn Fn()> = {
         let win = win.clone();
         let doc = doc.clone();
         let busy = busy.clone();
+        let dirty = dirty.clone();
         let last = last.clone();
+        let started = started.clone();
+        let seq = seq.clone();
+        let holder = holder.clone();
         let box_el = box_el.clone();
         let session = session.to_string();
         let gen = epoch();
@@ -10000,18 +10273,34 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
             if epoch() != gen {
                 return;
             }
-            if busy.get() || doc.hidden() {
+            if doc.hidden() {
+                dirty.set(true);
                 return;
             }
             let now = js_sys::Date::now();
+            // 请求挂起太久（休眠、断网、上游不响应）时放弃这一代重新发起。
+            if busy.get() && now - started.get() > ASKS_STUCK_MS {
+                busy.set(false);
+            }
+            if busy.get() {
+                dirty.set(true);
+                return;
+            }
             if sse_hub_open() && now - last.get() < ASKS_HEALTHY_MS {
                 return;
             }
+            started.set(now);
             last.set(now);
             busy.set(true);
+            dirty.set(false);
+            let my = seq.get() + 1;
+            seq.set(my);
             let win = win.clone();
             let doc = doc.clone();
             let busy = busy.clone();
+            let dirty = dirty.clone();
+            let holder = holder.clone();
+            let seq = seq.clone();
             let session = session.clone();
             let guard = gen;
             let known = box_el.get_attribute("data-h").unwrap_or_default();
@@ -10028,10 +10317,11 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                 .unwrap_or_default();
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!("/s/{session}/asks?h={known}&next={next}");
-                if let Some((status, body)) = fetch_get(&win, &url).await {
-                    if epoch() != guard {
-                        return;
-                    }
+                let fetched = fetch_get(&win, &url).await;
+                if epoch() != guard || seq.get() != my {
+                    return;
+                }
+                if let Some((status, body)) = fetched {
                     if status == 200 {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                             let html = value.get("html").and_then(|v| v.as_str()).unwrap_or("");
@@ -10068,15 +10358,21 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
                     }
                 }
                 busy.set(false);
+                if dirty.replace(false) {
+                    let next = holder.borrow().as_ref().and_then(|w| w.upgrade());
+                    if let Some(f) = next {
+                        f();
+                    }
+                }
             });
         })
     };
+    *holder.borrow_mut() = Some(Rc::downgrade(&tick));
     let wake: Rc<dyn Fn()> = {
-        let busy = busy.clone();
         let last = last.clone();
         let tick = tick.clone();
         Rc::new(move || {
-            busy.set(false);
+            // 不打断在飞请求：只清掉最小间隔并触发一次，正在请求时由 dirty 合并补拉。
             last.set(0.0);
             tick();
         })
@@ -10098,6 +10394,7 @@ fn setup_asks(win: &Window, doc: &Document, session: &str) -> Result<(), JsValue
     });
     Ok(())
 }
+
 /// 单选 + 自填：答案以「最后动的一侧」为准。
 ///
 /// 点选项时自填框里的字保留，但置灰并从表单里摘掉 `name`，提交按选项；
@@ -10222,6 +10519,8 @@ fn setup_inbox(
     let win = win.clone();
     let doc = doc.clone();
     let session = session.to_string();
+    let gen = epoch();
+    let busy: Rc<RefCell<BTreeSet<String>>> = Rc::new(RefCell::new(BTreeSet::new()));
     let click = Closure::<dyn FnMut(MouseEvent)>::new(move |ev: MouseEvent| {
         let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
             return;
@@ -10237,12 +10536,19 @@ fn setup_inbox(
             return;
         }
         ev.prevent_default();
+        // 同一条队列项一次只允许一个操作在飞，连点不重复提交。
+        if !busy.borrow_mut().insert(id.clone()) {
+            return;
+        }
+        let _ = button.set_attribute("disabled", "");
         let op = button.get_attribute("data-inbox-op").unwrap_or_default();
         let delivery = item.get_attribute("data-delivery").unwrap_or_default();
         let url = format!("/api/session/{session}/inbox/{id}");
+        let session = session.clone();
         let win = win.clone();
         let doc = doc.clone();
         let live = live.clone();
+        let busy = busy.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let ok = if op == "cancel" {
                 send_json(&win, "DELETE", &url, None).await
@@ -10251,6 +10557,11 @@ fn setup_inbox(
                 let body = format!("{{\"delivery\":\"{next}\"}}");
                 send_json(&win, "PATCH", &url, Some(&body)).await
             };
+            if epoch() != gen || current_session(&doc) != session {
+                return;
+            }
+            busy.borrow_mut().remove(&id);
+            let _ = button.remove_attribute("disabled");
             match (ok, op.as_str()) {
                 (Some(true), "cancel") => show_toast(&win, &doc, "已取消该条待发送消息", "ok"),
                 (Some(true), _) => {
@@ -10315,8 +10626,18 @@ async fn fetch_post_json(win: &Window, url: &str, csrf: &str) -> Option<(u16, St
 ///
 /// 排队语义是「等下一个回合边界」，回合被打断之后就再没有边界了，
 /// 这些消息会一直躺在队列里；改成 steer 服务器才会接着跑（旧版 resumeQueued）。
-async fn resume_queued(win: &Window, base: &str) -> usize {
-    let Some((200, body)) = fetch_get(win, &format!("{base}/inbox")).await else {
+async fn resume_queued(
+    win: &Window,
+    base: &str,
+    doc: &Document,
+    session: &str,
+    gen: u32,
+) -> usize {
+    let fetched = fetch_get(win, &format!("{base}/inbox")).await;
+    if epoch() != gen || current_session(doc) != session {
+        return 0;
+    }
+    let Some((200, body)) = fetched else {
         return 0;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
@@ -10327,6 +10648,9 @@ async fn resume_queued(win: &Window, base: &str) -> usize {
     };
     let mut count = 0;
     for item in items {
+        if epoch() != gen || current_session(doc) != session {
+            break;
+        }
         if item.get("type").and_then(|v| v.as_str()) != Some("user")
             || item.get("delivery").and_then(|v| v.as_str()) != Some("queue")
         {
@@ -10407,25 +10731,34 @@ fn setup_interrupt_keys(
     };
 
     let session = session.to_string();
+    let running = Rc::new(Cell::new(false));
     let run: Rc<dyn Fn()> = {
         let win = win.clone();
         let doc = doc.clone();
         let live = live.clone();
         let session = session.clone();
+        let running = running.clone();
         Rc::new(move || {
+            if running.replace(true) {
+                return;
+            }
             let win = win.clone();
             let doc = doc.clone();
             let live = live.clone();
+            let session = session.clone();
+            let running = running.clone();
             let base = format!("/api/session/{session}");
             let url = format!("{base}/interrupt?resume=true");
             wasm_bindgen_futures::spawn_local(async move {
-                let Some((status, body)) = fetch_post_json(&win, &url, "").await else {
+                let fetched = fetch_post_json(&win, &url, "").await;
+                if epoch() != gen || current_session(&doc) != session {
+                    return;
+                }
+                let Some((status, body)) = fetched else {
+                    running.set(false);
                     show_toast(&win, &doc, "中断失败：网络错误", "bad");
                     return;
                 };
-                if epoch() != gen {
-                    return;
-                }
                 let value =
                     serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
                 let interrupted = value
@@ -10433,6 +10766,7 @@ fn setup_interrupt_keys(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if !interrupted {
+                    running.set(false);
                     let text = if status == 200 {
                         "当前没有正在执行的回合"
                     } else {
@@ -10441,10 +10775,11 @@ fn setup_interrupt_keys(
                     show_toast(&win, &doc, text, "warn");
                     return;
                 }
-                let n = resume_queued(&win, &base).await;
-                if epoch() != gen {
+                let n = resume_queued(&win, &base, &doc, &session, gen).await;
+                if epoch() != gen || current_session(&doc) != session {
                     return;
                 }
+                running.set(false);
                 if n > 0 {
                     show_toast(
                         &win,

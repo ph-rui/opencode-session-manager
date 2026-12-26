@@ -38,21 +38,22 @@ pub async fn handle(
     }
     let pairs = forms::parse_urlencoded(query.as_bytes());
     let known = forms::field(&pairs, "h").unwrap_or("");
-    let empty = json!({ "data": [] });
     let forms_path = format!("/api/session/{id}/form");
     let perms_path = format!("/api/session/{id}/permission");
     let (forms_value, perms_value) = tokio::join!(
         client::get_json(state, &forms_path, &[]),
         client::get_json(state, &perms_path, &[]),
     );
-    let forms_raw = forms_value.as_ref().unwrap_or(&empty);
-    let perms_raw = perms_value.as_ref().unwrap_or(&empty);
-    let hash = asks_hash(forms_raw, perms_raw);
+    // 任一上游请求失败都返回 204，不能把失败当成「没有待答项」渲染。
+    let (Ok(forms_raw), Ok(perms_raw)) = (forms_value, perms_value) else {
+        return no_content();
+    };
+    let hash = asks_hash(&forms_raw, &perms_raw);
     if hash == known {
         return no_content();
     }
-    let forms = forms_from(forms_raw);
-    let perms = permissions_from(perms_raw);
+    let forms = forms_from(&forms_raw);
+    let perms = permissions_from(&perms_raw);
     let hidden = forms.is_empty() && perms.is_empty();
     let token = csrf_token(headers);
     // 会话页可能带 side/筛选参数；提交后要回同一地址，只接受同会话路径。

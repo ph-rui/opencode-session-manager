@@ -40,6 +40,8 @@ struct Input {
     /// 输入区补全确认过的 `@` 引用，JSON 数组 `[{path, abs}]`；未确认的不在这里。
     mentions: String,
     next: String,
+    /// 浏览器生成的待发送消息标识；作为上游 prompt 的幂等 ID，回跳时带回实际 ID。
+    msg_id: String,
 }
 
 struct SavedFile {
@@ -133,12 +135,14 @@ pub async fn handle(
     let result = if action == "send" {
         send_prompt(state, session_id, &input).await
     } else {
-        run_command(state, session_id, &input).await
+        run_command(state, session_id, &input)
+            .await
+            .map(|message| (message, None))
     };
     let back = safe_next(&input.next, session_id);
     match result {
-        Ok(message) => redirect(&back, Some(&message), None),
-        Err(message) => redirect(&back, None, Some(&message)),
+        Ok((message, mid)) => redirect(&back, Some(&message), None, mid.as_deref()),
+        Err(message) => redirect(&back, None, Some(&message), None),
     }
 }
 
@@ -192,6 +196,7 @@ async fn read_urlencoded(req: Request<Body>) -> Result<Input, InputError> {
         files: Vec::new(),
         mentions: forms::field(&pairs, "mentions").unwrap_or("").to_string(),
         next: forms::field(&pairs, "next").unwrap_or("").to_string(),
+        msg_id: forms::field(&pairs, "msg_id").unwrap_or("").to_string(),
     })
 }
 
@@ -263,6 +268,7 @@ async fn read_multipart(
             }
             "csrf" => input.csrf = String::from_utf8_lossy(&data).into_owned(),
             "next" => input.next = String::from_utf8_lossy(&data).into_owned(),
+            "msg_id" => input.msg_id = String::from_utf8_lossy(&data).into_owned(),
             _ => {}
         }
     }
@@ -324,7 +330,11 @@ fn sanitize_name(name: &str) -> String {
     safe
 }
 
-async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Result<String, String> {
+async fn send_prompt(
+    state: &AppState,
+    session_id: &str,
+    input: &Input,
+) -> Result<(String, Option<String>), String> {
     let text = input.text.trim();
     if text.is_empty() && input.files.is_empty() {
         return Err("正文与附件不能都为空".to_string());
@@ -375,6 +385,12 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
     if input.delivery == "steer" || input.delivery == "queue" {
         body["delivery"] = json!(input.delivery);
     }
+    if !input.msg_id.is_empty() {
+        if !valid_message_id(&input.msg_id) {
+            return Err("消息标识不合法".to_string());
+        }
+        body["id"] = json!(input.msg_id);
+    }
     match client::send_json(
         state,
         reqwest::Method::POST,
@@ -389,11 +405,21 @@ async fn send_prompt(state: &AppState, session_id: &str, input: &Input) -> Resul
                 .and_then(|d| d.get("delivery"))
                 .and_then(|v| v.as_str())
                 == Some("queue");
-            Ok(if queued {
+            let mid = value
+                .get("data")
+                .and_then(|d| d.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|id| valid_message_id(id))
+                .map(str::to_string)
+                .or_else(|| {
+                    (!input.msg_id.is_empty()).then(|| input.msg_id.clone())
+                });
+            let message = if queued {
                 "已排队，当前回合结束后执行".to_string()
             } else {
                 "已发送".to_string()
-            })
+            };
+            Ok((message, mid))
         }
         Err(UpstreamError::Status(409, _)) => Err("会话正忙，稍后再发".to_string()),
         Err(e) => Err(format!("发送失败：{e}")),
@@ -577,13 +603,31 @@ async fn run_command(state: &AppState, session_id: &str, input: &Input) -> Resul
     Ok(format!("已执行 /{name}"))
 }
 
-fn redirect(path: &str, ok: Option<&str>, err: Option<&str>) -> Response<Body> {
+/// 上游消息 ID 形如 `msg_...`；只做字符集与长度校验，与动作路由同一口径。
+fn valid_message_id(value: &str) -> bool {
+    value.len() > 4
+        && value.starts_with("msg_")
+        && value.chars().count() <= 120
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn redirect(
+    path: &str,
+    ok: Option<&str>,
+    err: Option<&str>,
+    mid: Option<&str>,
+) -> Response<Body> {
     let mut params: Vec<(&str, &str)> = Vec::new();
     if let Some(message) = ok {
         params.push(("ok", message));
     }
     if let Some(message) = err {
         params.push(("err", message));
+    }
+    if let Some(message) = mid {
+        params.push(("mid", message));
     }
     let location = if params.is_empty() {
         path.to_string()
@@ -617,6 +661,23 @@ mod tests {
         assert_eq!(sanitize_name(""), "file");
         let long = "x".repeat(200);
         assert_eq!(sanitize_name(&long).chars().count(), 120);
+    }
+
+    #[test]
+    fn validates_message_ids() {
+        assert!(valid_message_id("msg_ocs_1700000000000_1"));
+        assert!(valid_message_id("msg_abc-DEF_123"));
+        for bad in [
+            "",
+            "msg_",
+            "id_12345",
+            "msg_含中文",
+            "msg_a b",
+            "msg_a/b",
+            &format!("msg_{}", "x".repeat(120)),
+        ] {
+            assert!(!valid_message_id(bad), "{bad:?}");
+        }
     }
 
     #[test]

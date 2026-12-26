@@ -142,16 +142,26 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         client::get_json(state, &messages_path, &one),
         client::get_json(state, &inbox_path, &[]),
     );
+    // `/api/session/active` 在没有运行中会话时返回 404，这是正常空表；
+    // 其余失败以及消息、队列请求失败都不能当成空闲或空列表渲染，直接返回 204
+    // 让页面保留上一轮状态，下一轮再对账。
+    let active_value = match active_value {
+        Ok(value) => Some(value),
+        Err(client::UpstreamError::Status(404, _)) => None,
+        Err(_) => return no_content(),
+    };
     let active_type = active_value
         .as_ref()
-        .ok()
         .and_then(|v| v.get("data"))
         .and_then(|d| d.get(id))
         .and_then(|e| e.get("type"))
         .and_then(|v| v.as_str());
-    // 上游失败时用空消息列表，状态退回「空闲」，下一轮再纠正。
-    let latest = latest_value
-        .unwrap_or_else(|_| json!({ "data": [] }));
+    let Ok(latest) = latest_value else {
+        return no_content();
+    };
+    let Ok(inbox_value) = inbox_value else {
+        return no_content();
+    };
 
     let current = state_of(active_type, &latest);
     let newest = latest
@@ -159,8 +169,7 @@ pub async fn handle(state: &AppState, id: &str, query: &str) -> Response<Body> {
         .and_then(|v| v.as_array())
         .and_then(|list| list.first());
     let fp = fingerprint(updated, active_type, newest);
-    let empty_list = json!({ "data": [] });
-    let inbox_items = inbox::items_from(inbox_value.as_ref().unwrap_or(&empty_list));
+    let inbox_items = inbox::items_from(&inbox_value);
     let inbox_hash = inbox::hash_of(&inbox_items);
     if fp == since && inbox_hash == since_ib {
         return no_content();

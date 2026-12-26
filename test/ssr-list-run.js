@@ -226,7 +226,7 @@ const FORM_FIELDS = [
 
 function startUpstream() {
   return new Promise((resolve) => {
-    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, forkDelay: 0, statsTools: null, import409: 0, importIds: [], activePayload: null, listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
+    const state = { lastQuery: '', lastListQuery: '', lastRequest: null, requests: [], force409: false, forkDelay: 0, statsTools: null, import409: 0, importIds: [], activePayload: null, failActive: false, failForm: false, failPerm: false, failMessage: false, failInbox: false, promptBodies: [], promptRewriteId: '', listFail: false, wtDeleteBlocked: false, wtStatusDown: false, coldModel: 0, coldAgent: 0, hideModelOnce: '', vcsFiles: [
       { file: '/proj/.wt/a/src/a.txt', status: 'modified', additions: 2, deletions: 1 },
       { file: '/proj/.wt/a/new.txt', status: 'added', additions: 5, deletions: 0 },
     ], inbox: [
@@ -277,8 +277,11 @@ function startUpstream() {
           return;
         }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/prompt') {
+          let promptBody = {};
+          try { promptBody = JSON.parse(bodyText || '{}'); } catch (_) {}
+          state.promptBodies.push(promptBody);
           if (state.prompt409) send(409, { error: 'busy' });
-          else send(200, { data: {} });
+          else send(200, { data: { id: state.promptRewriteId || promptBody.id || 'msg_s_a1' } });
           return;
         }
         if (req.method === 'POST' && u.pathname === '/api/session/ses_a1/command') { send(204); return; }
@@ -365,7 +368,8 @@ function startUpstream() {
           return;
         }
         if (req.method === 'GET' && u.pathname === '/api/session/active') {
-          if (state.activePayload) send(200, { data: state.activePayload });
+          if (state.failActive) send(500, { error: 'active boom' });
+          else if (state.activePayload) send(200, { data: state.activePayload });
           else send(404, {});
           return;
         }
@@ -405,6 +409,7 @@ function startUpstream() {
         }
         if (u.pathname === '/api/session/ses_a1/form') {
           if (req.method === 'POST') { send(200, { data: { id: 'frm_9' } }); return; }
+          if (state.failForm) { send(500, { error: 'form boom' }); return; }
           send(200, { data: [{ id: 'frm_1', sessionID: 'ses_a1', title: '确认目录', fields: FORM_FIELDS }] });
           return;
         }
@@ -415,10 +420,16 @@ function startUpstream() {
         }
         if (u.pathname === '/api/session/ses_a1/form/frm_1/reply') { send(200, { data: {} }); return; }
         if (u.pathname === '/api/session/ses_a1/permission') {
+          if (state.failPerm) { send(500, { error: 'perm boom' }); return; }
           send(200, { data: [{ id: 'per_1', sessionID: 'ses_a1', action: 'bash', resources: ['/tmp/a', '/tmp/b'], message: '需要执行' }] });
           return;
         }
         if (u.pathname === '/api/session/ses_a1/permission/per_1/reply') { send(200, {}); return; }
+        if (u.pathname === '/api/session/ses_b1/form' || u.pathname === '/api/session/ses_b1/permission') {
+          // 没有待答项的真实上游同样回 200 空表；上游失败才由代理回 204。
+          send(200, { data: [] });
+          return;
+        }
         if (u.pathname === '/api/session/ses_a1/diff') {
           send(200, { data: [{
             file: 'src/a.txt',
@@ -435,7 +446,8 @@ function startUpstream() {
           return;
         }
         if (u.pathname === '/api/session/ses_a1/inbox') {
-          send(200, { data: state.inbox });
+          if (state.failInbox) send(500, { error: 'inbox boom' });
+          else send(200, { data: state.inbox });
           return;
         }
         if (u.pathname.startsWith('/api/session/ses_a1/inbox/')) {
@@ -458,6 +470,7 @@ function startUpstream() {
           }
         }
         if (u.pathname === '/api/session/ses_a1/message') {
+          if (state.failMessage) { send(500, { error: 'message boom' }); return; }
           const body = p.get('cursor') === 'older'
             ? { data: [MSG_OLD] }
             : { data: [MSG_ASSISTANT, MSG_USER], cursor: { next: 'older' } };
@@ -771,6 +784,17 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('问询片段回同会话地址', JSON.parse(asksNext.raw).html.includes('name="next" value="/s/ses_a1?side=0"'));
     const asksEvil = await request(port, 'GET', '/s/ses_a1/asks?h=stale&next=' + encodeURIComponent('https://evil.example/'));
     ckTrue('问询片段拒绝外部地址', JSON.parse(asksEvil.raw).html.includes('name="next" value="/s/ses_a1"'));
+    // 上游任一失败都不能当成「没有待答项」返回空片段，否则页面会清掉现有卡片。
+    upstream.state.failForm = true;
+    const asksFormFail = await request(port, 'GET', '/s/ses_a1/asks?h=stale');
+    ck('问询表单上游失败 204', asksFormFail.status, 204);
+    ck('问询表单失败不返回空片段', asksFormFail.raw, '');
+    upstream.state.failForm = false;
+    upstream.state.failPerm = true;
+    const asksPermFail = await request(port, 'GET', '/s/ses_a1/asks?h=stale');
+    ck('问询权限上游失败 204', asksPermFail.status, 204);
+    ck('问询权限失败不返回空片段', asksPermFail.raw, '');
+    upstream.state.failPerm = false;
 
     /* 9b. 待发送队列（inbox） */
     ckTrue('会话页显示待发送队列行', session.raw.includes('id="inbox"') && session.raw.includes('2 queued') && session.raw.includes('class="ibCount"'));
@@ -780,8 +804,9 @@ async function waitReady(port, proc, timeoutMs) {
     ckTrue('待发送行有改投递与取消', session.raw.includes('data-inbox-op="toggle"') && session.raw.includes('data-inbox-op="cancel"'));
     ckTrue('会话页带队列指纹', /id="ocsSession"[^>]*data-ib="[0-9a-f]{16}"/.test(session.raw));
     const inboxHash = (session.raw.match(/data-ib="([0-9a-f]{16})"/) || [])[1];
+    // `/api/session/active` 404 是正常空表，其余上游失败都回 204 保留页面旧状态。
     const liveInbox = await request(port, 'GET', '/s/ses_a1/live?since=stale');
-    ck('队列变化时轮询 200', liveInbox.status, 200);
+    ck('活动状态 404 时轮询正常', liveInbox.status, 200);
     const liveInboxBody = JSON.parse(liveInbox.raw);
     ck('轮询带新队列指纹', /^[0-9a-f]{16}$/.test(liveInboxBody.ib || ''), true);
     ck('轮询回传更旧消息游标', liveInboxBody.cursor, 'older');
@@ -802,6 +827,21 @@ async function waitReady(port, proc, timeoutMs) {
     ck('改投递返回 204', inboxPatch.status, 204);
     const inboxDelete = await request(port, 'DELETE', '/api/session/ses_a1/inbox/msg_q2');
     ck('取消待发送返回 204', inboxDelete.status, 204);
+    upstream.state.failActive = true;
+    const liveActiveFail = await request(port, 'GET', '/s/ses_a1/live?since=stale');
+    ck('活动状态 500 时轮询 204', liveActiveFail.status, 204);
+    ck('活动状态失败不返回片段', liveActiveFail.raw, '');
+    upstream.state.failActive = false;
+    upstream.state.failMessage = true;
+    const liveMsgFail = await request(port, 'GET', '/s/ses_a1/live?since=stale');
+    ck('消息上游失败时轮询 204', liveMsgFail.status, 204);
+    ck('消息失败不返回片段', liveMsgFail.raw, '');
+    upstream.state.failMessage = false;
+    upstream.state.failInbox = true;
+    const liveInboxFail = await request(port, 'GET', '/s/ses_a1/live?since=stale');
+    ck('队列上游失败时轮询 204', liveInboxFail.status, 204);
+    ck('队列失败不返回片段', liveInboxFail.raw, '');
+    upstream.state.failInbox = false;
     upstream.state.inbox = [];
     const emptyInbox = await request(port, 'GET', '/s/ses_a1');
     ckTrue('队列为空时整块隐藏', emptyInbox.raw.includes('<div id="inbox" hidden>'));
@@ -1334,6 +1374,26 @@ async function waitReady(port, proc, timeoutMs) {
     const busySend = await act('/s/ses_a1/send', { text: '忙时发送' });
     ckTrue('发送 409 有提示', decodeURIComponent(busySend.headers.location).includes('会话正忙'));
     upstream.state.prompt409 = false;
+
+    const idSend = await act('/s/ses_a1/send', { text: '带幂等标识', msg_id: 'msg_ocs_1700000000000_1' });
+    ck('带消息标识发送 303', idSend.status, 303);
+    const idBody = JSON.parse(upstream.state.lastRequest.body);
+    ck('消息标识作为上游幂等 ID', idBody.id, 'msg_ocs_1700000000000_1');
+    const idLocation = new URL('http://x' + idSend.headers.location);
+    ck('回跳带回消息 ID', idLocation.searchParams.get('mid'), 'msg_ocs_1700000000000_1');
+    ck('回跳仍带成功提示', idLocation.searchParams.get('ok'), '已发送');
+    upstream.state.promptRewriteId = 'msg_rewritten_9';
+    const rewriteSend = await act('/s/ses_a1/send', { text: '服务端改写 ID', msg_id: 'msg_ocs_1700000000000_2' });
+    ck('改写后回跳带回实际 ID', new URL('http://x' + rewriteSend.headers.location).searchParams.get('mid'), 'msg_rewritten_9');
+    upstream.state.promptRewriteId = '';
+
+    const beforeBadId = upstream.state.requests.length;
+    const badId1 = await act('/s/ses_a1/send', { text: '非法标识一', msg_id: 'bad' });
+    ck('非法消息标识仍回会话页', badId1.status, 303);
+    ckTrue('非法消息标识带提示', decodeURIComponent(badId1.headers.location).includes('消息标识不合法'));
+    const badId2 = await act('/s/ses_a1/send', { text: '非法标识二', msg_id: 'msg_a b' });
+    ck('含空格的标识被拒', decodeURIComponent(badId2.headers.location).includes('消息标识不合法'), true);
+    ck('非法消息标识不请求上游', upstream.state.requests.length, beforeBadId);
 
     ckTrue('模型下拉列出对话模型', convo.raw.includes('value="anthropic/claude-x"') && convo.raw.includes('Claude X'));
     ckTrue('模型下拉排除非对话模型', !convo.raw.includes('value="openai/embed"'));

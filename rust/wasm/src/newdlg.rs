@@ -42,6 +42,7 @@ struct UiState {
     browse_hi: usize,
     browse_seq: u32,
     browse_busy: bool,
+    mkdir_busy: bool,
     meta_seq: u32,
     models: Vec<ModelMeta>,
 }
@@ -1009,6 +1010,7 @@ fn open_browse(win: &Window, doc: &Document, target: Target) {
         ui.browse_filter.clear();
         ui.browse_hi = 0;
         ui.browse_busy = false;
+        ui.mkdir_busy = false;
         ui.browse_items.clear();
     });
     if let Some(filter) = input(doc, "browseFilter") {
@@ -1046,6 +1048,7 @@ fn browse_go(win: &Window, doc: &Document, dir: &str) {
         ui.browse_seq = ui.browse_seq.wrapping_add(1);
         ui.browse_at = at.clone();
         ui.browse_busy = true;
+        ui.mkdir_busy = false;
         ui.browse_items.clear();
         ui.browse_seq
     });
@@ -1362,18 +1365,46 @@ fn submit_mkdir(win: &Window, doc: &Document) {
         show_err(doc, "browseErr", "名字不能包含 /,也不能是 . 或 ..");
         return;
     }
-    let at = UI.with(|ui| ui.borrow().browse_at.clone());
-    if !at.starts_with('/') {
-        show_err(doc, "browseErr", "还没有选中目录");
+    let (at, browse_seq) = UI.with(|ui| {
+        let mut ui = ui.borrow_mut();
+        if ui.mkdir_busy {
+            return (String::new(), 0);
+        }
+        if !ui.browse_at.starts_with('/') {
+            return (String::new(), 0);
+        }
+        ui.mkdir_busy = true;
+        (ui.browse_at.clone(), ui.browse_seq)
+    });
+    if at.is_empty() {
+        if !UI.with(|ui| ui.borrow().mkdir_busy) {
+            show_err(doc, "browseErr", "还没有选中目录");
+        }
         return;
     }
     let path = join_path(&at, &name);
+    let gen = crate::epoch();
     let w = win.clone();
     let d = doc.clone();
     wasm_bindgen_futures::spawn_local(async move {
         let body = json!({ "path": path });
         let csrf = crate::page_csrf(&d);
-        let (status, value) = match post_json(&w, "/__fs/mkdir", &body, &csrf).await {
+        let result = post_json(&w, "/__fs/mkdir", &body, &csrf).await;
+        if crate::epoch() != gen {
+            return;
+        }
+        let current_seq = UI.with(|ui| {
+            let mut ui = ui.borrow_mut();
+            if ui.browse_seq != browse_seq {
+                return false;
+            }
+            ui.mkdir_busy = false;
+            true
+        });
+        if !current_seq {
+            return;
+        }
+        let (status, value) = match result {
             Ok(v) => v,
             Err(e) => {
                 show_err(&d, "browseErr", &format!("新建文件夹失败:{e}"));
